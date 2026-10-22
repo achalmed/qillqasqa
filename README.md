@@ -7,6 +7,8 @@ pedidos, fotos y su informe en PDF). Trae el marco (`marco_documental/`) y el se
 (`web/colab/`). Es un conjunto de módulos de [Tiqsi](https://github.com/achalmed/tiqsi): funciona solo, con el anfitrión
 mínimo de Tiqsi, o dentro de una plataforma que lo monte por sus manifiestos (como Qillqa).
 
+**Recorrido interactivo:** <https://achalmed.github.io/qillqasqa/> (el código del sitio está en [`sitio/`](sitio/)).
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -e '.[pruebas,sola]'   # requiere tiqsi
 .venv/bin/python -m pytest -q tests
