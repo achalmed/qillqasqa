@@ -1,0 +1,3 @@
+# Las clases y plantillas LaTeX del marco cuentan como TeX, no como documentación.
+marco_documental/templates/** linguist-documentation=false
+*.j2 linguist-language=Jinja

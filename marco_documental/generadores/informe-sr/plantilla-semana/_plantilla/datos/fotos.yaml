@@ -1,0 +1,12 @@
+# marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/datos/fotos.yaml — las fotos de una semana nueva (plantilla neutra)
+# Las fotos de la semana. Tipos de foto: «publica» (puede salir en el informe) o «reservada». El banco es la carpeta
+# de originales (en el sistema, la Mediateca); F-001 es de ejemplo: la web la quita al crear.
+_meta:
+  banco: ""
+fotos:
+  - id: F-001
+    actividad: A-01
+    origen: "«archivo del banco»"
+    estado: reservada
+    seleccion: false
+    pie: "«Pie de foto»"

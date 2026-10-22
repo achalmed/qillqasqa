@@ -1,0 +1,51 @@
+# marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/datos/informe.yaml — los textos del informe de una semana nueva (plantilla neutra)
+# Informe de Semana de Representación (ISR): sus textos. Lo que va entre «…» es la guía de qué escribir; el PDF lo
+# imprimiría tal cual. Los títulos, el periodo y el ámbito salen de los datos de la semana.
+codigo: ISR-00
+numero: 0
+anio: 2000
+mes: 1
+version: "0.1"
+estado: borrador
+edicion: publica
+titulo_documento: "Informe de Semana de Representación"
+titulo_corrido: "Informe de Semana de Representación"
+# El título de la portada, en líneas.
+titulo_portada: ["Semana de", "Representación"]
+periodo_texto: ""
+ambito_texto: ""
+lugar_firma: "«Lugar de firma»"
+portada_codigo: "«Semana de Representación»"
+presentacion: "«En primera persona: por qué se recorrió este territorio, qué se encontró y qué se hará.»"
+resumen: "«Lo esencial de la semana en un párrafo: dónde, con quiénes, cuántos pedidos y qué se atenderá primero.»"
+marco_normativo: "«Qué es la Semana de Representación y qué norma la regula.»"
+compromisos_prosa: "«Los compromisos asumidos ante la población, con plazo.»"
+conclusiones: "«Lo que la semana deja: hallazgos y prioridades.»"
+recomendaciones:
+  - "«Una acción hacia fuera, concreta y con destinatario.»"
+cita_cierre:
+  texto: "«Una cita breve para cerrar.»"
+  autor: "«Autor»"
+  contexto: ""
+equipo: []
+fuentes:
+  - "Registro de actividades, pedidos y fotografías de la semana, «mes» de «AAAA»."
+nota_contraportada: "«Una nota breve para la contraportada.»"
+analisis_intro: "«Cómo se lee el balance de la semana.»"
+analisis_sectores: "«Qué sectores concentraron los pedidos y por qué.»"
+analisis_entidades: "«Qué entidades deben responder y en qué plazos.»"
+analisis_prioridad: "«Qué se atenderá primero y con qué criterio.»"
+seguimiento_intro: "«Qué pedidos se atenderán primero y cómo se informará de su avance.»"
+criterio_competencia: "«Cómo se decide a qué entidad corresponde cada pedido.»"
+pauta_prosa: "«Cómo se hará el seguimiento de los pedidos.»"
+metodologia: "«Cómo se registraron las actividades, los pedidos y las fotos.»"
+prioridad_explicacion: "«Cómo se propuso la prioridad de cada pedido.»"
+ambito_descripcion: "«El territorio recorrido: provincias, distritos y localidades.»"
+matriz_intro: "«Qué muestra la matriz de pedidos.»"
+pendientes: []
+documentos_por_actividad: {}
+dias:
+  - fecha: 2000-01-01
+    titular: "«Titular del día»"
+    entrada: "«Una o dos frases que resumen el día.»"
+    relato: "«La crónica del día: qué se vio, qué pidieron, qué se hará.»"

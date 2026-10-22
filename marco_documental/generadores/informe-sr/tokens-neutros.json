@@ -1,0 +1,11 @@
+{
+  "_": "Tokens de color NEUTROS del informe de la semana (2026-10-21): los usa el generador cuando no hay perfil de marca (ISR_TOKENS ni <despacho>/perfil/marca/tokens/colors.json): Qillqasqa sola, una demo, una instalación nueva. Mismo formato que tokens/colors.json de Unancha (las claves puka/qillu son las del formato, no colores de marca); los valores salen del núcleo del marco: tinta, papel y el azul de datos.",
+  "escalas": {
+    "puka": {"300": "#A7B2BA", "600": "#4A5A66", "800": "#2F3A42"},
+    "qillu": {"400": "#B8A27A", "600": "#8A7350"},
+    "neutral": {"100": "#F5F1EC", "300": "#D3CFCA", "600": "#6B6560", "900": "#241F1C"}
+  },
+  "datos": {
+    "categorica": ["#4A5A66", "#8A7350", "#5E7D6B", "#7A6A8A", "#A7B2BA", "#B8A27A", "#6B6560", "#2F3A42"]
+  }
+}

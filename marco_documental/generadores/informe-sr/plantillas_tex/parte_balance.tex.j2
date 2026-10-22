@@ -1,0 +1,30 @@
+%% parte_08_balance.tex -- GENERADO (balance en prosa + un solo grafico, elegible con informe.yaml -> grafico_balance, + una fotografia de evidencia)
+\BLOCK{ set sector_top = (stats.pedidos_por_sector.most_common(1) or [('', 0)])[0] }
+\BLOCK{ set ent_top = (stats.entidades or [('', 0)])[0] }
+\clearpage
+\seccion{Balance: sectores, entidades y prioridades}
+\begin{columnas}
+\VAR{inf.analisis_intro|md}
+
+\BLOCK{ if stats.n_pedidos and stats.entidades }De los \VAR{stats.n_pedidos} pedidos recogidos, \VAR{sector_top[1]} (el \VAR{(100 * sector_top[1] / stats.n_pedidos)|round|int}\,\%) corresponden al sector \VAR{sector_top[0]|lower|tex}, y de las \VAR{stats.n_actividades} actividades registradas, \VAR{stats.n_ie} fueron visitas de trabajo a instituciones educativas. La entidad más requerida es \VAR{ent_top[0]|tex}, que figura como entidad requerida en \VAR{ent_top[1]} de los \VAR{stats.n_pedidos} pedidos registrados; \VAR{stats.por_prioridad.get('urgente', 0)} pedidos son urgentes y \VAR{stats.por_prioridad.get('alta', 0)}, de prioridad alta.\BLOCK{ else }Esta semana no registró pedidos: \VAR{stats.n_actividades} actividades sin pedidos individualizados.\BLOCK{ endif }
+
+\VAR{inf.analisis_sectores|md}
+\end{columnas}
+\BLOCK{ set g_clave = inf.get('grafico_balance') or 'pedidos_sector' }
+\BLOCK{ set g_titulo = inf.get('grafico_balance_titulo') or 'Pedidos recogidos por sector' }
+\isrgrafico{\VAR{graficos[g_clave]}}{\VAR{g_titulo|tex}}{Registro de la Semana de Representación, \VAR{mes_nombre|lower} de \VAR{inf.anio}. \VAR{stats.n_pedidos} pedidos.}
+\BLOCK{ if inf.get('foto_evidencia') and inf.foto_evidencia in fotos }
+\BLOCK{ set f_ev = fotos[inf.foto_evidencia] }
+%% La evidencia se imprime al ancho de una galería: si es horizontal va su versión «_g» (900 px), no la de 2000 px (2026-10-21, peso del PDF).
+\begin{isrfotoytexto}{\VAR{f_ev.archivo_galeria if f_ev.orientacion == 'horizontal' and f_ev.archivo_galeria else f_ev.archivo}}{\VAR{f_ev.pie|tex}}
+\VAR{inf.analisis_entidades|md}
+
+\VAR{inf.analisis_prioridad|md}
+\end{isrfotoytexto}
+\BLOCK{ else }
+\begin{columnas}
+\VAR{inf.analisis_entidades|md}
+
+\VAR{inf.analisis_prioridad|md}
+\end{columnas}
+\BLOCK{ endif }

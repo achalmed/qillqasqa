@@ -1,0 +1,22 @@
+# marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/datos/actividades.yaml — las actividades de una semana nueva (plantilla neutra)
+# Las actividades de la semana (una fila por actividad) y sus días. A-01 es de ejemplo: la web la quita al crear.
+dias:
+  - fecha: 2000-01-01
+actividades:
+  - id: A-01
+    fecha: 2000-01-01
+    hora_inicio: "09:00"
+    hora_fin: "11:00"
+    sector: educacion
+    tipo: reunion
+    titulo: "«Título de la actividad»"
+    localidad: "«Localidad»"
+    distrito: "«Distrito»"
+    provincia: "«Provincia»"
+    lugar: "«Institución o local»"
+    participantes: "«Quiénes participaron»"
+    contexto: "«Por qué se fue»"
+    hallazgos: "«Lo que se encontró»"
+    observaciones: ""
+    pedidos: [P-001]
+    documentos: []

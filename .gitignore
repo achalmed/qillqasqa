@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
+node_modules/
+web/dist/
+# Datos de trabajo (compilaciones, PDFs): viven fuera de git…
+datos/
+# …salvo los YAML de la plantilla NEUTRA de la semana (sin datos de nadie: guías entre «…»)
+!marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/datos/

@@ -1,0 +1,18 @@
+# marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/expediente.yaml — el registro de una semana nueva (plantilla neutra)
+# Registro de la semana: identidad, periodo, ámbito, responsables y oficios. Lo llena el sistema al crearla.
+id: SR-00
+informe: ISR-00
+anio: 2000
+mes: 1
+slug: "«slug»"
+tema: "«Tema de la semana»"
+estado: activo
+periodo:
+  inicio: 2000-01-01
+  fin: 2000-01-05
+ambito:
+  provincias: []
+  distritos: []
+responsables: []
+oficios: []
+notas: []

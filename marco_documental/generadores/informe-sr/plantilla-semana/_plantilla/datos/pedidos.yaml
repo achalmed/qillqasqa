@@ -1,0 +1,10 @@
+# marco_documental/generadores/informe-sr/plantilla-semana/_plantilla/datos/pedidos.yaml — los pedidos de una semana nueva (plantilla neutra)
+# Los pedidos recogidos en la semana. P-001 es de ejemplo: la web lo quita al crear.
+pedidos:
+  - id: P-001
+    actividad: A-01
+    pedido: "«Lo que se pidió, en una frase.»"
+    sector: educacion
+    entidades: ["«Entidad que debe responder»"]
+    prioridad_propuesta: ordinaria
+    estado: registrado
