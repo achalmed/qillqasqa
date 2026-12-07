@@ -12,21 +12,24 @@ import StarterKit from '@tiptap/starter-kit'
 import Superscript from '@tiptap/extension-superscript'
 import Subscript from '@tiptap/extension-subscript'
 import TextAlign from '@tiptap/extension-text-align'
-import { TableRow } from '@tiptap/extension-table'
 import type { AnyExtension } from '@tiptap/core'
 import { NotaAlPie } from './NotaAlPie.ts'
 import { SangriaParrafo } from './SangriaParrafo.ts'
-import { CabeceraAlineada, CeldaAlineada } from './TablaAlineada.ts'
 import { SaltoPagina } from './SaltoPagina.ts'
 import { Fotografia } from './Fotografia.ts'
+import { Grafico } from './Grafico.ts'
 import { PegadoNotas } from './PegadoNotas.ts'
-import { TablaRotulada } from './TablaRotulada.ts'
+// La tabla como hoja de cálculo vive en Tiqsi desde el 2026-11-12 (la comparten todos los editores de la plataforma).
+import { CabeceraAlineada, CeldaAlineada, FilaHoja, HojaAutomatica, TablaRotulada, VistaHoja } from '@qillqa/tiqsi/hoja'
 import { BuscarReemplazar } from './BuscarReemplazar.ts'
 import { Referencia } from './Referencia.ts'
 import { CambioFormato, ControlCambios, Insercion, Supresion } from './ControlCambios.ts'
 import { Resaltado } from './Resaltado.ts'
 import { Comentario } from './Comentario.ts'
 import { ColorTexto } from './ColorTexto.ts'
+// 2026-11-28: cómo se escribe la marca de una lista numerada («1.», «1)», «(1)», «1.1.»).
+import { MarcaLista } from './MarcaLista.ts'
+import { ListasSanas } from './ListasSanas.ts'
 
 // Configuradas UNA vez: useEditor compara las extensiones por identidad y un
 // `.configure()` dentro del render recrearía el editor en cada pintada.
@@ -62,7 +65,10 @@ export function extensionesParte({ historial = true }: { historial?: boolean } =
   return [
     historial ? KitParte : KitParteSinHistorial,
     TablaRotulada,
-    TableRow,
+    FilaHoja,
+    // 2026-11-12: la tabla como hoja de cálculo (numerar, subtotales y totales, formatos; @qillqa/tiqsi/hoja).
+    HojaAutomatica,
+    VistaHoja,
     CabeceraAlineada,
     CeldaAlineada,
     NotaAlPie,
@@ -70,6 +76,8 @@ export function extensionesParte({ historial = true }: { historial?: boolean } =
     Alineacion,
     SaltoPagina,
     Fotografia,
+    // 2026-11-18: gráfico estadístico con sus datos (barras, columnas, líneas, cronología); el PDF lo dibuja en TikZ.
+    Grafico,
     PegadoNotas,
     // 2026-10-05: m², CO₂ y ordinales; buscar y reemplazar (sin nodos nuevos).
     Superscript,
@@ -89,6 +97,10 @@ export function extensionesParte({ historial = true }: { historial?: boolean } =
     Comentario,
     // 2026-10-19: color de texto (paleta de la identidad); sale al PDF y al Word.
     ColorTexto,
+    // 2026-11-28: el delimitador y el prefijo de la lista numerada (atributos de `orderedList`).
+    MarcaLista,
+    // 2026-11-28: deja sanas las listas mientras se edita (elementos sin párrafo, listas partidas).
+    ListasSanas,
   ]
 }
 
@@ -97,7 +109,10 @@ export function extensionesDocumento({ historial = true }: { historial?: boolean
   return [
     historial ? KitDocumento : KitDocumentoSinHistorial,
     TablaDocumento,
-    TableRow,
+    FilaHoja,
+    // 2026-11-12: la tabla como hoja de cálculo (numerar, subtotales y totales, formatos; @qillqa/tiqsi/hoja).
+    HojaAutomatica,
+    VistaHoja,
     CabeceraAlineada,
     CeldaAlineada,
     NotaAlPie,
@@ -105,6 +120,8 @@ export function extensionesDocumento({ historial = true }: { historial?: boolean
     Alineacion,
     SaltoPagina,
     Fotografia,
+    // 2026-11-18: gráfico estadístico con sus datos (barras, columnas, líneas, cronología); el PDF lo dibuja en TikZ.
+    Grafico,
     PegadoNotas,
     // 2026-10-05: m², CO₂ y ordinales; buscar y reemplazar (sin nodos nuevos).
     Superscript,
@@ -124,5 +141,9 @@ export function extensionesDocumento({ historial = true }: { historial?: boolean
     Comentario,
     // 2026-10-19: color de texto (paleta de la identidad); sale al PDF y al Word.
     ColorTexto,
+    // 2026-11-28: el delimitador y el prefijo de la lista numerada (atributos de `orderedList`).
+    MarcaLista,
+    // 2026-11-28: deja sanas las listas mientras se edita (elementos sin párrafo, listas partidas).
+    ListasSanas,
   ]
 }

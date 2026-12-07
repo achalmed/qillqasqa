@@ -3,7 +3,8 @@
 Un documento pasa solo a ENVIADO cuando queda probado que salió de la entidad.
 Qué lo prueba depende del ámbito (Edison 2026-09-05):
 
-  · EXTERNO: el PDF firmado cargado Y todas las constancias de recepción.
+  · EXTERNO: el PDF firmado cargado Y cada destinatario con su constancia de
+    recepción o con un envío declarado por WhatsApp, correo o en físico (2026-10-31).
   · INTERNO: el registro en el STD del Congreso, que es el acto por el que el
     documento entra al circuito institucional y devuelve número de expediente.
     Pedirle además un cargo sellado sería pedir algo que nadie devuelve.
@@ -39,48 +40,42 @@ _ESTADOS_ORIGEN = {"APROBADO", "FIRMADO"}
 def _destinatarios(doc: Documento) -> list[str]:
     """Mismo criterio que la bandeja: líneas «Nombre — Cargo» de
     destinatario_nombre, tomando el texto antes de « — »."""
-    return [
-        linea.split(" — ", 1)[0].strip()
-        for linea in (doc.campos.get("destinatario_nombre") or "").splitlines()
-        if linea.strip()
-    ]
+    from qillqasqa.servicios.destinos import principales
+
+    return principales(doc.campos)
 
 
 async def condiciones_cumplidas(sesion: AsyncSession, doc: Documento) -> bool:
     """¿Está probado que el documento salió de la entidad?
 
     En los INTERNOS basta el registro en el STD. En los EXTERNOS hace falta el
-    documento firmado Y las constancias de recepción completas: una por
-    destinatario (≥1 si hay uno solo). El conteo coincide con el indicador n/m
-    de la bandeja, para que «n/m en verde» y «enviado automáticamente»
-    signifiquen lo mismo.
+    documento firmado Y que cada destinatario esté cubierto: por su constancia
+    de recepción o, desde el 2026-10-31, por un envío por WhatsApp, correo o en
+    físico que una persona declaró (servicios/envios.py; confirmación manual).
+    El conteo coincide con el indicador n/m de la bandeja.
     """
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+
     if svc_ambito.clasificar(doc, await svc_ambito.indice_congreso(sesion)) == (
         svc_ambito.INTERNO
     ):
         return bool(doc.std_registrado)
-    filas = (
-        await sesion.execute(
-            select(Adjunto).where(
-                Adjunto.documento_id == doc.id,
-                Adjunto.categoria.in_(["firmado", "recepcion"]),
-            )
-        )
-    ).scalars().all()
-    hay_firmado = any(a.categoria == "firmado" for a in filas)
-    recepciones = sum(1 for a in filas if a.categoria == "recepcion")
+    c = (await svc_adjuntos.por_categoria(sesion, [doc.id])).get(doc.id, {})
     requeridas = max(1, len(_destinatarios(doc)))
-    return hay_firmado and recepciones >= requeridas
+    return c.get("firmado") is not None and svc_adjuntos.cubiertos(c, requeridas) >= requeridas
 
 
 async def anunciar_estado(
-    sesion: AsyncSession, doc: Documento, usuario: Usuario | None, anterior: str, *, avisar: bool = True
+    sesion: AsyncSession, doc: Documento, usuario: Usuario | None, anterior: str, *, avisar: bool = True,
+    extra: dict | None = None,
 ) -> None:
     """Lo que acompaña a TODO cambio de estado, a mano (`PUT /estado`) o automático (este
     módulo): el evento `documento.estado`, que las reglas publican en el chat o en Telegram,
     y la conciliación de los recibidos que el oficio responde (FIRMADO o ENVIADO los da por
     respondidos). Antes solo el manual lo hacía. `avisar=False` (la puesta al día de estados
-    viejos) concilia sin emitir: un «Firmado» de hace un mes en el chat sería ruido."""
+    viejos) concilia sin emitir: un «Firmado» de hace un mes en el chat sería ruido. `extra` va en los datos del evento
+    (2026-11-17): `aviso_texto`, el aviso ajustado a mano, y `sin_aviso_chat`, que calla el chat y Telegram sin apagar
+    las demás reglas (notificar, tareas)."""
     from qillqasqa.servicios import conciliacion_recibidos
     from qillqasqa import eventos as qillqasqa_eventos
     from qillqasqa.servicios.documentos_contrato import datos_evento
@@ -88,10 +83,62 @@ async def anunciar_estado(
     if avisar:
         await qillqasqa_eventos.emitir(
             sesion, "documento.estado", f"doc:{doc.id}",
-            {**datos_evento(doc, usuario), "estado": doc.estado, "estado_anterior": anterior},
+            {**datos_evento(doc, usuario), "estado": doc.estado, "estado_anterior": anterior, **(extra or {})},
             clave=f"doc:{doc.id}:estado:{doc.estado}:{doc.version_contenido}", usuario=usuario,
         )
     await conciliacion_recibidos.conciliar_seguro(sesion, doc, usuario.id if usuario else None)
+
+
+CATEGORIAS_DE_CARGO = ("recepcion", "recepcion_copia")
+
+
+def cargo_tardio(categoria: str, estado: str, envio_automatico: bool) -> bool:
+    """¿Este cargo llega con el documento ya ENVIADO? (pura). Si con él pasó a ENVIADO, el aviso de `documento.estado`
+    ya lo lleva y no hace falta otro."""
+    return categoria in CATEGORIAS_DE_CARGO and estado == "ENVIADO" and not envio_automatico
+
+
+# Una entrega antes de completar el envío (2026-11-12, Edison: «cuando se envíe a uno de los destinatarios el sistema debe
+# marcarse enviado parcialmente para que el bot reconozca que se envió a un destinatario; ahora espera que se envíe a todos
+# y recién avisa»): el documento firmado que llega a uno de sus destinos (cargo o envío declarado) publica su aviso en
+# «Enviados» con a quién ya llegó; cada entrega siguiente lo reemplaza, hasta «Enviado a todos». El estado no cambia: sigue
+# siendo ENVIADO cuando están todos los destinatarios (las copias se siguen aparte).
+ESTADOS_DE_ENTREGA_PARCIAL = ("APROBADO", "FIRMADO")
+
+
+def entrega_parcial(categoria: str, estado: str, envio_automatico: bool) -> bool:
+    """¿Este cargo es una entrega antes de completar el envío? (pura)."""
+    return categoria in CATEGORIAS_DE_CARGO and estado in ESTADOS_DE_ENTREGA_PARCIAL and not envio_automatico
+
+
+async def anunciar_entrega(sesion: AsyncSession, doc: Documento, usuario: Usuario | None, clave: str, *, cargo: str = "",
+                           categoria: str = "") -> None:
+    """El evento `documento.cargo` de una entrega (un cargo o un envío declarado) con el documento aún sin completar
+    (`parcial`) o ya enviado: su aviso de Enviados se publica otra vez con a quién ya llegó (`documentos.v1.entrega`)."""
+    from qillqasqa import eventos as qillqasqa_eventos
+    from qillqasqa.servicios.documentos_contrato import datos_evento
+
+    await qillqasqa_eventos.emitir(
+        sesion, "documento.cargo", f"doc:{doc.id}",
+        {**datos_evento(doc, usuario), "estado": doc.estado, "cargo": cargo, "categoria": categoria,
+         "parcial": doc.estado in ESTADOS_DE_ENTREGA_PARCIAL},
+        clave=f"doc:{doc.id}:entrega:{clave}", usuario=usuario,
+    )
+
+
+async def anunciar_cargo(sesion: AsyncSession, doc: Documento, adj: Adjunto, usuario: Usuario | None) -> None:
+    """El evento `documento.cargo` (2026-11-10, Edison: «si un documento fue enviado, también considerar enviar su cargo»):
+    llegó un cargo de un documento que ya estaba ENVIADO (dado por enviado a mano, por un envío declarado o el cargo de una
+    copia), y el aviso de Enviados se publica otra vez con él. En la transacción de quien sube; sale tras el commit."""
+    from qillqasqa import eventos as qillqasqa_eventos
+    from qillqasqa.servicios.documentos_contrato import datos_evento
+
+    await qillqasqa_eventos.emitir(
+        sesion, "documento.cargo", f"doc:{doc.id}",
+        {**datos_evento(doc, usuario), "estado": doc.estado, "cargo": adj.nombre_original or "", "categoria": adj.categoria,
+         "parcial": doc.estado in ESTADOS_DE_ENTREGA_PARCIAL},
+        clave=f"doc:{doc.id}:cargo:{adj.id}", usuario=usuario,
+    )
 
 
 async def verificar(
@@ -120,7 +167,7 @@ async def verificar(
         + (
             "documento interno registrado en el STD del Congreso"
             if interno
-            else "documento firmado + constancias de recepción completas"
+            else "documento firmado y entregado a cada destinatario"
         )
         + ")",
     )

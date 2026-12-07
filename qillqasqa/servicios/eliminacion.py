@@ -26,7 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from qillqasqa.modelos import Adjunto, Documento, Evento, Relacion, VersionDocumento
+from qillqasqa.modelos import Adjunto, Documento, Evento, FirmadoRetirado, Relacion, VersionDocumento
 from qillqasqa.servicios.carpetas import carpeta
 from qillqasqa.servicios.numeracion import liberar_numero, numero_mostrado
 
@@ -142,7 +142,7 @@ async def limpiar_relaciones(sesion: AsyncSession, nodo: str, etiqueta: str = ""
     return {"borradas": len(borrar), "marcadas": len(marcar)}
 
 
-async def eliminar(sesion: AsyncSession, doc: Documento) -> None:
+async def eliminar(sesion: AsyncSession, doc: Documento, usuario_id: int | None = None) -> None:
     # Primero el número (bloquea el contador y valida que sea el último);
     # todo ocurre en UNA transacción: si algo falla, nada queda a medias.
     etiqueta = numero_mostrado(doc)  # antes del rollback (expira atributos)
@@ -156,7 +156,12 @@ async def eliminar(sesion: AsyncSession, doc: Documento) -> None:
             "posteriores de la misma serie).",
         )
     doc_id = doc.id
-    if doc.origen in ("qillqa", "manual"):
+    if doc.origen == "qillqa":
+        # A la papelera (2026-10-22): se guarda entero y su carpeta se aparta; se recupera 30 días (servicios/papelera.py).
+        from qillqasqa.servicios import papelera
+
+        await papelera.guardar(sesion, doc, usuario_id)
+    elif doc.origen == "manual":
         dir_doc = carpeta(doc)
         if dir_doc and dir_doc.exists():
             shutil.rmtree(dir_doc, ignore_errors=True)
@@ -178,7 +183,8 @@ async def eliminar(sesion: AsyncSession, doc: Documento) -> None:
     from qillqasqa.servicios import espacio_word
 
     await espacio_word.quitar_de_todos(sesion, doc_id)
-    for tabla in (VersionDocumento, Evento, Adjunto):
+    # `FirmadoRetirado` (2026-12-03): sin el documento, la memoria de sus firmados quitados no le sirve a nadie.
+    for tabla in (VersionDocumento, Evento, Adjunto, FirmadoRetirado):
         await sesion.execute(
             delete(tabla).where(tabla.documento_id == doc_id)
         )

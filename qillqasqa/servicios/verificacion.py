@@ -164,8 +164,8 @@ def anotar_copias(copias: list[dict], por_nombre: dict[str, list[dict]]) -> list
 
 
 async def segun_directorio(sesion, campos: dict, lista: list[dict], copias: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Puntos y copias anotados con lo que el directorio dice hoy (búsqueda por nombre exacto,
-    sin tildes; un solo destinatario)."""
+    """Puntos y copias anotados con lo que el directorio dice hoy (un solo destinatario: `directorio.v1.reconocer`;
+    las copias, por nombre exacto sin tildes)."""
     nombre = str(campos.get("destinatario_nombre") or "").strip()
     buscados = {_norma(c.get("nombre", "")) for c in copias if c.get("nombre")}
     if nombre and "\n" not in nombre:
@@ -182,4 +182,79 @@ async def segun_directorio(sesion, campos: dict, lista: list[dict], copias: list
         if n in buscados:
             por_nombre.setdefault(n, []).append(p)
     persona = unica(por_nombre.get(_norma(nombre), [])) if nombre and "\n" not in nombre else None
+    # El destinatario, con el reconocedor único del Directorio (2026-11-12): primero la ficha elegida al redactar (aunque
+    # el Directorio haya corregido después su nombre o su cargo: eso es justo lo que se ofrece), si no por su nombre con el
+    # criterio del Directorio. Sin ese contrato, como antes (nombre exacto).
+    if nombre and "\n" not in nombre:
+        from qillqasqa.servicios.destinatario_vinculo import vinculo
+
+        persona_id, institucion_id = vinculo(campos)
+        r = await puertos.reconocer(nombre, str(campos.get("destinatario_institucion") or ""), persona_id, institucion_id)
+        if r is not None:
+            persona = r.get("persona")
     return anotar_puntos(lista, diferencias_destinatario(campos, persona), campos), anotar_copias(copias, por_nombre)
+
+
+# --- Lo demás que conviene mirar antes de numerar (2026-10-26) ------------------------------------
+# Edison: «en Generar oficial debe mostrarme más información relevante a revisar antes de generar».
+# No se marca ni bloquea: es el resumen de cómo saldrá el documento, con lo que pide atención en `aviso`.
+
+
+async def resumen(sesion, doc: Documento, campos: dict, cuerpo: dict | None = None) -> list[dict]:
+    """[{etiqueta, valor, aviso}]: el número que recibirá, cómo sale el destinatario, los adjuntos, el plazo de
+    respuesta y las observaciones sin levantar."""
+    from qillqasqa.latex.generador import cargo_con_entidad
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+    from qillqasqa.servicios import comentarios as svc_com
+    from qillqasqa.servicios import exportar_md, plazos
+    from qillqasqa.servicios.numeracion import numero_siguiente
+
+    salida: list[dict] = []
+
+    def poner(etiqueta: str, valor: str, aviso: bool = False) -> None:
+        salida.append({"etiqueta": etiqueta, "valor": valor, "aviso": aviso})
+
+    poner("Número que recibirá", f"{await numero_siguiente(sesion, doc)} (si nadie numera otro antes)")
+    if doc.tipo == "mocion":
+        # La moción (2026-10-26): su clase, las firmas que exige y quién le da el número oficial. Sin plazo de
+        # respuesta ni línea «Adj.»: la tramita la Cámara.
+        from qillqasqa.servicios import mociones
+        clase = mociones.tipo_mocion(str(campos.get("tipo_mocion") or ""))
+        poner("Tipo de moción", clase["nombre"] or "sin elegir", aviso=not campos.get("tipo_mocion"))
+        aviso = mociones.aviso_firmas(campos)
+        n = len(mociones.firmantes(campos))
+        poner("Firmas", aviso or f"{n} entre autores y adherentes", aviso=bool(aviso))
+        if clase.get("nota"):
+            poner("Trámite", clase["nota"])
+        poner("Número oficial", "Lo da la Cámara al recibirla en el STD (anótelo con el Registro Único); el MOC es de control")
+        abiertas = await svc_com.pendientes(sesion, doc.id)
+        if abiertas:
+            poner("Observaciones sin levantar", f"{len(abiertas)}: revíselas antes de numerar", aviso=True)
+        return salida
+    cargo =str(campos.get("destinatario_cargo") or "").strip()
+    inst = str(campos.get("destinatario_institucion") or "").strip()
+    if cargo or inst:
+        poner("Así sale el cargo", cargo_con_entidad(cargo, inst) if cargo and inst else cargo or inst)
+    nombres = str(campos.get("destinatario_nombre") or "").splitlines()
+    if len([n for n in nombres if n.strip()]) > 1:
+        poner("Destinatarios", f"{len([n for n in nombres if n.strip()])}: uno por cada cargo de recepción")
+    adjuntos = await svc_adjuntos.nombres_adjuntos(sesion, doc.id)
+    manuales = svc_adjuntos.nombres_manuales(campos)
+    todos = svc_adjuntos.combinar_adjuntos(manuales, adjuntos)
+    poner("Adjuntos (línea «Adj.»)", "; ".join(todos) if todos else "ninguno")
+    p = doc.plazo_legal or {}
+    asunto = str(campos.get("asunto") or campos.get("sumilla_solicito") or "")
+    if p.get("activo") is False:
+        poner("Plazo de respuesta", "apagado a mano: no se contará")
+    elif p.get("activo") or plazos.es_pedido(doc.tipo, f"{asunto} {exportar_md.cuerpo_a_md(cuerpo or doc.cuerpo)}") \
+            or plazos.es_solicitud(doc.tipo, asunto) \
+            or plazos.es_reiteracion(asunto, p):
+        reitera = plazos.es_reiteracion(asunto, p)
+        dias = int(p.get("dias") or (plazos.PLAZO_REITERACION if reitera else plazos.PLAZO_PEDIDO))
+        poner("Plazo de respuesta", f"{dias} días hábiles desde que la entidad lo reciba (la fecha del cargo)")
+    else:
+        poner("Plazo de respuesta", "no lleva: el documento no pide nada (puede activarse a mano en el seguimiento)")
+    abiertas = await svc_com.pendientes(sesion, doc.id)
+    if abiertas:
+        poner("Observaciones sin levantar", f"{len(abiertas)}: revíselas antes de numerar", aviso=True)
+    return salida

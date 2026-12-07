@@ -13,6 +13,8 @@
  *     4 CAPÍTULO    romano              CAPÍTULO I
  *     5 SUBCAPÍTULO arábigo             SUBCAPÍTULO 1
  *     6 Artículo    arábigo + epígrafe  Artículo 1.- Objeto de la ley
+ *   Con una excepción (cap. VI, p. 61): «salvo los artículos del título
+ *   preliminar que se identifican con números romanos» (Artículo I.- …).
  *   Disposiciones complementarias: ordinal en mayúsculas (PRIMERA., ÚNICA.).
  * En el texto: las agrupaciones son títulos de nivel 2 (centrados, como en el
  * PDF: su mención y, en el título siguiente, su denominación) y los artículos
@@ -22,7 +24,10 @@
  * Los números NO se escriben a mano: «Insertar» pone el siguiente y
  * «Renumerar» los rehace en orden (los artículos corren por toda la ley; los
  * capítulos vuelven a I en cada título, los subcapítulos a 1 en cada capítulo
- * y las secciones a PRIMERA en cada libro).
+ * y las secciones a PRIMERA en cada libro). Uno y otro reciben la CLAVE DE LA
+ * PARTE, porque en el preliminar los artículos van en romanos: cada parte se
+ * edita en su propio editor (Proyecto.tsx), así que la cuenta de una nunca ve
+ * los artículos de otra.
  */
 import type { Editor } from '@tiptap/core'
 
@@ -101,6 +106,15 @@ const RE = {
   articulo: /^Art[íi]culo\s+(\d+)([A-Za-z]*)/i,
   disposicion: new RegExp(`^(${ORD_F.join('|')}|${ORD_F_MAS.join('|')}|SEPTIMA|DECIMA|[ÚU]NICA)\\b`, 'i'),
 }
+// La excepción del título preliminar: sus artículos se identifican con números romanos (Manual, cap. VI, p. 61:
+// «salvo los artículos del título preliminar que se identifican con números romanos»), y el verificador del Taller lo
+// exige desde el 2026-11-30 (regla `preliminar_romanos`). Va en su propio patrón y solo se prueba en la parte
+// `preliminar`: `RE.articulo` sigue leyendo solo cifras, porque fuera del preliminar un romano es el defecto que el
+// verificador señala, no un artículo que haya que renumerar; y si `RE.articulo` los leyera, el contador de `numerar`
+// los reescribiría en arábigos, rompiendo el preliminar de todos los proyectos. En mayúsculas y sin `i`, como el
+// Manual los escribe: con `i`, «Artículo civil» casaría entero. Detrás del romano no puede venir otra letra, o
+// «Artículo Importante» sería el artículo I. Espejo de RE_ARTICULO_ROMANO del generador (latex/proyecto_ley.py).
+const RE_ARTICULO_ROMANO = /^Art[íi]culo\s+([IVXLC]+)(?![^\W\d_])/
 const MENCION: Record<Exclude<Nivel, 'articulo' | 'disposicion'>, (n: number) => string> = {
   libro: (n) => `LIBRO ${ordM(n)}`,
   seccion: (n) => `SECCIÓN ${ordF(n)}`,
@@ -112,26 +126,37 @@ const NIVEL_DE: Nivel[] = ['libro', 'seccion', 'titulo', 'capitulo', 'subcapitul
 
 interface Marca { pos: number; nivel: Nivel; largo: number; sufijo: string }
 
+/**
+ * ¿Este título del texto es una mención de la estructura? Devuelve su nivel y cuánto mide la mención (lo único que
+ * «Renumerar» reemplaza: el separador y el epígrafe quedan como están, sea «Artículo I.-» o «Artículo I.»).
+ * En el preliminar el artículo se lee también en romanos, y primero en cifras, para que «Renumerar» pase a romanos
+ * lo que ya esté escrito en arábigo.
+ */
+function marcaDe(texto: string, preliminar: boolean): Omit<Marca, 'pos'> | null {
+  for (const nivel of NIVEL_DE) {
+    const m =
+      nivel === 'articulo' && preliminar
+        ? RE.articulo.exec(texto) ?? RE_ARTICULO_ROMANO.exec(texto)
+        : RE[nivel].exec(texto)
+    if (m) return { nivel, largo: m[0].length, sufijo: nivel === 'articulo' ? m[2] ?? '' : '' }
+  }
+  return null
+}
+
 /** Los títulos del texto que son menciones de la estructura, en orden. */
-function marcas(editor: Editor): Marca[] {
+function marcas(editor: Editor, preliminar: boolean): Marca[] {
   const salida: Marca[] = []
   editor.state.doc.descendants((n, pos) => {
     if (n.type.name !== 'heading') return true
-    const t = n.textContent
-    for (const nivel of NIVEL_DE) {
-      const m = RE[nivel].exec(t)
-      if (m) {
-        salida.push({ pos: pos + 1, nivel, largo: m[0].length, sufijo: nivel === 'articulo' ? m[2] ?? '' : '' })
-        break
-      }
-    }
+    const m = marcaDe(n.textContent, preliminar)
+    if (m) salida.push({ pos: pos + 1, ...m })
     return false
   })
   return salida
 }
 
 /** La mención que corresponde a cada marca, con los reinicios del Manual. */
-function numerar(lista: Marca[]): string[] {
+function numerar(lista: Pick<Marca, 'nivel' | 'sufijo'>[], preliminar: boolean): string[] {
   const c = { libro: 0, seccion: 0, titulo: 0, capitulo: 0, subcapitulo: 0, articulo: 0, disposicion: 0 }
   const totalDisp = lista.filter((m) => m.nivel === 'disposicion').length
   return lista.map((m) => {
@@ -141,16 +166,23 @@ function numerar(lista: Marca[]): string[] {
       case 'titulo': c.titulo++; c.capitulo = 0; c.subcapitulo = 0; return MENCION.titulo(c.titulo)
       case 'capitulo': c.capitulo++; c.subcapitulo = 0; return MENCION.capitulo(c.capitulo)
       case 'subcapitulo': c.subcapitulo++; return MENCION.subcapitulo(c.subcapitulo)
-      case 'articulo': c.articulo++; return `Artículo ${c.articulo}${m.sufijo}`
+      // En el preliminar, romanos (Manual, cap. VI, p. 61); en el articulado, cifras. El número con letra («1A»)
+      // se queda en cifras hasta en el preliminar: «Artículo IA» no lo volvería a leer como artículo ni este
+      // archivo ni el generador, y el verificador no observa esa forma (solo la cifra desnuda, `numero.isdigit()`).
+      case 'articulo': c.articulo++; return `Artículo ${preliminar && !m.sufijo ? romano(c.articulo) : c.articulo}${m.sufijo}`
       case 'disposicion': c.disposicion++; return totalDisp === 1 ? 'ÚNICA' : ordF(c.disposicion)
     }
   })
 }
 
-/** Rehace todos los números en orden. Devuelve cuántos cambió. */
-export function renumerar(editor: Editor): number {
-  const lista = marcas(editor)
-  const nuevos = numerar(lista)
+/**
+ * Rehace todos los números en orden. Devuelve cuántos cambió. `clave` es la parte que se edita: el preliminar
+ * numera sus artículos en romanos, y sin ella saldrían en arábigos, que es lo que el verificador observa.
+ */
+export function renumerar(editor: Editor, clave: string): number {
+  const preliminar = clave === 'preliminar'
+  const lista = marcas(editor, preliminar)
+  const nuevos = numerar(lista, preliminar)
   let cambios = 0
   let tr = editor.state.tr
   // De atrás hacia adelante: las posiciones anteriores no se mueven.
@@ -166,6 +198,23 @@ export function renumerar(editor: Editor): number {
   return cambios
 }
 
+/**
+ * Lo que «Renumerar» dejaría escrito en los títulos de una parte: cada uno con su número rehecho y lo demás intacto
+ * (el separador y el epígrafe), o tal cual si no es una mención de la estructura. Es la cuenta de `renumerar` sin
+ * montar un editor (el mismo `marcaDe`, el mismo `numerar` y el mismo recorte), y es como la prueba la mira
+ * (pruebas/estructuraLey.test.ts): un editor de TipTap necesita un DOM que las pruebas de Node no tienen.
+ */
+export function renumeracionDe(titulos: string[], clave: string): string[] {
+  const preliminar = clave === 'preliminar'
+  const lista = titulos.map((t) => marcaDe(t, preliminar))
+  const nuevos = numerar(lista.filter((m): m is Omit<Marca, 'pos'> => m !== null), preliminar)
+  let i = 0
+  return titulos.map((titulo, k) => {
+    const m = lista[k]
+    return m ? nuevos[i++] + titulo.slice(m.largo) : titulo
+  })
+}
+
 const h = (level: number, text: string) => ({ type: 'heading', attrs: { level }, content: [{ type: 'text', text }] })
 const p = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
 
@@ -174,11 +223,13 @@ const p = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text
  * le toca, y renumera todo. Las agrupaciones llevan su mención y su
  * denominación; el artículo y la disposición, su epígrafe y un párrafo.
  */
-export function insertar(editor: Editor, nivel: Nivel, separador = '.-'): void {
+export function insertar(editor: Editor, nivel: Nivel, clave: string, separador = '.-'): void {
   const sep = separador.trim() || '.-'
+  // En el preliminar, romanos (Manual, cap. VI, p. 61): se inserta «Artículo I» y «Renumerar» lo pone en su sitio
+  // («Artículo 0» en el articulado: un número que no choca con ninguno y que la renumeración de abajo corrige).
   const bloques =
     nivel === 'articulo'
-      ? [h(3, `Artículo 0${sep} [Epígrafe del artículo]`), p('[Texto del artículo]')]
+      ? [h(3, `Artículo ${clave === 'preliminar' ? 'I' : '0'}${sep} [Epígrafe del artículo]`), p('[Texto del artículo]')]
       : nivel === 'disposicion'
         ? [h(3, `PRIMERA${sep} [Epígrafe de la disposición]`), p('[Texto de la disposición]')]
         : [h(2, MENCION[nivel](1)), h(2, nivel === 'subcapitulo' ? '[Denominación del subcapítulo]' : '[DENOMINACIÓN]')]
@@ -197,7 +248,7 @@ export function insertar(editor: Editor, nivel: Nivel, separador = '.-'): void {
   let fin = 0
   for (let k = 0; k < i; k++) fin += doc.child(k).nodeSize
   editor.chain().focus().insertContentAt(fin, bloques).run()
-  renumerar(editor)
+  renumerar(editor, clave)
   // Deja seleccionado el primer «[…]» insertado: se escribe encima.
   let desde = -1
   let hasta = -1
@@ -219,7 +270,8 @@ export function insertar(editor: Editor, nivel: Nivel, separador = '.-'): void {
  */
 export function plantillaParte(clave: string, separador = '.-'): object | null {
   const sep = separador.trim() || '.-'
-  const art = (n: number, epigrafe: string, texto: string) => [h(3, `Artículo ${n}${sep} ${epigrafe}`), p(texto)]
+  // `n` es número o romano: en el preliminar, romano (Manual, cap. VI, p. 61).
+  const art = (n: number | string, epigrafe: string, texto: string) => [h(3, `Artículo ${n}${sep} ${epigrafe}`), p(texto)]
   const dsp = (ord: string, epigrafe: string, texto: string) => [h(3, `${ord}${sep} ${epigrafe}`), p(texto)]
   const doc = (content: object[]) => ({ type: 'doc', content })
   switch (clave) {
@@ -230,7 +282,7 @@ export function plantillaParte(clave: string, separador = '.-'): object | null {
         ...art(3, 'Ámbito de aplicación', 'La presente ley es de aplicación a [personas, entidades o actividades comprendidas].'),
       ])
     case 'preliminar':
-      return doc([...art(1, '[Principio]', '[Enunciado del principio que inspira la ley].')])
+      return doc([...art('I', '[Principio]', '[Enunciado del principio que inspira la ley].')])
     case 'dcf':
       return doc([
         ...dsp('PRIMERA', 'Reglamentación', 'El Poder Ejecutivo reglamenta la presente ley en un plazo máximo de [sesenta] días calendario contados desde su entrada en vigor.'),
@@ -242,25 +294,42 @@ export function plantillaParte(clave: string, separador = '.-'): object | null {
       return doc([...dsp('ÚNICA', 'Modificación del artículo [N] de la Ley [número], [nombre de la ley]', 'Se modifica el artículo [N] de la Ley [número], [nombre de la ley], en los siguientes términos:'), p('«Artículo [N]. [Epígrafe]'), p('[Texto modificado]».')])
     case 'dcd':
       return doc([...dsp('ÚNICA', 'Derogación', 'Se deroga [la norma o disposición que se deja sin efecto].')])
-    // --- Exposición de motivos (Manual, 3.ª ed., p. 83) ---------------------
-    // Fundamentos es siempre la sección I: sus apartados van numerados (I.1…).
-    // Las demás partes se numeran solas en el PDF (II, III…): sus subtítulos
-    // van sin número para no chocar con esa numeración.
+    // --- Exposición de motivos (Reglamento de la Cámara de Diputados, art. 106; 2026-11-18) ---------------
+    // El orden es el del artículo 106 (I. problema … IX. impacto ambiental) y, con gasto, el de la Sentencia
+    // 158/2026 del Tribunal Constitucional (X a XII). Cada parte se numera sola en el PDF por su lugar; los
+    // apartados de la estructura base llevan el número que les toca con todas las partes escritas (I.1, II.1…).
+    case 'preambulo':
+      return doc([p('Los rótulos de cada sección corresponden a los requisitos del artículo 106 del Reglamento de la Cámara de Diputados[ y a los del fundamento 118.II de la Sentencia 158/2026 del Tribunal Constitucional, si el proyecto implica gasto].'), p('Siglas usadas en esta exposición de motivos: [SIGLA, nombre completo; …].')])
+    case 'problema':
+      return doc([
+        h(3, 'I.1. Contexto'), p('[Los hechos que originan la iniciativa, con su fuente].'),
+        h(3, 'I.2. El problema público'), p('[Qué problema resuelve la ley, en una frase; a quiénes afecta y cuántos son; sus componentes o dimensiones (a, b, c…), cada uno vinculado con el artículo de la fórmula legal que lo atiende].'),
+        h(3, 'I.3. Razón de oportunidad'), p('[Por qué ahora: antecedentes, dictámenes previos, cambios institucionales].'),
+      ])
+    case 'evidencia':
+      return doc([
+        h(3, 'II.1. Magnitud del problema'), p('[Cifras oficiales con su fuente primaria (cuadro o figura con número, título y fuente). Lo que la cifra no dice: subregistro, criterios distintos].'),
+        h(3, 'II.2. Hallazgos de estudios e informes'), p('[Lo que concluyen los organismos y la literatura revisada, citada en nota al pie].'),
+      ])
+    case 'objetivos':
+      return doc([p('Objetivo general. [Lo que la ley logra, en una frase].'), p('Objetivos específicos.'), p('(i) [Objetivo específico vinculado con el artículo que lo cumple].'), p('(ii) [Objetivo específico].')])
     case 'fundamentos':
       return doc([
-        h(3, 'I.1. Identificación del problema'), p('[Qué problema público resuelve la propuesta, a quiénes afecta y con qué magnitud; cifras y fuentes].'),
-        h(3, 'I.2. Situación actual'), p('[Estado actual de la situación fáctica o jurídica que se pretende regular o modificar].'),
-        h(3, 'I.3. Propuesta y nuevo estado'), p('[Qué cambia la ley y cuál es la situación que genera].'),
-        h(3, 'I.4. Necesidad, viabilidad y oportunidad'), p('[Por qué es necesaria una ley, por qué es viable y por qué ahora].'),
-        h(3, 'I.5. Marco normativo'), p('[Constitución, leyes y normas vinculadas; tratados; jurisprudencia relevante].'),
-        h(3, 'I.6. Opiniones sobre la propuesta'), p('[Opiniones solicitadas o recibidas de entidades y especialistas, cuando corresponda].'),
+        h(3, 'IV.1. Idoneidad de la vía legislativa'), p('[Por qué la medida requiere una ley y no basta una norma administrativa].'),
+        h(3, 'IV.2. Fundamento constitucional y legal'), p('[Constitución, leyes y normas vinculadas; jurisprudencia del Tribunal Constitucional].'),
+        h(3, 'IV.3. Estándares internacionales'), p('[Tratados, observaciones generales y jurisprudencia interamericana aplicables].'),
+        h(3, 'IV.4. Doctrina'), p('[Lo que la doctrina sostiene, con sus autores en nota al pie].'),
+        h(3, 'IV.5. Fundamento de cada disposición'), p('[Por qué cada artículo de la fórmula legal dice lo que dice].'),
       ])
     case 'antecedentes':
-      return doc([p('[Proyectos de ley presentados sobre la misma materia en este y en anteriores periodos: número, autor, fecha, estado y en qué se diferencian de esta propuesta]. Si no los hay: «No se registran iniciativas legislativas anteriores sobre la materia».')])
+      return doc([h(3, 'V.1. Antecedentes legislativos'), p('[Proyectos de ley presentados sobre la misma materia en este y en anteriores periodos: número, autor, fecha, estado y en qué se diferencian de esta propuesta]. Si no los hay: «No se registran iniciativas legislativas anteriores sobre la materia».'), h(3, 'V.2. Investigaciones y fuentes utilizadas'), p('[Las investigaciones, informes y propuestas de terceros que se usaron, sin omitir ninguna (Reglamento, art. 107)].')])
+    case 'sectores':
+      return doc([p('La presente propuesta comprende a los siguientes sectores: [Ministerio …, por …; gobiernos regionales …; organismos …].')])
     case 'efecto':
-      return doc([p('La presente propuesta [crea / modifica / complementa / deroga] [normas que afecta] y [no contraviene / se armoniza con] la Constitución Política del Perú ni el ordenamiento jurídico vigente. [Explique en qué sentido cambia la legislación nacional].')])
+      return doc([p('La presente propuesta [no modifica ni deroga norma alguna / modifica el artículo [N] de la Ley [número] / deroga …], y [se armoniza con] la Constitución Política del Perú y el ordenamiento jurídico vigente. [Explique en qué sentido cambia la legislación nacional].')])
     case 'costo-beneficio':
       return doc([
+        h(3, 'Actores y efectos'), p('[Cuadro: actor, beneficio o costo, si es monetario o no, y su magnitud (Guía 06-2005-DCD-DGP/CR)].'),
         h(3, 'Beneficios'), p('[Quiénes se benefician y cómo: ciudadanos, Estado, sectores; de ser posible, en cifras].'),
         h(3, 'Costos'), p('[Costos para el Estado y para los particulares. Si no irroga gasto: «La presente propuesta no irroga gasto al Tesoro Público»].'),
         h(3, 'Balance'), p('[Por qué los beneficios superan a los costos].'),
@@ -268,7 +337,15 @@ export function plantillaParte(clave: string, separador = '.-'): object | null {
     case 'agenda':
       return doc([p('La presente iniciativa se vincula con la Política de Estado [N] del Acuerdo Nacional, «[nombre de la política]», y con el tema [N] de la Agenda Legislativa del periodo anual de sesiones [AAAA-AAAA], «[tema]».')])
     case 'ambiental':
-      return doc([p('[Incidencia de la propuesta en el ambiente. Si no la tiene: «La presente propuesta no tiene incidencia ambiental»].')])
+      return doc([p('[Incidencia de la propuesta en el ambiente. Si no la tiene: «La presente proposición legislativa no genera impacto ambiental»].')])
+    case 'desc':
+      return doc([p('La iniciativa tutela los siguientes derechos, con indicación del umbral de protección al que responde cada contenido (Sentencia 158/2026, fundamentos 132 a 134):'), p('[Cuadro: derecho, fundamento, contenido que se garantiza y umbral].')])
+    case 'financiamiento':
+      return doc([p('De conformidad con el fundamento 118.II.(i) de la Sentencia 158/2026, se identifica expresamente la fuente de financiamiento: [reasignaciones dentro del presupuesto de los pliegos …; programas presupuestales …], sin demandar recursos adicionales al Tesoro Público.'), p('[Cuadro: fuente, rubro, mecanismo].')])
+    case 'necesidades':
+      return doc([p('La iniciativa atiende un servicio social básico, [salud / educación / …], y las siguientes necesidades sociales claramente identificadas (fundamento 118.II.(iii) de la Sentencia 158/2026):'), p('• [Población: necesidad y cifra, con su fuente].')])
+    case 'anexos':
+      return doc([h(3, 'ANEXO 1'), p('[Título del anexo]'), p('[Cuadro con el listado, con su fuente].')])
     case 'conclusion':
       return doc([p('[Síntesis de por qué el Congreso debe aprobar la ley, en un párrafo].')])
     default:

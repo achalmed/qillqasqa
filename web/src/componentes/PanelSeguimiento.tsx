@@ -14,6 +14,17 @@
  *
  * Lo usan por igual el editor de la plataforma y la vista heredada: el
  * seguimiento del trámite no depende de cómo se redactó el documento.
+ *
+ * JERARQUÍA DE ACCIONES DE LA FICHA DEL DOCUMENTO (2026-11-14, Edison: «tenemos varios tipos de botón de forma, de
+ * color, de tamaño»; la regla completa, en ../qillqa/docs/plataforma/rediseno-macos.md §Jerarquía de acciones):
+ *  - Primaria, RELLENA y una sola por pantalla (Von Restorff): la acción del paso que toca, en la barra del editor
+ *    («Registrar en el STD», «Firmar», «Enviar»…). En este panel nada va relleno cuando está en la ficha (compacto).
+ *  - Secundaria, DELINEADA, 32 px y 13 px: lo que se hace en una región («Seguimiento completo», «Descargar»,
+ *    «Copiar cuerpo», «Duplicar», «Registrar en el STD» cuando no es el paso, «Reiterar»).
+ *  - Terciaria, de TEXTO, 32 px y 13 px: ajustes y lo que se usa poco («Cambiar», «Historial», «Quitar registro»,
+ *    «Corregir este», «Anotar»).
+ *  - Navegación: una lista de enlaces sin caja por elemento (las partes y los accesos de la columna izquierda).
+ *  - Un selector (Automático, interno o externo) mide lo mismo que un botón: 32 px y 13 px.
  */
 import OrigenSemana from './semana/OrigenSemana'
 import { Fragment, useCallback, useContext, useEffect, useState } from 'react'
@@ -22,6 +33,7 @@ import useMediaQuery from '@mui/material/useMediaQuery'
 import type { Theme } from '@mui/material/styles'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
+import Link from '@mui/material/Link'
 import Chip from '@mui/material/Chip'
 import Dialog from '@mui/material/Dialog'
 import DialogActions from '@mui/material/DialogActions'
@@ -46,12 +58,17 @@ import { RESUMEN_ESTADO } from '../estados'
 import type { Etapa } from '../flujo'
 import BotonPaso from './BotonPaso'
 import { RutaPasos } from './Paso'
-import DialogoPegarSeguimiento from './seguimiento/DialogoPegarSeguimiento'
-import { ComentariosContext, TarjetaComentario, fechaCorta, useComentarios, type Comentarios } from './ObservacionesSeccion'
-import { PALETA, api, BotonAyuda } from '@qillqa/tiqsi'
+import ResumenSeguimiento from './seguimiento/DestinosEnvio'
+import VentanaSeguimiento from './seguimiento/VentanaSeguimiento'
+import { ComentariosContext, MarcaObservacion, TarjetaComentario, fechaCorta, useComentarios, type Comentarios } from './ObservacionesSeccion'
+import { PALETA, api, BotonAyuda, pedirTexto } from '@qillqa/tiqsi'
+import { abrirConExtension } from '../extensionMesa'
+import { DialogoReiterar, detallePlazo, plazoBreve, ultima, type PlazoDoc } from './CeldaPlazo'
+import { useNavigate } from 'react-router'
 import { EstadoDocumento } from './EstadoDocumento'
 import { Titulo } from '@qillqa/tiqsi/estilo'
-import { Actuaciones, BotonOpenProject, BotonesPrompt } from './qillqasqa/piezas'
+import { BotonOpenProject } from './qillqasqa/piezas'
+import { miId as idEnSesion } from '../sesion.ts'
 
 // ---------------------------------------------------------------- tipos
 /** Evento para abrir «Registrar en el STD» desde fuera del panel (detail = id del documento). */
@@ -75,7 +92,9 @@ export interface Tramite {
   /** N.º de expediente que le dio la entidad destinataria (leído del cargo o escrito). */
   expediente_entidad?: string
   /** Plazo legal de respuesta de la entidad (pegado de seguimiento): {norma, articulo, dias, desde, vence}. */
-  plazo_legal?: { norma?: string; articulo?: string; dias?: number; desde?: string; vence?: string }
+  plazo_legal?: { norma?: string; articulo?: string; dias?: number; desde?: string; vence?: string; activo?: boolean }
+  /** El plazo de respuesta calculado (servicios/plazos.py, 2026-10-22), o null si no lleva. */
+  plazo?: PlazoDoc | null
   puede_std?: boolean
   motivo_std?: string
   // Ruta COMPLETA del proceso (redactar → … → STD) con el avance de este
@@ -248,17 +267,6 @@ function AyudaSeguimiento() {
   )
 }
 
-// Mi id sale del JWT: sirve para ofrecer «Conforme / Sigue pendiente» solo a
-// quien escribió la observación.
-function miIdDesdeToken(): number {
-  try {
-    const t = localStorage.getItem('qillqa_token') ?? ''
-    return Number(JSON.parse(atob(t.split('.')[1])).sub)
-  } catch {
-    return -1
-  }
-}
-
 export default function PanelSeguimiento({
   documentoId,
   tramite,
@@ -284,7 +292,9 @@ export default function PanelSeguimiento({
 }) {
   // En el celular, el diálogo ocupa la pantalla entera: es un formulario.
   const celular = useMediaQuery((t: Theme) => t.breakpoints.down('sm'))
-  const miId = miIdDesdeToken()
+  // Sirve para ofrecer «Conforme / Sigue pendiente» solo a quien escribió la observación; -1 si no hay
+  // sesión legible, para que no empate con el autor de ninguna.
+  const miId = idEnSesion() ?? -1
   const [t, setT] = useState<Tramite | null>(tramite)
   const [resp, setResp] = useState(responsable)
   // Comentarios: si el editor los comparte por contexto, se usan esos (una
@@ -302,8 +312,9 @@ export default function PanelSeguimiento({
   const [aviso, setAviso] = useState('')
   // Diálogos
   const [dlgStd, setDlgStd] = useState(false)
-  const [pegarSeg, setPegarSeg] = useState(false)
   const [versionActuaciones, setVersionActuaciones] = useState(0)
+  // El seguimiento completo, en su ventana tipo Zen (2026-11-12; antes «laboratorio», renombrado el 2026-11-14).
+  const [seguimientoCompleto, setSeguimientoCompleto] = useState(false)
   // «Registrar en el STD» de «Siguiente paso» y de la barra del editor abren
   // ESTE diálogo (un solo lugar para la acción, 2026-10-06).
   useEffect(() => {
@@ -444,7 +455,6 @@ export default function PanelSeguimiento({
   // En el editor, el botón del STD sale aquí solo si NO es el paso que toca (ese
   // lo ofrece «Siguiente paso») y si ya se puede; el motivo lo explica esa tarjeta.
   const mostrarBotonStd = !compacto || (Boolean(t?.puede_std) && t?.etapas?.find((e) => e.actual)?.accion !== 'std')
-  const enSecciones = compacto ? com.pendientes.filter((c) => c.seccion) : []
   const atendidos = com.lista.filter((c) => c.resuelto && (!compacto || !c.seccion))
 
   return (
@@ -481,7 +491,11 @@ export default function PanelSeguimiento({
         <Box sx={{ mb: 1.5 }}>
           {/* Interno o externo: es lo que decide si hará falta cargo de
               recepción, así que se ve ANTES de la ruta (Edison 2026-09-05). */}
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap">
+          {/* Es un dato, no un estado que se quite de un toque: va en texto tenue
+              con su icono, no en pastilla (Edison 2026-11-13: a 375 px la
+              pastilla se pisaba con «Estado» y el icono montaba el texto).
+              `useFlexGap` da el mismo espacio a la fila que baja al envolverse. */}
+          <Stack direction="row" spacing={1} useFlexGap alignItems="center" sx={{ mb: 1 }} flexWrap="wrap">
             <Tooltip
               title={
                 t.ambito === 'interno'
@@ -489,26 +503,43 @@ export default function PanelSeguimiento({
                   : 'Va a una entidad de fuera del Congreso: hace falta guardar el cargo o la constancia de recepción.'
               }
             >
-              <Chip
-                size="small"
-                icon={t.ambito === 'interno' ? <AccountBalanceIcon /> : <PublicIcon />}
-                label={t.ambito === 'interno' ? 'Documento interno' : 'Entidad externa'}
-                color={t.ambito === 'interno' ? 'info' : 'default'}
-                variant="outlined"
-              />
+              <Box
+                sx={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  columnGap: 0.75,
+                  minWidth: 0,
+                  color: 'text.secondary',
+                  fontSize: 13,
+                  lineHeight: 1.4,
+                }}
+              >
+                <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
+                  {t.ambito === 'interno' ? (
+                    <AccountBalanceIcon sx={{ fontSize: 16, flex: '0 0 auto' }} />
+                  ) : (
+                    <PublicIcon sx={{ fontSize: 16, flex: '0 0 auto' }} />
+                  )}
+                  {t.ambito === 'interno' ? 'Documento interno' : 'Entidad externa'}
+                </Box>
+                {t.ambito_automatico && (
+                  <Box component="span" sx={{ color: 'text.disabled', fontSize: 12 }}>
+                    (deducido del destinatario)
+                  </Box>
+                )}
+              </Box>
             </Tooltip>
-            {t.ambito_automatico && (
-              <Typography variant="caption" color="text.disabled">
-                (deducido del destinatario)
-              </Typography>
-            )}
+            {/* Del alto y la letra de los demás controles de la ficha (32 px, 13 px; 2026-11-14): era un campo de
+                formulario de 40 px y 16 px, el control más grande del panel para el ajuste menos usado. */}
             <TextField
               select
               size="small"
               value={t.ambito_automatico ? '' : (t.ambito ?? '')}
               onChange={(e) => cambiarAmbito(e.target.value)}
-              sx={{ width: 150 }}
-              SelectProps={{ displayEmpty: true }}
+              inputProps={{ 'aria-label': 'Interno o externo' }}
+              sx={{ width: 140, '& .MuiInputBase-root': { height: 32, fontSize: 13 }, '& .MuiSelect-select': { py: 0.5 } }}
+              SelectProps={{ displayEmpty: true, MenuProps: { slotProps: { paper: { sx: { '& .MuiMenuItem-root': { fontSize: 13 } } } } } }}
             >
               <MenuItem value="">Automático</MenuItem>
               <MenuItem value="interno">Marcar interno</MenuItem>
@@ -542,10 +573,11 @@ export default function PanelSeguimiento({
             ) : !mostrarBotonStd ? null : (
               <Tooltip title={t.puede_std ? '' : t.motivo_std ?? ''}>
                 <span>
+                  {/* En la ficha (compacto) la acción rellena es la de la barra (el paso que toca): aquí, delineada. */}
                   <BotonPaso
                     paso={t.etapas?.find((e) => e.accion === 'std') ?? null}
                     size="small"
-                    variant="contained"
+                    variant={compacto ? 'outlined' : 'contained'}
                     startIcon={t.etapas?.length ? undefined : <HowToRegIcon />}
                     disabled={!t.puede_std}
                     onClick={() => setDlgStd(true)}
@@ -556,31 +588,21 @@ export default function PanelSeguimiento({
               </Tooltip>
             )}
           </Stack>
-          {t.recepciones_requeridas > 0 && (
-            <ExpedienteEntidad documentoId={documentoId} valor={t.expediente_entidad ?? ''} alGuardar={(v) => setT({ ...t, expediente_entidad: v })} alError={setError} />
-          )}
-          {t.plazo_legal?.vence && (
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              Plazo legal: vence el {String(t.plazo_legal.vence).slice(8, 10)}/{String(t.plazo_legal.vence).slice(5, 7)}/{String(t.plazo_legal.vence).slice(0, 4)}
-              {t.plazo_legal.norma ? ` (${t.plazo_legal.norma}${t.plazo_legal.articulo ? `, art. ${t.plazo_legal.articulo}` : ''})` : ''}
-            </Typography>
-          )}
-          {/* Actuaciones del seguimiento (2026-10-12): llamadas, reiteraciones, compromisos, y el pegado del prompt. */}
-          <Box sx={{ mt: 1.25 }}>
-            <Actuaciones
-              entidad={`doc:${documentoId}`}
-              compacto={compacto}
-              version={versionActuaciones}
-              acciones={(
-                <>
-                  <Button size="small" variant="outlined" onClick={() => setPegarSeg(true)}>Pegar seguimiento</Button>
-                  {/* El prompt de seguimiento a la mano (2026-10-18, Edison: «no hay forma visible de copiar o descargar el prompt»). */}
-                  <BotonesPrompt tipo="seguimiento-documento" compacto />
-                </>
-              )}
-            />
-          </Box>
-          <DialogoPegarSeguimiento abierto={pegarSeg} documentoId={documentoId} alCerrar={() => setPegarSeg(false)} alAplicado={() => { setVersionActuaciones((n) => n + 1); void cargar() }} />
+          {/* Lo de después del envío, en la ficha solo lo necesario (2026-11-14, Edison: «todo el cuadro grande debe estar
+              en el laboratorio; aquí solo dejar lo necesario»): «Seguimiento completo», el expediente, el plazo en una
+              línea y la última actuación. Lo demás (cada destino, las actuaciones, «Pegar seguimiento» y los ajustes del
+              plazo) vive en la ventana del seguimiento completo (VentanaSeguimiento). */}
+          <ResumenSeguimiento documentoId={documentoId} version={versionActuaciones} enviado={t.enviado}
+            conDestinos={t.recepciones_requeridas > 0} expediente={t.expediente_entidad}
+            plazo={(t.ambito !== 'interno' || t.plazo || t.plazo_legal?.activo)
+              ? <PlazoSeguimiento breve documentoId={documentoId} t={t} alCambiar={(plazo, plazo_legal) => setT({ ...t, plazo, plazo_legal })} alError={setError} />
+              : null}
+            alAbrir={() => setSeguimientoCompleto(true)} />
+          <VentanaSeguimiento abierta={seguimientoCompleto} documentoId={documentoId}
+            plazo={(t.ambito !== 'interno' || t.plazo || t.plazo_legal?.activo)
+              ? <PlazoSeguimiento documentoId={documentoId} t={t} alCambiar={(plazo, plazo_legal) => setT({ ...t, plazo, plazo_legal })} alError={setError} />
+              : null}
+            alCerrar={() => { setSeguimientoCompleto(false); setVersionActuaciones((n) => n + 1); void cargar() }} />
           {!compacto && !t.puede_std && !t.std && t.motivo_std && (
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
               {t.motivo_std}
@@ -619,25 +641,24 @@ export default function PanelSeguimiento({
 
       {compacto && (
         <>
-          {/* En el editor las observaciones van JUNTO a cada campo o sección
-              (Edison 2026-09-05: «esa sección debemos eliminarla»). Aquí solo
-              queda el resumen de lo pendiente y las generales que lleguen de la
-              bandeja, para que no se pierdan. */}
-          {(enSecciones.length > 0 || pendientes.length > 0) && <Divider sx={{ my: 1.5 }} />}
-          {enSecciones.length > 0 && (
-            <Alert severity="warning" icon={false} sx={{ mb: 1, py: 0 }}>
-              <Typography variant="body2">
-                {enSecciones.length === 1
-                  ? 'Hay 1 observación pendiente en '
-                  : `Hay ${enSecciones.length} observaciones pendientes en `}
-                <b>{Array.from(new Set(enSecciones.map((c) => c.seccion_nombre))).join(', ')}</b>.
-                Están junto al campo, con el icono dorado.
-              </Typography>
-            </Alert>
+          {/* En el editor las observaciones van JUNTO a cada campo o sección (Edison 2026-09-05: «esa
+              sección debemos eliminarla»). Ya no va aquí el aviso de «hay N pendientes… con el icono
+              dorado» —repetía lo que cada marca dice sola— ni las generales en fila, que volvían a pegar
+              observaciones al hilo de la página (Edison, 2026-11-28: «esto ya no es necesario»; «deben
+              estar a la derecha como los demás»). Las generales se leen en SU marca, flotando al costado. */}
+          {pendientes.length > 0 && (
+            <>
+              <Divider sx={{ my: 1.5 }} />
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+                  {pendientes.length === 1
+                    ? '1 observación sobre todo el documento'
+                    : `${pendientes.length} observaciones sobre todo el documento`}
+                </Typography>
+                <MarcaObservacion seccion="" />
+              </Stack>
+            </>
           )}
-          {pendientes.map((c) => (
-            <TarjetaComentario key={c.id} c={c} conSeccion alLevantar={(x) => void com.levantar(x)} />
-          ))}
         </>
       )}
 
@@ -722,8 +743,21 @@ export default function PanelSeguimiento({
       <Dialog open={dlgStd} onClose={() => setDlgStd(false)} fullWidth maxWidth="xs" fullScreen={celular}>
         <DialogTitle>Registrar en el STD del Congreso</DialogTitle>
         <DialogContent>
+          {/* Autocompletar el STD (2026-10-22, Edison: «que nuestro sistema, a través de la extensión, tenga la
+              capacidad de autocompletar esos formularios»): se abre el STD y la extensión llena tipo, número,
+              fecha, asunto, folios, referencia y motivo de «Registro Documento Enviado». */}
+          <Button fullWidth variant="outlined" sx={{ mb: 2 }} onClick={() => {
+            void api<{ url: string }>('/api/ajustes/std-url').then((r) => {
+              if (!r.url) { setError('Falta el enlace del STD: el administrador lo fija en Administración.'); return }
+              void abrirConExtension(documentoId, 'std', r.url).then((x) => setAviso(x.extension
+                ? 'STD abierto: en «Documentos enviados › Nuevo documento», pulse «Autocompletar el STD» en el panel de Qillqa.'
+                : 'STD abierto. Instale la extensión de Qillqa para autocompletarlo.'))
+            }).catch(() => setError('No se pudo leer el enlace del STD.'))
+          }}>
+            Abrir el STD y autocompletar
+          </Button>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            El n.º que dio Mesa de Partes al registrar el cargo.
+            Al grabarlo, el STD da un registro único: anótelo aquí.
           </Typography>
           <TextField
             autoFocus
@@ -794,44 +828,88 @@ export default function PanelSeguimiento({
   )
 }
 
-/** N.º de expediente de la entidad (2026-10-08): se lee solo del cargo de recepción; aquí se ve,
- *  se copia y se corrige. Sirve para preguntar por el documento en la entidad. */
-function ExpedienteEntidad({ documentoId, valor, alGuardar, alError }: {
+/** El plazo de respuesta en el seguimiento: la línea que lo explica, «Reiterar» si venció y, a mano, activarlo o
+ *  apagarlo (2026-10-22, Edison: «identificar automáticamente y también activar manualmente»). Desde el 2026-10-26 se
+ *  ve también ANTES de enviar (Edison: «¿en qué momento lo activo manualmente?»): se activa desde el borrador y corre
+ *  desde la fecha del cargo; «Días» cambia los días hábiles. */
+function PlazoSeguimiento({ documentoId, t, alCambiar, alError, breve = false }: {
   documentoId: number | string
-  valor: string
-  alGuardar: (v: string) => void
-  alError: (t: string) => void
+  t: Tramite
+  /** En la ficha (2026-11-14): solo la línea y, si venció, «Reiterar»; activar, apagar, los días y la regla van en la
+   *  ventana del seguimiento completo. */
+  breve?: boolean
+  alCambiar: (plazo: PlazoDoc | null, plazoLegal: Tramite['plazo_legal']) => void
+  alError: (texto: string) => void
 }) {
-  const [editando, setEditando] = useState(false)
-  const [texto, setTexto] = useState(valor)
-  useEffect(() => setTexto(valor), [valor])
-  const guardar = async () => {
+  const navegar = useNavigate()
+  const p = t.plazo
+  const [reiterando, setReiterando] = useState(false)
+  const poner = async (activo: boolean | null, dias: number | null = t.plazo_legal?.dias ?? null) => {
     try {
-      const r = await api<{ expediente_entidad: string }>(`/api/documentos/${documentoId}/expediente-entidad`, {
-        method: 'PUT',
-        body: JSON.stringify({ numero: texto }),
+      const r = await api<{ plazo: PlazoDoc | null; plazo_legal: Tramite['plazo_legal'] }>(`/api/documentos/${documentoId}/plazo`, {
+        method: 'PUT', body: JSON.stringify({ activo, dias }),
       })
-      alGuardar(r.expediente_entidad)
-      setEditando(false)
+      alCambiar(r.plazo, r.plazo_legal)
     } catch (err) {
-      alError(err instanceof Error ? err.message : 'No se pudo guardar el n.º de expediente.')
+      alError(err instanceof Error ? err.message : 'No se pudo cambiar el plazo.')
     }
   }
-  if (editando) {
-    return (
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
-        <TextField size="small" label="N.º de expediente en la entidad" value={texto} onChange={(e) => setTexto(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') void guardar() }} autoFocus sx={{ flex: 1 }} />
-        <Button size="small" variant="contained" onClick={() => void guardar()}>Guardar</Button>
-        <Button size="small" onClick={() => { setTexto(valor); setEditando(false) }}>Cancelar</Button>
-      </Stack>
-    )
+  const color = p?.situacion === 'vencido' ? PALETA.error : p?.situacion === 'por_vencer' ? PALETA.aviso : 'text.secondary'
+  const manual = t.plazo_legal?.activo
+  const dias = t.plazo_legal?.dias ?? p?.dias
+  const cambiarDias = async () => {
+    const r = await pedirTexto('Días hábiles para responder (por defecto, 15):', { inicial: String(dias ?? 15), etiqueta: 'Días hábiles', aceptar: 'Guardar' })
+    const n = Number((r ?? '').trim())
+    if (r === null) return
+    if (!Number.isInteger(n) || n < 1 || n > 120) return alError('Escriba un número de días entre 1 y 120.')
+    await poner(manual === false ? null : manual ?? (p ? null : true), n)
   }
   return (
-    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-      Expediente en la entidad:{' '}
-      {valor ? <b style={{ color: 'inherit' }}>{valor}</b> : <span>se lee solo del cargo de recepción</span>}
-      <Button size="small" onClick={() => setEditando(true)} sx={{ ml: 0.5, minWidth: 0 }}>{valor ? 'Corregir' : 'Escribir'}</Button>
-    </Typography>
+    <Box sx={{ mt: breve ? 0 : 0.75, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+      {p ? (
+        <Typography variant={breve ? 'caption' : 'body2'} title={breve ? detallePlazo(p) : undefined} sx={{ color, flex: '1 1 260px', minWidth: 0 }}>
+          Plazo de respuesta: {breve ? plazoBreve(p) : detallePlazo(p)}
+        </Typography>
+      ) : (
+        <Typography variant={breve ? 'caption' : 'body2'} color="text.secondary" sx={{ flex: breve ? '1 1 auto' : '1 1 260px', minWidth: 0 }}>
+          {manual === false
+            ? 'Sin plazo de respuesta (apagado a mano).'
+            : manual
+              ? `Plazo activado a mano: ${dias ?? 15} días hábiles desde que la entidad lo reciba (la fecha del cargo).`
+              : t.enviado
+                ? `Sin plazo de respuesta: el documento no pide nada.${breve ? '' : ' Actívelo si espera respuesta.'}`
+                : `Plazo de respuesta: se activa solo al enviarlo si el documento pide algo${breve ? '.' : '; puede activarlo ya.'}`}
+          {/* En la ficha, «Activar plazo» sigue a la frase como un enlace (Edison 2026-11-17: el botón suelto, debajo y
+              a la derecha, junto a «Seguimiento completo», se veía desordenado). */}
+          {breve && manual == null && !t.enviado && (
+            <>
+              {' '}
+              <Link component="button" type="button" underline="hover" onClick={() => void poner(true)}
+                sx={{ font: 'inherit', fontWeight: 600, color: 'text.primary', verticalAlign: 'baseline' }}>
+                Activar plazo
+              </Link>
+            </>
+          )}
+        </Typography>
+      )}
+      {/* Reiterar, delineado: la acción rellena de la pantalla es la del paso (2026-11-14). */}
+      {p && (p.situacion === 'vencido' || p.situacion === 'por_vencer') && !p.reiterado && (
+        <Button size="small" variant="outlined" color={p.situacion === 'vencido' ? 'error' : 'inherit'} onClick={() => setReiterando(true)}>Reiterar</Button>
+      )}
+      {p?.reiterado && ultima(p)?.id && (
+        <Button size="small" onClick={() => navegar(`/documentos/${ultima(p)!.id}`)}>Ver la reiteración</Button>
+      )}
+      {!breve && (p
+        ? <Button size="small" color="inherit" sx={{ color: 'text.secondary' }} onClick={() => void poner(false)}>Apagar plazo</Button>
+        : <Button size="small" onClick={() => void poner(true)}>Activar plazo</Button>)}
+      {/* Antes de enviar, la única decisión del plazo a la vista también en la ficha (revisión del 2026-11-14): activarlo
+          si se espera respuesta; apagarlo, los días y la regla, en el seguimiento completo. */}
+      {!breve && (p || manual) && <Button size="small" color="inherit" sx={{ color: 'text.secondary' }} onClick={() => void cambiarDias()}>Días ({dias ?? 15})</Button>}
+      {!breve && manual !== undefined && manual !== null && (
+        <Button size="small" color="inherit" sx={{ color: 'text.secondary' }} onClick={() => void poner(null, null)}>Según la regla</Button>
+      )}
+      <DialogoReiterar documentoId={reiterando ? Number(documentoId) : null} alCerrar={() => setReiterando(false)}
+        alCreado={(id) => { setReiterando(false); navegar(`/documentos/${id}`) }} />
+    </Box>
   )
 }

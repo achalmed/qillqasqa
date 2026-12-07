@@ -77,3 +77,19 @@ export const CLAVE_ORTOGRAFIA = 'qillqa_ortografia'
 export function leerOrtografia(): boolean {
   try { return localStorage.getItem(CLAVE_ORTOGRAFIA) !== 'no' } catch { return true }
 }
+
+/** El idioma del texto (2026-10-27, Edison: «que de forma predeterminada esté en español, con opción de cambiar a
+ * inglés, como en Word»): va en `lang` de la página y de cada editor, y el corrector del navegador lo usa para elegir
+ * el diccionario (Chrome necesita el español activo en su revisión ortográfica). Se recuerda; por defecto, español. */
+export type IdiomaTexto = 'es' | 'en'
+export const CLAVE_IDIOMA = 'qillqa_idioma_texto'
+export function leerIdioma(): IdiomaTexto {
+  try { return localStorage.getItem(CLAVE_IDIOMA) === 'en' ? 'en' : 'es' } catch { return 'es' }
+}
+/** Pone el idioma en la página y en los editores abiertos (y lo recuerda si se pide). */
+export function aplicarIdioma(idioma: IdiomaTexto = leerIdioma(), recordar = false): void {
+  if (recordar) { try { localStorage.setItem(CLAVE_IDIOMA, idioma) } catch { /* sin almacenamiento */ } }
+  if (typeof document === 'undefined') return
+  document.documentElement.lang = idioma
+  document.querySelectorAll('.ProseMirror').forEach((el) => el.setAttribute('lang', idioma))
+}

@@ -45,7 +45,7 @@ function Columna({ d }: { d: DocumentoComparable }) {
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.5, borderBottom: '1px solid', borderColor: 'divider' }}>
         <Typography variant="body2" noWrap sx={{ fontWeight: 600, flex: 1, minWidth: 0 }} title={d.asunto}>{d.numero_completo}</Typography>
         {piezas.length > 1 && (
-          <TextField select size="small" value={clave} onChange={(e) => setClave(e.target.value)} sx={{ minWidth: 130, '& .MuiInputBase-input': { py: 0.4, fontSize: 12.5 } }}>
+          <TextField select size="small" value={clave} onChange={(e) => setClave(e.target.value)} sx={{ minWidth: 130, '& .MuiInputBase-input': { py: 0.4, fontSize: 13 } }}>
             {piezas.map((p) => <MenuItem key={p.clave} value={p.clave} dense>{p.texto}</MenuItem>)}
           </TextField>
         )}

@@ -13,7 +13,7 @@
 // Cada control escribe un campo fmt_* en `campos`; el generador del
 // backend los traduce a comandos del framework VALIDANDO cada valor contra
 // una lista blanca. Por eso son selects de valores fijos, no texto libre.
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import Accordion from '@mui/material/Accordion'
 import AccordionSummary from '@mui/material/AccordionSummary'
 import AccordionDetails from '@mui/material/AccordionDetails'
@@ -25,6 +25,7 @@ import Button from '@mui/material/Button'
 import Tooltip from '@mui/material/Tooltip'
 import StarOutlineIcon from '@mui/icons-material/StarOutline'
 import SettingsBackupRestoreIcon from '@mui/icons-material/SettingsBackupRestore'
+import PanToolAltOutlinedIcon from '@mui/icons-material/PanToolAltOutlined'
 import { ajustesActivos, coma, CLAVES_GENERALES, formatoGeneral, interlineadoDocumento, interlineadoLegible, tamanoDocumento } from '../formato'
 import CintaFormato from './CintaFormato'
 import { api } from '@qillqa/tiqsi'
@@ -40,6 +41,7 @@ interface Props {
   predeterminados?: Record<string, string>
   /** Valores con que se compiló la última vista previa cuando el ajuste automático intervino. */
   efectivos?: Record<string, string>
+  firmaPredeterminada?: ReactNode
 }
 
 /** «11 pt · interlineado 1,15 · párrafos 4 pt» — lo que rige, en una línea. */
@@ -48,7 +50,7 @@ function resumen(valores: Record<string, string>): string {
   return `${coma(tamanoDocumento(valores))} pt · interlineado ${interlineadoLegible(interlineadoDocumento(valores))} · párrafos ${parrafos}`
 }
 
-export default function PanelFormato({ tipo, valores, alCambiar, alAvisar, alGuardado, predeterminados = {}, efectivos = {} }: Props) {
+export default function PanelFormato({ tipo, valores, alCambiar, alAvisar, alGuardado, predeterminados = {}, efectivos = {}, firmaPredeterminada }: Props) {
   const nAuto = Object.keys(efectivos).filter((k) => k.startsWith('fmt_')).length + (efectivos._aligerar ? 1 : 0)
   const [guardandoDefecto, setGuardandoDefecto] = useState(false)
   const secciones = formatoGeneral(tipo)
@@ -58,6 +60,25 @@ export default function PanelFormato({ tipo, valores, alCambiar, alAvisar, alGua
   const igualAlPredeterminado = CLAVES_GENERALES.every(
     (k) => (valores[k] ?? '') === (predeterminados[k] ?? ''),
   )
+
+  // Ajustar a mano lo automático (Edison 2026-11-17: «quiero corregir esos automáticos pero no me
+  // deja»): los valores en rojo pasan a ser lo elegido y el ajuste automático se apaga para ESTE
+  // documento («No tocar: mando yo»), así cada valor se mueve desde donde quedó el PDF.
+  const aMano = (avisar = true) => {
+    Object.entries(efectivos).forEach(([k, v]) => {
+      if (k.startsWith('fmt_')) alCambiar(k, v === '1.0' ? '1' : v)
+    })
+    alCambiar('fmt_ajuste_auto', 'no')
+    if (avisar) alAvisar?.('success', 'Ajuste a mano: los valores del PDF quedaron como elegidos y el ajuste automático se apagó en este documento.')
+  }
+  // Tocar un valor en rojo es pedir ajustarlo a mano: sin esto, el ajuste automático lo volvía a pisar.
+  const cambiar = (clave: string, valor: string) => {
+    if (nAuto > 0 && valores.fmt_ajuste_auto !== 'no' && clave in efectivos) {
+      aMano(false)
+      alAvisar?.('success', 'Pasó a ajuste a mano: el automático se apagó en este documento y se partió de los valores del PDF.')
+    }
+    alCambiar(clave, valor)
+  }
 
   const restablecer = () => {
     CLAVES_GENERALES.forEach((k) => {
@@ -69,7 +90,7 @@ export default function PanelFormato({ tipo, valores, alCambiar, alAvisar, alGua
     setGuardandoDefecto(true)
     try {
       const fmt = Object.fromEntries(
-        Object.entries(valores).filter(([k, v]) => k.startsWith('fmt_') && v !== ''),
+        Object.entries(valores).filter(([k, v]) => k.startsWith('fmt_') && k !== 'fmt_firma_personal' && k !== 'fmt_firmantes_personales' && v !== ''),
       )
       await api(`/api/ajustes/formato/${tipo}`, {
         method: 'PUT',
@@ -108,16 +129,23 @@ export default function PanelFormato({ tipo, valores, alCambiar, alAvisar, alGua
           Afecta a todo el documento; los ajustes por parte prevalecen.
         </Typography>
         {nAuto > 0 && (
-          <Typography variant="caption" sx={{ display: 'block', mb: 1.25, color: 'error.main' }}>
-            Para que la firma no quede sola, el PDF usa valores distintos de los elegidos (en rojo abajo{efectivos._aligerar ? `; la primera hoja va ${efectivos._aligerar} líneas más corta` : ''}).
-            Para que mande lo elegido: «Si la firma queda sola» → «No tocar».
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 1, mb: 1.25 }}>
+            <Typography variant="caption" sx={{ color: 'error.main' }}>
+              Para que la firma no quede sola, el PDF usa los valores en rojo{efectivos._aligerar ? `; la primera hoja va ${efectivos._aligerar} líneas más corta` : ''}.
+            </Typography>
+            <Tooltip title="Los valores en rojo pasan a ser los elegidos y el ajuste automático se apaga en este documento: desde ahí, cada valor lo mueve usted.">
+              <Button size="small" startIcon={<PanToolAltOutlinedIcon />} onClick={() => aMano()} sx={{ py: 0 }}>
+                Ajustar a mano
+              </Button>
+            </Tooltip>
+          </Box>
         )}
         {/* Cinta al estilo de Word (Edison 2026-10-10, segunda vuelta): los mismos controles,
             en grupos horizontales con icono, valor y rótulo; el detalle, al pasar el ratón. */}
         <Box sx={{ mb: 1.5 }}>
-          <CintaFormato grupos={secciones} valores={valores} alCambiar={alCambiar} predeterminados={predeterminados} efectivos={efectivos} />
+          <CintaFormato grupos={secciones} valores={valores} alCambiar={cambiar} predeterminados={predeterminados} efectivos={efectivos} />
         </Box>
+        {firmaPredeterminada && <Box sx={{ mb: 1.5 }}>{firmaPredeterminada}</Box>}
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
           <Tooltip title="Volver al formato predeterminado de este tipo de documento (solo el formato general)">
             <span>

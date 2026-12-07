@@ -9,6 +9,10 @@ estado: activo
 `../../scripts/build.sh`; esta plantilla ejercita los componentes con datos de muestra (primero la edición
 pública, luego los componentes de la edición interna) y es el test de la clase (`make informe-sr`).
 
+`portadas-catalogo.tex` es el test de la portada elegible: tres portadas del catálogo de escritura
+(`\isrportadacatalogo` + `\portadacatalogo`) con los colores y las fuentes del marco; la compila también
+`make informe-sr`.
+
 ## Datos (`metadata.tex`)
 
 `numero`, `titulocorrido`, `fecha`, `lugar` (en los reales los escribe el generador desde

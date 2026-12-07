@@ -24,6 +24,7 @@ from qillqasqa.modelos import Asignacion, Comentario, Documento
 from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios import ambito as svc_ambito
 from qillqasqa.servicios import bitacora, envio, revision, tramite
+from qillqasqa.servicios import visibilidad as svc_vis
 from qillqasqa import eventos as qillqasqa_eventos
 from qillqasqa import puertos
 from qillqasqa.servicios import comentarios as svc_com
@@ -41,6 +42,25 @@ class NuevoComentario(BaseModel):
     # Parte del documento a la que se refiere (clave de campo o de sección;
     # ver servicios/comentarios.py::ETIQUETA_SECCION). Vacío = general.
     seccion: str = Field(default="", max_length=40)
+
+
+class PedidoContexto(BaseModel):
+    # «revision» (prompt_20, antes de firmar) o «seguimiento» (prompt_15).
+    para: str = Field(default="revision", pattern="^(revision|seguimiento)$")
+    # Lo que el editor tiene en pantalla, guardado o no; sin ellos, lo guardado.
+    campos: dict[str, str] | None = None
+    cuerpo_texto: str | None = Field(default=None, max_length=200_000)
+
+
+class ComentarioLote(BaseModel):
+    texto: str = Field(min_length=svc_com.LARGO_MINIMO, max_length=4000)
+    tipo: str = "observacion"
+    seccion: str = Field(default="", max_length=40)
+
+
+class LoteComentarios(BaseModel):
+    comentarios: list[ComentarioLote] = Field(default_factory=list, max_length=60)
+    origen: str = Field(default="", max_length=80)
 
 
 class LevantarComentario(BaseModel):
@@ -104,7 +124,7 @@ async def abrir(
     la vista lo llama UNA vez, al montarse.
     """
     doc = await _cargar(documento_id, sesion)
-    if doc.oculto and usuario.rol != "administrador":
+    if not svc_vis.visible_para(doc, usuario):
         raise HTTPException(404, "El documento no existe.")
     movido = await revision.al_abrir(sesion, doc, usuario)
     if movido:
@@ -138,6 +158,66 @@ async def listar_comentarios(
     citados |= {c.resuelto_por for c in filas if c.resuelto_por}
     nombres = await _nombres(sesion, citados)
     return [svc_com.vista(c, nombres) for c in filas]
+
+
+@router.post("/{documento_id}/contexto-ia")
+async def contexto_ia(
+    documento_id: int,
+    datos: PedidoContexto,
+    _: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """El documento como texto para pegar debajo de un prompt (servicios/contexto_ia.py). Solo lee."""
+    from qillqasqa.servicios import contexto_ia
+    from qillqasqa.servicios.numeracion import numero_mostrado
+    from qillqasqa.tipos import tipo_config
+
+    doc = await _cargar(documento_id, sesion)
+    texto = await contexto_ia.contexto(
+        sesion, doc, para=datos.para,
+        numero=numero_mostrado(doc) if doc.numero is not None else "",
+        tipo_nombre=str(tipo_config(doc.tipo).get("nombre") or doc.tipo),
+        campos=datos.campos, cuerpo_texto=datos.cuerpo_texto,
+    )
+    return {"texto": texto}
+
+
+@router.post("/{documento_id}/comentarios/lote", status_code=201)
+async def crear_comentarios_lote(
+    documento_id: int,
+    datos: LoteComentarios,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Las observaciones de una revisión con IA, cada una junto a su campo (2026-10-26). Las deja quien pegó la
+    respuesta, en su propio documento: sin avisos ni cambio de estado (no es la revisión de otra persona), y una
+    sola línea en la bitácora."""
+    doc = await _cargar(documento_id, sesion)
+    # Pegar DOS VECES la misma respuesta de la IA duplicaba cada observación, y había que cerrarlas una por
+    # una (Edison, 2026-11-28: «he pegado dos veces el mismo resultado y se duplicaron»).
+    filas = await sesion.execute(
+        select(Comentario.texto, Comentario.seccion, Comentario.tipo, Comentario.resuelto).where(
+            Comentario.documento_id == doc.id
+        )
+    )
+    # La regla de qué se repite y qué no vive en `servicios/comentarios.py::cuales_faltan`, con sus pruebas.
+    faltan = svc_com.cuales_faltan(
+        [(texto, seccion, tipo, resuelto) for texto, seccion, tipo, resuelto in filas.all()],
+        [(c.texto, c.seccion, c.tipo) for c in datos.comentarios],
+    )
+    repetidos = len(datos.comentarios) - len(faltan)
+    creados = [
+        svc_com.crear(
+            sesion, doc.id, usuario, datos.comentarios[i].texto,
+            tipo=datos.comentarios[i].tipo, dirigido_a=doc.responsable_id, seccion=datos.comentarios[i].seccion,
+        )
+        for i in faltan
+    ]
+    if creados:
+        origen = f" ({datos.origen})" if datos.origen else ""
+        bitacora.registrar(sesion, doc.id, usuario, "comentario", f"{len(creados)} observaciones de la revisión{origen}")
+    await sesion.commit()
+    return {"creados": len(creados), "repetidos": repetidos}
 
 
 @router.post("/{documento_id}/comentarios", status_code=201)
@@ -201,6 +281,43 @@ async def crear_comentario(
         "estado": doc.estado,
         "estado_automatico": movido,
     }
+
+
+class MoverComentario(BaseModel):
+    seccion: str = Field(default="", max_length=40)
+
+
+@router.put("/{documento_id}/comentarios/{comentario_id}/seccion")
+async def mover_comentario(
+    documento_id: int,
+    comentario_id: int,
+    datos: MoverComentario,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Lleva una observación a la parte que le toca (Edison, 2026-11-28: «deben estar en su formulario
+    correspondiente, no sueltas»).
+
+    La revisión con IA elige la parte y a veces se equivoca o la deja en «General»; el prompt ya exige
+    acertar, pero lo automático necesita su ajuste a mano, y las que ya están guardadas no se arreglan
+    solas. Mover no cambia el texto ni al autor: solo dónde se lee. Queda en la bitácora."""
+    doc = await _cargar(documento_id, sesion)
+    c = await sesion.get(Comentario, comentario_id)
+    if c is None or c.documento_id != doc.id:
+        raise HTTPException(404, "El comentario no existe.")
+    if datos.seccion and datos.seccion not in svc_com.ETIQUETA_SECCION:
+        raise HTTPException(422, f"Esa parte del documento no existe: {datos.seccion}")
+    antes, ahora = c.seccion or "", datos.seccion or ""
+    if antes == ahora:
+        return {"seccion": ahora}
+    c.seccion = ahora
+    bitacora.registrar(
+        sesion, doc.id, usuario, "comentario",
+        f"Observación movida de «{svc_com.ETIQUETA_SECCION.get(antes, antes or 'General')}» "
+        f"a «{svc_com.ETIQUETA_SECCION.get(ahora, ahora or 'General')}»",
+    )
+    await sesion.commit()
+    return {"seccion": ahora}
 
 
 @router.post("/{documento_id}/comentarios/{comentario_id}/levantar")
@@ -459,7 +576,117 @@ async def ver_tramite(
     doc = await _cargar(documento_id, sesion)
     estado = await tramite.de_documento(sesion, doc)
     permitido, motivo = tramite.puede_registrar_std(estado)
-    return {**estado, "std_nota": doc.std_nota or "", "plazo_legal": doc.plazo_legal or {}, "puede_std": permitido, "motivo_std": motivo}
+    return {**estado, "std_nota": doc.std_nota or "", "plazo_legal": doc.plazo_legal or {}, "puede_std": permitido, "motivo_std": motivo,
+            "plazo": await _plazo_de(sesion, doc)}
+
+
+async def _plazo_de(sesion: AsyncSession, doc: Documento) -> dict | None:
+    """El plazo de respuesta calculado de un documento (servicios/plazos.py), o None si no lleva."""
+    from qillqasqa.servicios import adjuntos as svc_adjuntos, plazos
+
+    cat = await svc_adjuntos.por_categoria(sesion, [doc.id])
+    return (await plazos.de_documentos(sesion, [doc], svc_adjuntos.primera_recepcion(cat))).get(doc.id)
+
+
+class PlazoManual(BaseModel):
+    """`activo`: True lo pone aunque la regla no lo reconozca, False lo apaga, None lo devuelve a la regla. `dias` y
+    `desde` corrigen el cómputo (vacío = el de la regla y la fecha del cargo)."""
+    activo: bool | None = None
+    dias: int | None = Field(None, ge=1, le=120)
+    desde: str | None = Field(None, max_length=10)
+
+
+@router.put("/{documento_id}/plazo")
+async def poner_plazo(
+    documento_id: int,
+    datos: PlazoManual,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """El plazo de respuesta a mano (2026-10-22, Edison: «identificar automáticamente y también activar manualmente»)."""
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Su rol no permite cambiar el seguimiento.")
+    doc = await _cargar(documento_id, sesion)
+    p = dict(doc.plazo_legal or {})
+    for clave, valor in (("activo", datos.activo), ("dias", datos.dias), ("desde", (datos.desde or "").strip() or None)):
+        if valor is None:
+            p.pop(clave, None)
+        else:
+            p[clave] = valor
+    doc.plazo_legal = p
+    texto = ("Plazo de respuesta activado a mano" if datos.activo else "Plazo de respuesta apagado" if datos.activo is False
+             else "Plazo de respuesta según la regla")
+    detalle = ", ".join(x for x in (f"{datos.dias} días hábiles" if datos.dias else "", f"desde el {datos.desde}" if datos.desde else "") if x)
+    bitacora.registrar(sesion, doc.id, usuario, "plazo_legal", texto + (f" ({detalle})" if detalle else ""))
+    await sesion.commit()
+    return {"ok": True, "plazo_legal": doc.plazo_legal, "plazo": await _plazo_de(sesion, doc)}
+
+
+async def _reiteracion_de(sesion: AsyncSession, original: Documento) -> dict:
+    """Lo que llevará la reiteración de `original`: tipo, campos (asunto, referencia, destinatario), párrafos y el plazo
+    del original. Lo comparten la vista previa del diálogo y la creación, para que diga lo mismo que se crea."""
+    from qillqasqa.servicios import plazos
+    from qillqasqa.servicios.numeracion import numero_mostrado
+
+    if original.numero is None:
+        raise HTTPException(422, "Solo se reitera un documento ya numerado y enviado.")
+    plazo = await _plazo_de(sesion, original) or {}
+    o = original.campos or {}
+    fecha_original = str(o.get("fecha") or "")  # ISO o «04 de agosto del 2026»: fecha_larga lee las dos
+    referencia = numero_mostrado(original) + (f" ({plazos.fecha_larga(fecha_original)})" if fecha_original else "")
+    campos = {"asunto": plazos.asunto_reiteracion(str(o.get("asunto") or "")), "referencia": referencia}
+    for clave in ("destinatario_tratamiento", "destinatario_nombre", "destinatario_cargo", "destinatario_institucion"):
+        if o.get(clave):
+            campos[clave] = o[clave]
+    parrafos = plazos.cuerpo_reiteracion(
+        tratamiento=str(o.get("destinatario_tratamiento") or ""), recibido=str(plazo.get("desde") or fecha_original),
+        vence=str(plazo.get("vence") or ""), estimado=bool(plazo.get("estimado", True)),
+        expediente=original.expediente_entidad or "", pedido=plazo.get("regla", "pedido") == "pedido")
+    return {"tipo": original.tipo if original.tipo.startswith("oficio") else "oficio", "campos": campos,
+            "parrafos": parrafos, "plazo": plazo or None, "original": numero_mostrado(original),
+            "dias": plazos.PLAZO_REITERACION}
+
+
+@router.get("/{documento_id}/reiterar")
+async def ver_reiteracion(
+    documento_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """La vista previa de la reiteración, para el diálogo «Reiterar el pedido» (2026-10-26): no crea nada."""
+    return await _reiteracion_de(sesion, await _cargar(documento_id, sesion))
+
+
+@router.post("/{documento_id}/reiterar")
+async def reiterar(
+    documento_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """El oficio BORRADOR que reitera un pedido sin respuesta (2026-10-22, Edison: «mandar un nuevo documento de
+    reiteración en caso no responda o venza el plazo»): al mismo destinatario, con el original en la referencia y el
+    texto de la casa (servicios/plazos.py). Lleva siete días hábiles desde que se reciba y queda anotado en el original;
+    se revisa en el editor antes de numerar."""
+    from qillqasqa.api.documentos import NuevoDocumento, crear as crear_documento
+    from qillqasqa.servicios import plazos
+    from qillqasqa.servicios.numeracion import numero_mostrado
+
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Su rol no permite crear documentos.")
+    original = await _cargar(documento_id, sesion)
+    r = await _reiteracion_de(sesion, original)
+    parrafos = r["parrafos"]
+    nuevo = await crear_documento(NuevoDocumento(tipo=r["tipo"]), usuario=usuario, sesion=sesion)
+    doc = (await sesion.execute(select(Documento).where(Documento.id == nuevo["id"]))).scalar_one()
+    doc.campos = {**(doc.campos or {}), **r["campos"]}
+    doc.cuerpo = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": t}]} for t in parrafos]}
+    doc.plazo_legal = {"reitera": original.id, "dias": plazos.PLAZO_REITERACION}
+    original.plazo_legal = {**(original.plazo_legal or {}),
+                            "reiteraciones": [*((original.plazo_legal or {}).get("reiteraciones") or []), doc.id]}
+    bitacora.registrar(sesion, doc.id, usuario, "creado", f"Reitera el {numero_mostrado(original)}")
+    bitacora.registrar(sesion, original.id, usuario, "reiteracion", "Se preparó su reiteración (borrador)")
+    await sesion.commit()
+    return {"documento_id": doc.id}
 
 
 class ExpedienteEntidad(BaseModel):
@@ -560,6 +787,16 @@ class PegarSeguimiento(BaseModel):
     texto: str = Field(min_length=1, max_length=60000)
 
 
+def ficha_para_cotejar(doc: Documento, numero: str, actuaciones: list[dict]) -> dict:
+    """Lo que `seguimiento_pegado.coincidencia` mira del documento: su número, su tipo, su asunto, su fecha y los códigos
+    que las entidades ya le dieron (el expediente y los de sus actuaciones vivas)."""
+    from qillqasqa.tipos import asunto_de
+
+    codigos = {doc.expediente_entidad or ""} | {a.get("codigo") or "" for a in actuaciones if not a.get("retirada")}
+    return {"numero": numero, "numero_int": doc.numero, "tipo": doc.tipo or "", "asunto": asunto_de(doc.tipo, doc.campos) or "",
+            "fecha": str((doc.campos or {}).get("fecha") or ""), "codigos": codigos - {""}}
+
+
 @router.post("/{documento_id}/pegar-seguimiento")
 async def pegar_seguimiento(
     documento_id: int,
@@ -567,33 +804,47 @@ async def pegar_seguimiento(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
-    import re as _re
-
-    from tiqsi.modulo import opcional
+    from qillqasqa.servicios.personal import opcional
 
     from qillqasqa.servicios import actuaciones as svc_act
+    from qillqasqa.servicios import seguimiento_pegado as svc_seg
     from qillqasqa.servicios.numeracion import numero_mostrado
     from qillqasqa.puertos import pegado as svc_pegado   # el pegado es de la plataforma (Q4c)
 
     if usuario.rol == "invitado":
         raise HTTPException(403, "Su rol no permite cambiar el seguimiento.")
     doc = await _cargar(documento_id, sesion)
-    le = svc_pegado.interpretar(datos.texto, ("seguimiento-documento",))
-    if not le.valido:
+    # Un bloque por documento (formato 3, 2026-11-12): de varios, se lee el de ESTE documento y los demás se avisan.
+    bloques = svc_pegado.bloques(datos.texto)
+    lecturas = ([svc_pegado.interpretar(b, ("seguimiento-documento",)) for b in bloques] if len(bloques) > 1
+                else [svc_pegado.interpretar(datos.texto, ("seguimiento-documento",))])
+    validas = [x for x in lecturas if x.valido]
+    if not validas:
+        le = lecturas[0]
         raise HTTPException(422, {"codigo": "pegado_invalido", "errores": le.errores, "avisos": le.avisos,
                                   "formatos": [f for f in svc_pegado.formatos() if f["tipo"] == "seguimiento-documento"]})
+    existentes = await svc_act.listar(sesion, f"doc:{doc.id}", con_retiradas=True)
+    numero = numero_mostrado(doc) or ""
+    ficha = ficha_para_cotejar(doc, numero, existentes)
+    elegido, coincidencias = svc_seg.elegir([x.valores for x in validas], ficha)
+    i = elegido if elegido is not None else 0
+    le = validas[i]
     v = le.valores
     avisos = list(le.avisos)
-    # ¿Es este documento? Se compara el número del bloque con el número oficial y el de serie.
-    numero = numero_mostrado(doc) or ""
-    dicho = v.get("documento") or ""
-    cifras_dicho = _re.findall(r"\d{3,}", dicho)
-    cifras_doc = _re.findall(r"\d{3,}", numero) + ([f"{doc.numero:04d}", str(doc.numero)] if doc.numero else [])
-    mismo = bool(cifras_dicho) and any(c.lstrip("0") in {x.lstrip("0") for x in cifras_doc} for c in cifras_dicho)
+    mismo = elegido is not None
+    otros = [svc_seg.descripcion(x.valores) for j, x in enumerate(validas) if j != i]
+    if otros:
+        avisos.insert(0, f"Llegaron {len(validas)} bloques: se leyó el de este documento"
+                         + (f" (por {coincidencias[i]['motivo']})" if mismo else "")
+                         + f"; los otros ({', '.join(otros)}) son de otros documentos: péguelos en el suyo.")
+    elif mismo and coincidencias[i]["nivel"] != "numero":
+        avisos.append(f"El bloque no trae el número del documento: se reconoció por {coincidencias[i]['motivo']}.")
     if not mismo:
-        avisos.append(f"El bloque dice «{dicho}» y este documento es {numero or 'un borrador sin número'}: compruebe que pegó el seguimiento correcto.")
-    # Actuaciones: nuevas o ya registradas.
-    existentes = await svc_act.listar(sesion, f"doc:{doc.id}")
+        avisos.append(f"El bloque es de {svc_seg.descripcion(v)} y este documento es {numero or 'un borrador sin número'}: "
+                      "compruebe que pegó el seguimiento correcto.")
+    if len(bloques) > 1 and len(validas) < len(lecturas):
+        avisos.append(f"{len(lecturas) - len(validas)} bloque(s) no se pudieron leer y se dejaron de lado.")
+    # Actuaciones: nuevas, ya registradas o ya retiradas (por destino: la misma recepción de dos entidades son dos).
     actuaciones = svc_act.deduplicar(v.get("actuaciones") or [], existentes)
     # Respuestas: se buscan en Recibidos por n.º STD o por el número del documento («recibidos.v1», Punku P2).
     respuestas = []
@@ -620,9 +871,73 @@ async def pegar_seguimiento(
     return {
         "lectura": {**le.como_dict(), "avisos": avisos}, "mismo_documento": mismo, "numero": numero,
         "diferencias": diferencias, "propuesto": propuesto, "actuaciones": actuaciones, "respuestas": respuestas,
+        "descartados": [str(x) for x in v.get("descartados") or [] if x], "otros_bloques": otros,
         "tarea": {"titulo": f"Revisar el trámite de {numero or 'este documento'}", "vence": propuesto["proxima_revision"]} if propuesto["proxima_revision"] else None,
         "resto": le.resto,
     }
+
+
+# Los estados en que un documento ya salió o está por salir: los únicos a los que un seguimiento puede ir.
+ESTADOS_CON_SEGUIMIENTO = ("APROBADO", "FIRMADO", "ENVIADO", "OBSERVADO_ENVIADO", "ARCHIVADO")
+
+
+@router.post("/repartir-seguimiento")
+async def repartir_seguimiento(
+    datos: PegarSeguimiento,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """«Pegar seguimiento» DESDE LA BANDEJA (2026-11-12, Edison: «sería más fácil si en la bandeja tenga una opción de
+    pegar el resultado del prompt de seguimiento sin buscar el documento, y el sistema se encarga de mandarlo a su
+    documento»; «puedo procesar el aviso de varios documentos»): cada bloque del pegado con el documento que le toca (por
+    su número, un código que la entidad ya le dio o su asunto: servicios/seguimiento_pegado.repartir) o los candidatos
+    para elegir. No escribe nada: cada bloque se revisa y se aplica en su documento (`pegar-seguimiento` y
+    `aplicar-seguimiento`), como dentro de él."""
+    from qillqasqa.modelos import Actuacion, Adjunto
+    from qillqasqa.servicios import seguimiento_pegado as svc_seg
+    from qillqasqa.servicios.numeracion import numero_mostrado
+    from qillqasqa.tipos import asunto_de
+    from qillqasqa.puertos import pegado as svc_pegado
+
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Su rol no permite cambiar el seguimiento.")
+    bloques = svc_pegado.bloques(datos.texto) or [datos.texto]
+    lecturas = [svc_pegado.interpretar(b, ("seguimiento-documento",)) for b in bloques]
+    docs = [d for d in (await sesion.execute(select(Documento).where(Documento.estado.in_(ESTADOS_CON_SEGUIMIENTO)))).scalars()
+            if svc_vis.visible_para(d, usuario)]
+    ids = [d.id for d in docs]
+    codigos: dict[int, set[str]] = {d.id: {d.expediente_entidad or ""} for d in docs}
+    for did, exp in (await sesion.execute(select(Adjunto.documento_id, Adjunto.expediente).where(
+            Adjunto.documento_id.in_(ids), Adjunto.categoria.in_(("recepcion", "recepcion_copia")), Adjunto.expediente != "")) if ids else []):
+        codigos[did].add(exp)
+    entidades = {f"doc:{i}": i for i in ids}
+    for entidad, codigo in (await sesion.execute(select(Actuacion.entidad, Actuacion.codigo).where(
+            Actuacion.entidad.in_(list(entidades)), Actuacion.retirada_en.is_(None), Actuacion.codigo != "")) if ids else []):
+        codigos[entidades[entidad]].add(codigo)
+    fichas = [{"id": d.id, "numero": numero_mostrado(d) or "", "numero_int": d.numero, "tipo": d.tipo or "",
+               "asunto": asunto_de(d.tipo, d.campos) or "", "fecha": str((d.campos or {}).get("fecha") or ""),
+               "codigos": codigos[d.id] - {""}} for d in docs]
+    por_id = {f["id"]: f for f in fichas}
+
+    def ficha(fid: int, motivo: str) -> dict:
+        f = por_id[fid]
+        return {"id": fid, "numero": f["numero"], "asunto": f["asunto"], "motivo": motivo}
+
+    salida = []
+    for i, (texto, le) in enumerate(zip(bloques, lecturas)):
+        if not le.valido:
+            salida.append({"indice": i, "texto": texto, "valido": False, "errores": le.errores, "descripcion": "",
+                           "documento": None, "candidatos": [], "actuaciones": 0, "descartados": 0})
+            continue
+        v = le.valores
+        r = svc_seg.repartir(v, fichas)
+        salida.append({
+            "indice": i, "texto": texto, "valido": True, "errores": [], "descripcion": svc_seg.descripcion(v),
+            "documento": ficha(r["id"], r["motivo"]) if r["id"] else None,
+            "candidatos": [ficha(c["id"], c["motivo"]) for c in r["candidatos"]],
+            "actuaciones": len(v.get("actuaciones") or []), "descartados": len(v.get("descartados") or []),
+        })
+    return {"bloques": salida}
 
 
 class ActuacionPegada(BaseModel):
@@ -630,6 +945,13 @@ class ActuacionPegada(BaseModel):
     clase: str = "nota"
     texto: str = Field(min_length=1, max_length=4000)
     fuente: str = Field("", max_length=200)
+    # La ruta dentro de la entidad (2026-11-07), si el prompt la trae.
+    oficina: str = Field("", max_length=300)
+    funcionario: str = Field("", max_length=300)
+    codigo: str = Field("", max_length=120)
+    enlace: str = Field("", max_length=500)
+    # El destinatario o la copia de quien es (2026-11-12).
+    destino: str = Field("", max_length=300)
 
 
 class AplicarSeguimiento(BaseModel):
@@ -655,7 +977,7 @@ async def aplicar_seguimiento(
 ) -> dict:
     from types import SimpleNamespace
 
-    from tiqsi.modulo import opcional
+    from qillqasqa.servicios.personal import opcional
 
     from qillqasqa.servicios import actuaciones as svc_act
     from qillqasqa.puertos import pegado as svc_pegado
@@ -676,7 +998,8 @@ async def aplicar_seguimiento(
         doc.expediente_entidad = datos.expediente_entidad.strip()
         bitacora.registrar(sesion, doc.id, usuario, "expediente_externo", f"N.º de expediente de la entidad (pegado): {doc.expediente_entidad}")
     if datos.plazo_legal is not None:
-        doc.plazo_legal = {k: v for k, v in datos.plazo_legal.items() if k in ("norma", "articulo", "dias", "desde", "vence") and v not in (None, "")}
+        # Se suman a lo que el despacho decidió (activo, reitera, reiteraciones): el pegado no lo borra (2026-10-22).
+        doc.plazo_legal = {**(doc.plazo_legal or {}), **{k: v for k, v in datos.plazo_legal.items() if k in ("norma", "articulo", "dias", "desde", "vence") and v not in (None, "")}}
         bitacora.registrar(sesion, doc.id, usuario, "plazo_legal", f"Plazo legal: {doc.plazo_legal.get('norma', '')} {doc.plazo_legal.get('articulo', '')}, vence {doc.plazo_legal.get('vence', '')}".strip())
     if datos.std_nota_anexar:
         base = doc.std_nota or ""
@@ -685,7 +1008,8 @@ async def aplicar_seguimiento(
             doc.std_nota = (base + "\n" if base else "") + "\n".join(nuevas)
     for a in datos.actuaciones:
         svc_act.crear(sesion, entidad=f"doc:{doc.id}", fecha=a.fecha, clase=a.clase, texto=a.texto, fuente=a.fuente,
-                      origen="pegado", usuario=usuario, pegado_id=pegado.id if pegado else None)
+                      origen="pegado", usuario=usuario, pegado_id=pegado.id if pegado else None, oficina=a.oficina,
+                      funcionario=a.funcionario, codigo=a.codigo, enlace=a.enlace, destino=a.destino)
         hecho["actuaciones"] += 1
     if hecho["actuaciones"]:
         bitacora.registrar(sesion, doc.id, usuario, "actuacion", f"{hecho['actuaciones']} actuación(es) desde el pegado de seguimiento, por confirmar")

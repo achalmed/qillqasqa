@@ -93,7 +93,7 @@ export function ListaReferencias({
       )}
       {grupos.map((g) => (
         <Box key={g.grupo}>
-          <Typography sx={{ px: 1.5, pt: 0.75, pb: 0.25, fontSize: 10.5, letterSpacing: 0.5, textTransform: 'uppercase', fontWeight: 650, color: 'text.secondary' }}>
+          <Typography sx={{ px: 1.5, pt: 0.75, pb: 0.25, fontSize: 11, letterSpacing: 0.5, textTransform: 'uppercase', fontWeight: 600, color: 'text.secondary' }}>
             {g.grupo}
           </Typography>
           {g.items.map(({ r, i }) => (
@@ -106,13 +106,13 @@ export function ListaReferencias({
               onClick={() => alElegir(r)}
               sx={{ px: 1.5, py: 0.6, cursor: 'pointer', bgcolor: i === indice ? 'action.selected' : 'transparent' }}
             >
-              <Typography sx={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.3 }} noWrap>{r.etiqueta}</Typography>
+              <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.3 }} noWrap>{r.etiqueta}</Typography>
               {r.detalle && <Typography sx={{ fontSize: 12, color: 'text.secondary', lineHeight: 1.3 }} noWrap>{r.detalle}</Typography>}
             </Box>
           ))}
         </Box>
       ))}
-      <Typography sx={{ px: 1.5, pt: 0.5, fontSize: 10.5, color: 'text.disabled' }}>
+      <Typography sx={{ px: 1.5, pt: 0.5, fontSize: 11, color: 'text.disabled' }}>
         ↑↓ para moverse · Enter o Tab para elegir · Esc para cerrar
       </Typography>
     </Paper>

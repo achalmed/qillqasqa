@@ -22,10 +22,15 @@ import LinearProgress from '@mui/material/LinearProgress'
 import { api, PALETA } from '@qillqa/tiqsi'
 import { mensajePegado, textoValor, usePausaTrasLeer } from '../qillqasqa/pegar'
 import type { Diferencia, LecturaPegado } from '../qillqasqa/pegar'
-import { BotonesPrompt } from '../qillqasqa/piezas'
+import CopiarPromptDocumento from '../CopiarPromptDocumento'
 
-interface ActuacionProp { fecha: string; clase: string; texto: string; fuente?: string; estado: 'nuevo' | 'igual'; existente_id: number | null }
-interface RespuestaProp { fecha?: string; documento?: string; std_numero?: string; completa?: boolean; entrada: { id: number; asunto: string; documento: string; estado: string } | null; estado: 'vinculada' | 'hallada' | 'no_hallada' }
+interface ActuacionProp {
+  fecha: string; clase: string; texto: string; fuente?: string
+  // La ruta dentro de la entidad (2026-11-07) y a quién del documento se refiere (2026-11-12).
+  oficina?: string; funcionario?: string; codigo?: string; enlace?: string; destino?: string
+  estado: 'nuevo' | 'igual' | 'retirada'; existente_id: number | null
+}
+interface RespuestaProp { fecha?: string; documento?: string; std_numero?: string; completa?: boolean; destino?: string; entrada: { id: number; asunto: string; documento: string; estado: string } | null; estado: 'vinculada' | 'hallada' | 'no_hallada' }
 interface Vista {
   lectura: LecturaPegado
   mismo_documento: boolean
@@ -35,6 +40,10 @@ interface Vista {
   actuaciones: ActuacionProp[]
   respuestas: RespuestaProp[]
   tarea: { titulo: string; vence: string } | null
+  /** Lo que la fuente contaba y no entra (repetido o ajeno), según el prompt. */
+  descartados?: string[]
+  /** Los bloques pegados que son de otros documentos (se nombran en el aviso). */
+  otros_bloques?: string[]
   resto: string
 }
 
@@ -98,7 +107,10 @@ export default function DialogoPegarSeguimiento({ abierto, documentoId, alCerrar
           expediente_entidad: campos.has('expediente_entidad') ? v.propuesto.expediente_entidad : null,
           plazo_legal: campos.has('plazo_legal') ? v.propuesto.plazo_legal : null,
           std_nota_anexar: anexar,
-          actuaciones: v.actuaciones.filter((_, i) => acts.has(i)).map((a) => ({ fecha: a.fecha, clase: a.clase, texto: a.texto, fuente: a.fuente ?? '' })),
+          actuaciones: v.actuaciones.filter((_, i) => acts.has(i)).map((a) => ({
+            fecha: a.fecha, clase: a.clase, texto: a.texto, fuente: a.fuente ?? '', oficina: a.oficina ?? '',
+            funcionario: a.funcionario ?? '', codigo: a.codigo ?? '', enlace: a.enlace ?? '', destino: a.destino ?? '',
+          })),
           vincular_entradas: v.respuestas.filter((x, i) => resps.has(i) && x.entrada).map((x) => x.entrada!.id),
           tarea: tarea && v.tarea ? v.tarea : null,
           pegado: {
@@ -137,7 +149,7 @@ export default function DialogoPegarSeguimiento({ abierto, documentoId, alCerrar
             </Typography>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
               <Typography variant="caption" color="text.secondary">¿Aún sin el prompt?</Typography>
-              <BotonesPrompt tipo="seguimiento-documento" />
+              <CopiarPromptDocumento tipo="seguimiento-documento" documentoId={documentoId} para="seguimiento" />
             </Box>
             <TextField multiline minRows={6} maxRows={16} autoFocus size="small" value={texto} onChange={(e) => setTexto(e.target.value)} label="Respuesta de la IA" />
             {leyendo && <LinearProgress />}
@@ -146,13 +158,13 @@ export default function DialogoPegarSeguimiento({ abierto, documentoId, alCerrar
         {v && (
           <>
             {!v.mismo_documento && <Alert severity="warning" sx={{ py: 0 }}>{v.lectura.avisos[v.lectura.avisos.length - 1]}</Alert>}
-            {v.lectura.avisos.filter((a) => v.mismo_documento || !a.startsWith('El bloque dice')).map((a) => <Alert key={a} severity="info" sx={{ py: 0 }}>{a}</Alert>)}
+            {v.lectura.avisos.filter((a) => v.mismo_documento || !a.startsWith('El bloque es de')).map((a) => <Alert key={a} severity="info" sx={{ py: 0 }}>{a}</Alert>)}
             {v.propuesto.estado_propuesto && (
-              <Typography variant="body2">Situación según la fuente: <b>{v.propuesto.estado_propuesto.replace(/_/g, ' ')}</b> <Typography component="span" variant="caption" color="text.secondary">(solo se muestra; el estado lo cambia usted por el flujo del documento)</Typography></Typography>
+              <Typography variant="body2">Situación según la fuente: <b>{v.propuesto.estado_propuesto.replace(/_/g, ' ')}</b> <Typography component="span" variant="caption" color="text.secondary">(solo informa; el estado lo cambia usted)</Typography></Typography>
             )}
             {v.diferencias.map((d) => fila(campos.has(d.clave), () => alternar(campos, d.clave, setCampos), (
               <>
-                <Typography variant="caption" sx={{ fontWeight: 600 }}>{d.etiqueta} <Chip size="small" label={d.estado === 'nuevo' ? 'nuevo' : 'cambia'} sx={{ height: 18, fontSize: 10.5, ml: 0.5 }} /></Typography>
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>{d.etiqueta} <Chip size="small" label={d.estado === 'nuevo' ? 'nuevo' : 'cambia'} sx={{ height: 18, fontSize: 11, ml: 0.5 }} /></Typography>
                 {d.actual != null && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', textDecoration: 'line-through' }}>{textoValor(d.actual)}</Typography>}
                 <Typography variant="body2">{textoValor(d.propuesto)}</Typography>
               </>
@@ -160,14 +172,15 @@ export default function DialogoPegarSeguimiento({ abierto, documentoId, alCerrar
             {v.actuaciones.length > 0 && <Typography variant="subtitle2" sx={{ mt: 0.5 }}>Actuaciones</Typography>}
             {v.actuaciones.map((a, i) => fila(acts.has(i), () => alternar(acts, i, setActs), (
               <>
-                <Typography variant="caption" sx={{ fontWeight: 600 }}>{fechaCorta(a.fecha)} · {a.clase} {a.estado === 'igual' && <Chip size="small" label="ya registrada" sx={{ height: 18, fontSize: 10.5, ml: 0.5 }} />}</Typography>
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>{[fechaCorta(a.fecha), a.clase, a.destino].filter(Boolean).join(' · ')} {a.estado !== 'nuevo' && <Chip size="small" label={a.estado === 'igual' ? 'ya registrada' : 'retirada antes'} sx={{ height: 18, fontSize: 11, ml: 0.5 }} />}</Typography>
                 <Typography variant="body2">{a.texto}{a.fuente ? <Typography component="span" variant="caption" color="text.secondary"> · {a.fuente}</Typography> : null}</Typography>
+                {(a.oficina || a.codigo) && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{[a.oficina, a.funcionario, a.codigo && `código ${a.codigo}`].filter(Boolean).join(' · ')}</Typography>}
               </>
             ), a.estado === 'igual'))}
             {v.respuestas.length > 0 && <Typography variant="subtitle2" sx={{ mt: 0.5 }}>Respuestas de la entidad</Typography>}
             {v.respuestas.map((x, i) => fila(resps.has(i), () => alternar(resps, i, setResps), (
               <>
-                <Typography variant="caption" sx={{ fontWeight: 600 }}>{[x.documento, x.std_numero && `STD ${x.std_numero}`, x.fecha && fechaCorta(x.fecha)].filter(Boolean).join(' · ')}{x.completa === false ? ' · parcial' : ''}</Typography>
+                <Typography variant="caption" sx={{ fontWeight: 600 }}>{[x.documento, x.std_numero && `STD ${x.std_numero}`, x.fecha && fechaCorta(x.fecha), x.destino].filter(Boolean).join(' · ')}{x.completa === false ? ' · parcial' : ''}</Typography>
                 <Typography variant="body2" color={x.entrada ? 'text.primary' : 'text.secondary'}>
                   {x.estado === 'vinculada' ? `Ya vinculada: «${x.entrada!.asunto}»` : x.estado === 'hallada' ? `En Mesa de Partes: «${x.entrada!.asunto}» → vincular como respuesta` : 'No está en Mesa de Partes: regístrela allí con su PDF (nunca se crea un recibido desde texto).'}
                 </Typography>
@@ -177,6 +190,9 @@ export default function DialogoPegarSeguimiento({ abierto, documentoId, alCerrar
               <Typography variant="caption" color="text.secondary">Qué falta: {v.propuesto.pendientes.join(' · ')}</Typography>
             )}
             {v.tarea && fila(tarea, () => setTarea(!tarea), <Typography variant="body2">Tarea: {v.tarea.titulo} · vence {fechaCorta(v.tarea.vence)}</Typography>)}
+            {(v.descartados?.length ?? 0) > 0 && (
+              <Typography variant="caption" color="text.secondary">No entró: {v.descartados!.join(' · ')}</Typography>
+            )}
           </>
         )}
         {error && <Alert severity="error" sx={{ py: 0 }}>{error}</Alert>}

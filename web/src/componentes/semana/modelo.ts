@@ -26,6 +26,20 @@ export interface Vocabularios {
   tipos_foto: string[]
   estados_foto: string[]
   estados_semana: string[]
+  /** Las portadas elegibles (2026-11-11): la de siempre y los estilos visuales, por grupo. */
+  portadas?: PortadaOpcion[]
+}
+
+/** Una portada elegible del informe: `actual` o un estilo visual del catálogo de escritura. */
+export interface PortadaOpcion {
+  valor: string
+  etiqueta: string
+  grupo: string
+  descripcion: string
+  composicion?: string
+  composiciones: (Opcion & { admite_foto?: boolean })[]
+  /** La composición del estilo que lleva la foto de portada ('' si ninguna; 2026-11-12). */
+  composicion_con_foto?: string
 }
 
 export interface DocRef {
@@ -62,6 +76,60 @@ export interface Generacion {
   registro?: string
   error?: string | null
   isr?: { id: number; codigo: string | null } | null
+  /** El PDF del celular, que sigue al borrador de dos columnas (2026-11-12). */
+  celular?: 'en_curso' | 'listo' | 'error'
+  error_celular?: string
+}
+
+/** Lo que el generador escribió solo en el último borrador (GET /api/semanas/{id}/automaticos; lib/control.py). */
+export interface Cifra {
+  clave: string
+  valor: string
+  etiqueta: string
+  fuente: string
+  etiqueta_auto: string
+  fuente_auto: string
+}
+export interface Automaticos {
+  titulos?: Record<string, string>
+  titulos_auto?: Record<string, string>
+  ocultos?: string[]
+  cifras?: Cifra[]
+  balance_dato_auto?: string
+  registro_auto?: string
+  ruta?: { dia: string; ambito: string; detalle: string }[]
+  urgentes?: { id: string; pedido: string; entidades: string }[]
+  grafico?: { clave: string; titulo_auto: string; fuente_auto: string }
+  dias?: Record<string, { titular_auto: string; galeria: string[] }>
+}
+
+/** Un evento de la agenda visto desde la semana (2026-11-09; servicios/semana_agenda.py). */
+export interface EventoAgenda {
+  id: number
+  titulo: string
+  tipo: string
+  tipo_nombre: string
+  estado: string
+  estado_nombre: string
+  fecha: string
+  hora_inicio: string
+  hora_fin: string
+  lugar: string
+  serie: boolean
+  participantes: string[]
+  codigo?: string | null
+  motivo?: string
+  a_mano?: boolean
+  por_revisar?: boolean
+}
+
+/** Lo que la agenda aporta a la semana: lo que entra, lo que quedó fuera (con su motivo) y lo que se revisa. */
+export interface AgendaDeSemana {
+  automatica: boolean
+  entran: EventoAgenda[]
+  fuera: EventoAgenda[]
+  por_revisar: EventoAgenda[]
+  creadas: string[]
 }
 
 export interface SemanaDetalle {
@@ -77,10 +145,16 @@ export interface SemanaDetalle {
   actividades: Fila[]
   pedidos: Fila[]
   fotos: Fila[]
+  /** null sin la Agenda o sin periodo (2026-11-09). */
+  agenda?: AgendaDeSemana | null
   isr: DocRef | null
   pendientes: string[]
+  /** Cuántos textos trae la plantilla para escribir (2026-11-09: «7 de 20 textos listos»). */
+  textos_total?: number
   pdfs: Pdf[]
   generacion: Generacion | null
+  /** Quién guardó los textos del informe por última vez y cuándo (2026-11-11). */
+  editado?: { por?: string; en?: string } | null
 }
 
 export type Avisar = (tipo: 'success' | 'error' | 'info', texto: string) => void

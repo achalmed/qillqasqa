@@ -5,6 +5,7 @@ La ruta (y el número, si ya se asignó) se persisten ANTES de compilar,
 para que disco y BD nunca queden desalineados si la compilación falla.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -20,12 +21,15 @@ from qillqasqa.modelos import Documento
 from qillqasqa.servicios.adjuntos import (
     anexos_de, combinar_adjuntos, denominar_adjuntos, linea_adj, nombres_adjuntos, nombres_manuales,
 )
-from qillqasqa.servicios import nombres
+from qillqasqa.servicios import emisores, nombres, numeracion, personal
+from qillqasqa.servicios.catalogos_legislativos import perfil
 from qillqasqa.servicios.carpetas import asegurar_carpeta
 from qillqasqa.servicios.pdf import contar_paginas
 from qillqasqa.tipos import tipo_config
 
 log = logging.getLogger("qillqa.compilacion")
+# Un candado por documento: la API corre en un solo proceso (iniciar.sh, sin --workers).
+_CANDADOS: dict[int, asyncio.Lock] = {}
 
 
 # --- Firma sola en la última hoja (2026-10-06, OF-0122) ---------------------------------
@@ -140,8 +144,15 @@ def pasos_de_ajuste(campos: dict, clase: str, una_hoja: bool = False) -> list[tu
     for espacio in espacios_a_probar(_cm(v("fmt_firma_espacio")), DEFECTO_FIRMA.get(clase, 2.0)):
         acum = {**acum, "fmt_firma_espacio": espacio}
         pasos.append((f"espacio de firma {espacio.replace('cm', ' cm').replace('.', ',')}", dict(acum)))
-    cabecera = {"fmt_espacio_partes": 0.1, "fmt_espacio_saludo": 0.0, "fmt_espacio_cuerpo": 0.1}
-    menos = {k: f"{n:g}" for k, n in cabecera.items() if _num(v(k), 0.2 if k != "fmt_espacio_cuerpo" else 0.8) > n}
+    # Pisos del aire de la cabecera (Edison 2026-11-17: «Presente», «Asunto» y «De mi mayor
+    # consideración» quedaban pegados con 0,1 / 0 / 0,1 línea): nunca por debajo del estándar del
+    # oficio (partes y sumilla 0,2; saludo 0,1). Solo se aprieta lo que se eligió más holgado, y el
+    # memorando y el informe (sumilla estándar 0,8) bajan hasta 0,4. Los estándares, los de formato.ts.
+    tabla = clase in ("memorando", "informe")
+    # La sumilla del oficio, de fábrica 0,4 línea (\espacioasunto del marco, 2026-11-17): tampoco baja de ahí.
+    pisos = {"fmt_espacio_partes": 0.2, "fmt_espacio_saludo": 0.1, "fmt_espacio_cuerpo": 0.4}
+    estandar = {"fmt_espacio_partes": 0.2, "fmt_espacio_saludo": 0.1, "fmt_espacio_cuerpo": 0.8 if tabla else 0.4}
+    menos = {k: f"{n:g}" for k, n in pisos.items() if _num(v(k), estandar[k]) > n}
     if menos:
         acum = {**acum, **menos}
         pasos.append(("menos aire en la cabecera", dict(acum)))
@@ -170,15 +181,103 @@ def pasos_de_ajuste(campos: dict, clase: str, una_hoja: bool = False) -> list[tu
     return pasos
 
 
+# --- Aprovechar el blanco (Edison 2026-11-17: «sigue espacio considerable sobre Atentamente; debe aprovecharse») ----
+# La escalera es acumulativa y gruesa: el primer peldaño que ahorra la hoja suele apretar de más, y el \vfill que ancla la
+# firma al pie deja el sobrante en blanco. Encontrado ese peldaño, se devuelve lo apretado mientras siga cabiendo, en pasos
+# finos: el interlineado (1,05, 1,1 y el guardado; el generador admite centésimas), los párrafos, la cabecera y, al final,
+# la letra (su medio punto es el peldaño anterior, que ya no cupo: casi nunca entra). El espacio de la firma no se toca.
+# Con tope: «Guardar» no debe volver a tardar como antes de la bisección; el resultado queda en _ULTIMO_AJUSTE.
+MAX_RELAJAR = 4
+
+
+def pasos_de_relajar(extra: dict, campos: dict) -> list[list[dict]]:
+    """Grupos de devoluciones para `extra` (el ajuste elegido): dentro de cada grupo, de la más tímida a la completa; si
+    una no cabe, el resto del grupo no se prueba. Cada devolución cambia claves de `extra`; `None` la quita (vuelve lo
+    guardado). Pura."""
+    def v(clave: str) -> str:
+        return str(campos.get(clave) or "").strip()
+
+    grupos: list[list[dict]] = []
+    if "fmt_interlineado" in extra:
+        actual, original = _num(extra["fmt_interlineado"], 1.0), _num(v("fmt_interlineado"), 1.15)
+        finos = [{"fmt_interlineado": f"{x:g}"} for x in (1.05, 1.1) if actual < x < original]
+        grupos.append([*finos, {"fmt_interlineado": None}])
+    if "fmt_espacioparrafos" in extra:
+        grupos.append([{"fmt_espacioparrafos": "2pt"}, {"fmt_espacioparrafos": None}] if _num(v("fmt_espacioparrafos").replace("pt", ""), 4.0) > 2
+                      else [{"fmt_espacioparrafos": None}])
+    cabecera = {k: None for k in ("fmt_espacio_partes", "fmt_espacio_saludo", "fmt_espacio_cuerpo") if k in extra}
+    if cabecera:
+        grupos.append([cabecera])
+    for clave in ("fmt_cuerpo_tamano", "fmt_tamano"):
+        if clave in extra:
+            actual, original = _num(extra[clave], 11.0), _num(v(clave), 11.0)
+            letra, t = [], actual + 0.5
+            while t < original:
+                letra.append({clave: f"{t:g}"})
+                t += 0.5
+            if actual < original:
+                letra.append({clave: None})
+            if letra:
+                grupos.append(letra)
+    return grupos
+
+
+# Solo vale la pena devolver (cada intento es una compilación) si sobre «Atentamente» quedó al menos este blanco, en
+# líneas vacías del texto con disposición (pdftotext -layout): un ajuste justo no deja nada que aprovechar.
+BLANCO_QUE_SE_APROVECHA = 2
+
+
+def blanco_sobre_cierre(paginas: list[str]) -> int:
+    """Líneas vacías justo encima del cierre («Atentamente», «Es cuanto informo») en la última hoja; 0 si no está. Pura."""
+    if not paginas:
+        return 0
+    lineas = paginas[-1].splitlines()
+    for i, linea in enumerate(lineas):
+        if " ".join(linea.split()).lower().startswith(CIERRES):
+            vacias = 0
+            for previa in reversed(lineas[:i]):
+                if previa.strip():
+                    break
+                vacias += 1
+            return vacias
+    return 0
+
+
+def aplicar_devolucion(extra: dict, devolucion: dict) -> dict:
+    """`extra` con la devolución puesta (`None` quita la clave). Pura."""
+    return {k: x for k, x in {**extra, **devolucion}.items() if x is not None}
+
+
 # Último ajuste que resolvió cada documento: se prueba primero en el guardado siguiente (el
 # guardado automático recompila a menudo y la escalera entera cuesta varias compilaciones).
 _ULTIMO_AJUSTE: dict[int, tuple[str, dict]] = {}
 
 
-def valores_ultimo_ajuste(doc_id: int) -> dict:
+def ajuste_guardado(doc: Documento | None) -> tuple[str, dict] | None:
+    """El último ajuste que resolvió el documento, guardado en su `estado_compilacion` (2026-11-17: en memoria se perdía
+    con cada reinicio, la escalera entera volvía a correr —dos minutos— y la web dejaba de mostrar los valores en rojo)."""
+    a = ((doc.estado_compilacion or {}) if doc is not None else {}).get("ajuste") or {}
+    return (str(a.get("descripcion") or ""), dict(a["extra"])) if isinstance(a.get("extra"), dict) and a["extra"] else None
+
+
+async def esperar_compilacion(doc_id: int, tope: float = 180.0) -> None:
+    """Si el documento se está compilando, espera a que termine (2026-11-17, Edison vio el oficio en dos hojas: cada prueba
+    de la escalera escribe su PDF en la carpeta del documento y el visor mostraba una a medio camino). Quien la llama no
+    debe tener una conexión tomada mientras espera (el pool se agotó así el 2026-10-24)."""
+    candado = _CANDADOS.get(doc_id)
+    if candado is None or not candado.locked():
+        return
+    try:
+        await asyncio.wait_for(candado.acquire(), tope)
+    except (asyncio.TimeoutError, TimeoutError):
+        return
+    candado.release()
+
+
+def valores_ultimo_ajuste(doc_id: int, doc: Documento | None = None) -> dict:
     """Valores con que se compiló la última vez este documento cuando el ajuste automático
     intervino (para mostrarlos al abrir el editor); {} si no intervino."""
-    previo = _ULTIMO_AJUSTE.get(doc_id)
+    previo = _ULTIMO_AJUSTE.get(doc_id) or ajuste_guardado(doc)
     if not previo:
         return {}
     extra = previo[1]
@@ -198,11 +297,48 @@ def _textos_paginas(ruta) -> list[str]:
     return salida.stdout.decode("utf-8", "replace").split("\f")[:-1] if salida.returncode == 0 else []
 
 
+def _candado(doc_id: int) -> asyncio.Lock:
+    return _CANDADOS.setdefault(doc_id, asyncio.Lock())
+
+
 async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, permitir_perdida: bool = True) -> None:
     """`rapido` (guardado automático, 2026-10-10): la vista previa tardaba porque la escalera de
     «la firma nunca sola» puede compilar hasta 15 veces (5 s cada una). En automático solo se
     prueba el último ajuste que sirvió y tres pasos más; la escalera completa queda para
-    Guardar, Vista previa y Generar."""
+    Guardar, Vista previa y Generar.
+
+    Una compilación a la vez por documento (OF-0164, 2026-10-22): un guardado escribió el .tex con
+    dos adjuntos, se quitó uno un segundo después y el PDF quedó con el nombre del quitado. En
+    fila, la segunda lee los adjuntos cuando la primera ya terminó y su PDF es el que queda.
+
+    El bloqueo de la fila se suelta ANTES de esperar el candado (2026-10-24, incidente: la API entera
+    se cayó). Guardar, previsualizar y generar llegan aquí con la fila bloqueada (`FOR UPDATE`); si
+    otra compilación del mismo documento tenía el candado y al terminar quería escribir
+    `estado_compilacion`, esperaba esa fila mientras la primera esperaba el candado: ninguna avanzaba,
+    las siguientes se apilaban con su conexión tomada y se agotó el pool. `_compilar` ya hacía este
+    mismo commit en su primer paso; ahora va antes de la espera.
+
+    Un fallo que no es de LaTeX (un error del generador, 2026-10-26: un campo guardado como lista)
+    sale igual que uno de LaTeX: queda en `estado_compilacion` y como HTTPException con su motivo,
+    no como un 500 sin cuerpo. Lo ya guardado (y el número, si se asignó) sigue en la base."""
+    await sesion.commit()
+    async with _candado(doc.id):
+        try:
+            await _compilar(sesion, doc, rapido, permitir_perdida)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001 — se registra con su traza y se explica
+            log.exception("Documento %s: fallo inesperado al compilar", doc.id)
+            motivo = (f"No se pudo generar el PDF por un fallo interno ({type(error).__name__}). "
+                      "Lo escrito quedó guardado; si se repite, avise al administrador.")
+            await sesion.rollback()
+            await sesion.refresh(doc)
+            doc.estado_compilacion = {"ok": False, "en": _ahora(), "error": motivo, "reparaciones": [], "pdf_al_dia": False}
+            await sesion.commit()
+            raise HTTPException(500, motivo) from error
+
+
+async def _compilar(sesion: AsyncSession, doc: Documento, rapido: bool, permitir_perdida: bool) -> None:
     cfg = tipo_config(doc.tipo)
     if cfg.get("externo"):
         # Series producidas fuera de Qillqa (ISR por el generador informe-sr; REC son
@@ -216,6 +352,18 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
     inicio = time.monotonic()
     carpeta = await asegurar_carpeta(doc)
     await sesion.commit()
+    # Quién emite (servicios/emisores.py, 2026-10-29): su serie, sus siglas, su número ya impreso, lo que pone en
+    # metadata.tex y sus piezas gráficas, copiadas a la carpeta. Del despacho sin cambios, nada: el PDF de siempre.
+    if personal.es_personal(doc):
+        # Del espacio personal (2026-11-18): el perfil de su dueño en la carpeta (gana al de la entidad) y nada del
+        # despacho en el papel; ni emisor ni sus piezas gráficas.
+        personal.copiar_perfil(carpeta)
+        cfg = dict(numeracion.cfg_de(doc), numero_impreso=doc.numero_impreso if doc.numero is not None else None,
+                   metadata_emisor=personal.metadata(), personal=True)
+    else:
+        cfg = dict(numeracion.cfg_de(doc), numero_impreso=doc.numero_impreso if doc.numero is not None else None,
+                   metadata_emisor=emisores.metadata(doc.emisor_id, perfil()))
+        emisores.copiar_archivos(doc.emisor_id, carpeta)
     # Imágenes marcadas como anexo -> se incrustan como páginas del PDF.
     anexos = await anexos_de(sesion, doc.id)
     # La línea «Adj.» del pie se arma SOLA con los nombres de los documentos
@@ -257,6 +405,7 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
     # en la configuración para saber qué valores está tomando la autoconfiguración»): la web
     # los muestra junto a cada control. Vacío = lo guardado, tal cual.
     doc.ajuste_valores = {}
+    ajuste_vigente: dict | None = None   # lo que se guarda en estado_compilacion para el próximo arranque
     # El ajuste automático se apaga por documento (fmt_ajuste_auto=no): manda lo que se eligió.
     auto_permitido = str(campos.get("fmt_ajuste_auto") or "").strip() != "no"
     una_hoja = exige_una_hoja(cfg, campos)
@@ -284,12 +433,13 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
                 return len(p) == len(paginas) and not firma_sola_al_final(p, LINEAS_ACOMPANADA)
 
             elegido = None
-            previo = _ULTIMO_AJUSTE.get(doc.id)
+            previo = _ULTIMO_AJUSTE.get(doc.id) or ajuste_guardado(doc)
             if previo:
                 otro, p = await probar(previo[1])
                 if otro and (ahorra(p) or acompana(p)):
                     elegido = (otro, previo)
             reserva = None  # ahorró una hoja, pero la nueva última también va casi sola
+            paginas_elegido: list[str] = []
             if elegido is None:
                 pasos = pasos_de_ajuste(campos, cfg["clase"], una_hoja)
                 if rapido:
@@ -328,12 +478,31 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
                         if ahorra(p):
                             if not firma_sola_al_final(p, LINEAS_POBRE):
                                 elegido = (otro, pasos[j])
+                                paginas_elegido = p
                                 break
                             reserva = reserva or pasos[j]
             if elegido is None and reserva:
                 otro, p = await probar(reserva[1])
                 if otro and ahorra(p):
                     elegido = (otro, reserva)
+                    paginas_elegido = p
+            # Aprovechar el blanco: solo con la escalera completa y un ajuste recién buscado (el guardado ya viene devuelto).
+            if elegido and not rapido and elegido[1] is not previo and blanco_sobre_cierre(paginas_elegido) >= BLANCO_QUE_SE_APROVECHA:
+                mejor, (descripcion, actual) = elegido
+                exigente = elegido[1] is not reserva
+                devuelto, intentos = False, 0
+                for grupo in pasos_de_relajar(actual, campos):
+                    for devolucion in grupo:
+                        if intentos >= MAX_RELAJAR:
+                            break
+                        intentos += 1
+                        candidato = aplicar_devolucion(actual, devolucion)
+                        otro, p = await probar(candidato)
+                        if otro is None or not ahorra(p) or (exigente and firma_sola_al_final(p, LINEAS_POBRE)):
+                            break
+                        mejor, actual, devuelto = otro, candidato, True
+                if devuelto:
+                    elegido = (mejor, (f"{descripcion}, aprovechando el blanco", actual))
             # Ya NO se acorta la primera hoja para «acompañar» la firma (Edison 2026-10-10,
             # segunda vuelta: «dejar espacio en la primera página para que no quede la firma
             # sola se ve feo; eso no se da en un documento formal»). Si ningún ajuste legible
@@ -349,6 +518,7 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
                     if otro is not None:
                         resultado = otro
                 _ULTIMO_AJUSTE[doc.id] = (descripcion, extra)
+                ajuste_vigente = {"descripcion": descripcion, "extra": {k: str(v) for k, v in extra.items()}}
                 doc.ajuste_firma = descripcion
                 doc.ajuste_valores = {k: str(v) for k, v in extra.items() if not k.startswith("_")}
                 if "_ajuste_aligerar" in extra:
@@ -383,5 +553,6 @@ async def compilar(sesion: AsyncSession, doc: Documento, rapido: bool = False, p
         paginas = contar_paginas(resultado.ruta_pdf)
         if paginas is not None:
             doc.folios = paginas
-    doc.estado_compilacion = {"ok": True, "en": _ahora(), "error": "", "reparaciones": reparaciones, "pdf_al_dia": True}
+    doc.estado_compilacion = {"ok": True, "en": _ahora(), "error": "", "reparaciones": reparaciones, "pdf_al_dia": True,
+                              **({"ajuste": ajuste_vigente} if ajuste_vigente else {})}
     await sesion.commit()

@@ -50,7 +50,7 @@ export function Stepper({ f, valores, alCambiar, efectivos }: { f: Fino; valores
         sx={{ minWidth: 76 }}
       />
       {distinto && (
-        <Tooltip title="Valor que usó el ajuste automático para que la firma no quede sola (Formato general → «Si la firma queda sola»).">
+        <Tooltip title="Valor que usó el ajuste automático para que la firma no quede sola.">
           <Typography variant="caption" sx={{ color: 'error.main', fontWeight: 600, whiteSpace: 'nowrap' }}>→ {efectivo.replace('cm', ' cm').replace('.', ',')}</Typography>
         </Tooltip>
       )}
@@ -106,7 +106,7 @@ export function SelectFormato({
       select
       size="small"
       fullWidth
-      sx={{ '& .MuiInputBase-input': { fontSize: 13.5 } }}
+      sx={{ '& .MuiInputBase-input': { fontSize: 14 } }}
       label={c.etiqueta}
       value={actual}
       onChange={(e) => alCambiar(c.clave, e.target.value)}

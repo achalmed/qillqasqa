@@ -35,10 +35,10 @@ export default function ElegirModalidad({ abierto, modulo, alElegir }: {
       <DialogTitle sx={{ pb: 1 }}>¿Cómo quiere abrir {que}?</DialogTitle>
       <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, pt: '4px !important' }}>
         {opciones.map((o) => (
-          <ButtonBase key={o.valor} onClick={() => alElegir(o.valor, recordar)} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: PALETA.superficieTenue, '&:hover': { borderColor: 'primary.main', bgcolor: PALETA.veloMedio } }}>
+          <ButtonBase key={o.valor} onClick={() => alElegir(o.valor, recordar)} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', width: '100%', gap: 1.5, textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: PALETA.superficieTenue, '&:hover': { borderColor: 'primary.main', bgcolor: PALETA.veloMedio } }}>
             <Box sx={{ color: 'primary.main', display: 'flex' }}>{o.icono}</Box>
             <Box sx={{ minWidth: 0 }}>
-              <Typography sx={{ fontWeight: 650 }}>{o.nombre}</Typography>
+              <Typography sx={{ fontWeight: 600 }}>{o.nombre}</Typography>
               <Typography variant="body2" color="text.secondary">{o.detalle}</Typography>
             </Box>
           </ButtonBase>

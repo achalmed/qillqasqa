@@ -19,6 +19,8 @@ orden pedido y qué se puede mover. Reglas:
   · Se quita cualquier parte que no sea obligatoria (el título de la ley y la parte sustantiva lo
     son); con texto, solo confirmando. Las versiones se van con ella (FK en cascada), el texto
     compartido se borra y sus citas dejan de ser fuentes del proyecto.
+  · Se APAGA (no se imprime, pero se conserva) cualquier parte que no sea obligatoria: ver
+    `se_apaga`. Apagar no es quitar, y la diferencia importa.
 
 Pruebas: tests/test_proyectos_partes.py.
 """
@@ -76,6 +78,32 @@ def es_fija(tipo: str, clave: str, grupo: str) -> bool:
     return grupo == "formula" and clave in plantilla_de(tipo)
 
 
+def se_apaga(clave: str, obligatoria: bool) -> bool:
+    """¿Se puede APAGAR esta parte, es decir, dejar de imprimirla conservando su texto, su historia
+    y su sitio en el panel? (2026-12-02, Edison: «quiero poder desactivar algunas secciones, o sea
+    ocultar esta sección en PDF u otros»).
+
+    Se apaga todo menos lo obligatorio, que es lo mismo que no se quita y por la misma razón: sin
+    ello no hay proposición legislativa que presentar.
+
+      · «titulo» (Título de la ley): el nombre de la ley ES la proposición (Reglamento de la Cámara
+        de Diputados, art. 107, y Manual de Técnica Legislativa, sec. VI). El generador lo imprime
+        en la fórmula legal y lo repite en la sumilla de la presentación: apagarlo dejaría un
+        proyecto sin nombre. Se comprueba por su clave además de por `obligatoria`, como al quitar.
+      · «sustantiva» (Parte sustantiva): una ley sin articulado no es una ley. El esquema LaTeX la
+        declara sin `opcional` y la fórmula legal quedaría vacía tras su rótulo.
+
+    Las secciones que el ARTÍCULO 106 exige en la exposición de motivos (planteamiento del problema,
+    evidencia, objetivos, fundamentación, antecedentes, sectores comprendidos, normas que se
+    modifican o derogan, análisis costo-beneficio e impacto ambiental) SÍ se apagan: el asesor
+    decidió el 2026-10-05 que el contenido de la exposición varía según el tipo de proyecto, y el
+    esquema del marco tolera su ausencia (`\\proyectoenavance`). Impedirlo sería decidir por el
+    autor; por eso apagar una de ellas no se prohíbe, se AVISA al generar con las palabras del
+    artículo (`latex/proyecto_ley.avisos_de_apagadas`). Pura.
+    """
+    return not (obligatoria or clave == "titulo")
+
+
 def orden_oficial(tipo: str, claves: list[str]) -> list[str]:
     """Las claves dadas que son de la plantilla, en el orden de la plantilla."""
     pl = list(plantilla_de(tipo))
@@ -113,3 +141,29 @@ def insertar(partes: list[tuple[str, str]], clave: str, grupo: str, despues_de: 
             rango = GRUPOS_ORDEN.index(grupo) if grupo in GRUPOS_ORDEN else len(GRUPOS_ORDEN)
             i = next((k for k, (_, g) in enumerate(partes) if (GRUPOS_ORDEN.index(g) if g in GRUPOS_ORDEN else 99) > rango), len(partes))
     return claves[:i] + [clave] + claves[i:]
+
+
+#: Partes de la exposición de motivos que DESCRIBEN la fórmula legal: si la fórmula cambia después
+#: de escribirlas, lo que dicen puede haber dejado de ser verdad. Le pasó al PL-2026-010: tras
+#: decidir el autor que fuera ley nueva y no modificatoria, «Normas que se modifican o derogan»
+#: siguió diciendo que se incorporaba un capítulo a la Ley 30512, contradiciendo al articulado, y
+#: nadie lo notó hasta que una persona lo leyó (propuesta del Taller §9.6).
+DESCRIBEN_LA_FORMULA = ("efecto", "costo-beneficio", "sectores", "comparativo")
+
+
+def por_revisar(partes: list[tuple[str, str, object | None]]) -> set[str]:
+    """Las claves de las partes que describen la fórmula legal y se guardaron ANTES del último
+    cambio de la fórmula.
+
+    `partes`: (clave, grupo, actualizado_en), con `actualizado_en` comparable o None. No mira el
+    texto: solo las fechas que cada parte ya guarda, así que no cuesta nada y no se equivoca sobre
+    el contenido. Una parte que nunca se escribió no se marca: no hay nada que haya envejecido.
+    Marcar no es corregir: la señal se muestra y la persona decide (automatismo con control manual).
+    Pura.
+    """
+    fechas_formula = [f for _, grupo, f in partes if grupo == "formula" and f is not None]
+    if not fechas_formula:
+        return set()
+    ultimo = max(fechas_formula)
+    return {clave for clave, _, f in partes
+            if clave in DESCRIBEN_LA_FORMULA and f is not None and f < ultimo}

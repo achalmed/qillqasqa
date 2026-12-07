@@ -47,8 +47,15 @@ test('las listas escritas de Word se vuelven listas, sin su marca', () => {
   assert.equal(textoDe(d.content![2].content![0]), 'Ministerio de Transportes.')
 })
 
-test('un «1. Texto» con un solo espacio no se toca (puede ser prosa)', () => {
+test('«1.» y «2.» seguidos SÍ son una lista, aunque traigan un solo espacio (2026-11-28)', () => {
+  // Antes se dejaban como prosa porque Word pega con dos o más espacios. Los doce oficios que
+  // salieron sin formato llegaban justo así: con uno solo, o sin ninguno (listas.ts).
   const { informe } = ordenarTextoWord(doc(p('1. Proyecto de Ley 10299/2024-CR.'), p('2. Otro.')))
+  assert.equal(informe.listas, 1)
+})
+
+test('una marca SUELTA sigue siendo prosa: nadie la continúa', () => {
+  const { informe } = ordenarTextoWord(doc(p('1. Proyecto de Ley 10299/2024-CR.'), p('Por lo expuesto, se solicita.')))
   assert.equal(informe.listas, 0)
 })
 

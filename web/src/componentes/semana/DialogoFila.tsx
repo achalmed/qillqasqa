@@ -23,6 +23,7 @@ import { useTheme } from '@mui/material/styles'
 import { type Datos, type Opcion, lista, texto } from './modelo'
 import { ConPresencia } from '../Presencia'
 import AreaMarkdown from './AreaMarkdown'
+import EditorTextoInforme from './EditorTextoInforme'
 
 /** Textos que el informe imprime con su Markdown mínimo (filtro `md` de
  *  marco_documental/generadores/informe-sr/plantillas_tex): solo en ellos se
@@ -48,15 +49,18 @@ export interface Campo {
   medio?: boolean
   /** Sugerencias para `chips` (se piden al escribir). */
   sugerir?: (q: string) => Promise<string[]>
+  /** Opciones fijas para `chips`, a la vista al abrir la lista (el equipo de la semana, 2026-10-22). */
+  sugerencias?: string[]
 }
 
 function CampoChips({ c, valor, alCambiar }: { c: Campo; valor: string[]; alCambiar: (v: string[]) => void }) {
   const [opciones, setOpciones] = useState<string[]>([])
+  const todas = [...new Set([...(c.sugerencias ?? []), ...opciones])].filter((o) => !valor.includes(o))
   return (
     <Autocomplete
       multiple
       freeSolo
-      options={opciones}
+      options={todas}
       value={valor}
       onChange={(_, v) => alCambiar(v.map((x) => x.trim()).filter(Boolean))}
       onInputChange={(_, q) => {
@@ -69,10 +73,13 @@ function CampoChips({ c, valor, alCambiar }: { c: Campo; valor: string[]; alCamb
 }
 
 /** Un campo, según su tipo. */
-export function ControlCampo({ c, datos, poner }: { c: Campo; datos: Datos; poner: (clave: string, v: unknown) => void }) {
+export function ControlCampo({ c, datos, poner, rico = false }: { c: Campo; datos: Datos; poner: (clave: string, v: unknown) => void; rico?: boolean }) {
   const v = datos[c.clave]
   switch (c.tipo) {
     case 'area':
+      // En la pestaña «Informe», el editor rico (2026-11-11): se ve como sale en el PDF.
+      if (rico && CLAVES_MARKDOWN.has(c.clave))
+        return <EditorTextoInforme clave={c.clave} etiqueta={c.etiqueta} ayuda={c.ayuda} valor={texto(v)} alCambiar={(x) => poner(c.clave, x || null)} minimo={c.clave === 'relato' ? 220 : 96} />
       if (CLAVES_MARKDOWN.has(c.clave))
         return <AreaMarkdown clave={c.clave} etiqueta={c.etiqueta} ayuda={c.ayuda} valor={texto(v)} alCambiar={(x) => poner(c.clave, x || null)} />
       return <TextField label={c.etiqueta} helperText={c.ayuda} value={texto(v)} onChange={(e) => poner(c.clave, e.target.value || null)} multiline minRows={3} fullWidth />
@@ -118,7 +125,7 @@ export function ControlCampo({ c, datos, poner }: { c: Campo; datos: Datos; pone
 }
 
 /** Los campos en una grilla de dos columnas (una en el celular). */
-export function CamposFila({ campos, datos, poner, pendientes = [], prefijo = '' }: {
+export function CamposFila({ campos, datos, poner, pendientes = [], prefijo = '', rico = false }: {
   campos: Campo[]
   datos: Datos
   poner: (clave: string, v: unknown) => void
@@ -126,16 +133,21 @@ export function CamposFila({ campos, datos, poner, pendientes = [], prefijo = ''
   pendientes?: string[]
   /** Distingue el mismo campo en filas distintas (la presencia es por campo). */
   prefijo?: string
+  /** Los textos con formato en el editor rico (la pestaña «Informe»). */
+  rico?: boolean
 }) {
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, pt: 0.5 }}>
       {campos.map((c) => (
-        <Box key={c.clave} sx={{ gridColumn: c.medio ? 'auto' : '1 / -1', minWidth: 0, ...(pendientes.includes(c.clave) ? { borderLeft: '1px solid', borderColor: 'warning.main', pl: 1 } : {}) }}>
+        // Sin barra al costado (2026-11-09, Edison: «elementos visuales innecesarios como barras verticales»): el campo que
+        // falta solo se marca para «Siguiente pendiente», que lleva a él y lo resalta un momento.
+        <Box key={c.clave} id={`campo-${prefijo}${c.clave}`} data-pendiente={pendientes.includes(c.clave) ? 'si' : undefined}
+          sx={{ gridColumn: c.medio ? 'auto' : '1 / -1', minWidth: 0, borderRadius: 1.5, transition: 'box-shadow .3s',
+                '&.resaltado': { boxShadow: (t) => `0 0 0 3px ${t.palette.primary.light}` } }}>
           {/* Quién más escribe en este campo (2026-10-05, componentes/Presencia.tsx). */}
           <ConPresencia clave={`${prefijo}${c.clave}`}>
-            <ControlCampo c={c} datos={datos} poner={poner} />
+            <ControlCampo c={c} datos={datos} poner={poner} rico={rico} />
           </ConPresencia>
-          {/* 2026-10-06: sin texto bajo cada campo pendiente; basta el borde y el aviso general de «Textos». */}
         </Box>
       ))}
     </Box>

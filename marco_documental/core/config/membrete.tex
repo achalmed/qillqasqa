@@ -25,6 +25,33 @@
 \setlength{\despachoAnchoCaja}{7.6cm}
 \newcommand{\setanchocajamembrete}[1]{\setlength{\despachoAnchoCaja}{#1}}
 
+% --- Quien emite (2026-10-29) --------------------------------------------
+%%  Otra organizacion puede emitir con las mismas plantillas del despacho
+%%  (la bancada, una municipalidad): Qillqa escribe en metadata.tex los
+%%  datos del EMISOR y los membretes los consumen solo si existen. Sin
+%%  ellos, el membrete es exactamente el del despacho.
+%%    \setmeta{emisor}{…}        la caja dice esto en vez de autor + cargo
+%%    \setmeta{emisorlinea}{…}   segunda linea de la caja (vacia: una linea)
+%%    \setmeta{logoemisor}{…}    sustituye el logo institucional
+%%    \setmeta{escudoemisor}{…}  sustituye el escudo
+%%    \setmeta{sinescudo}{si}    sin escudo
+%%  La firma no cambia: sigue \meta{firmante}/\meta{autor} (partes-comunes).
+\newcommand{\despachoLogoEmisor}[2][1.50cm]{%
+  \ifmetadef{logoemisor}%
+    {\includegraphics[height=#1,width=0.62\linewidth,keepaspectratio]{\meta{logoemisor}}}%
+    {\includegraphics[height=#1]{#2}}}
+%%  Con asterisco, sin el espacio que lo separa del logo que le sigue.
+\NewDocumentCommand{\despachoEscudoEmisor}{s O{1.50cm} m}{%
+  \ifmetadef{sinescudo}{}{%
+    \ifmetadef{escudoemisor}%
+      {\includegraphics[height=#2,width=0.30\linewidth,keepaspectratio]{\meta{escudoemisor}}}%
+      {\includegraphics[height=#2]{#3}}%
+    \IfBooleanF{#1}{\hspace{0.30cm}}}}
+%%  Segunda linea de la caja: \meta{#1} en mayuscula, si existe.
+\newcommand{\despachoLineaEmisor}[1]{%
+  \ifmetadef{#1}{\\[2.5pt]
+    {\fuentemembrete\fontsize{9}{11}\selectfont\MakeUppercase{\meta{#1}}}}{}}
+
 % --- Folio opcional (bandera; el pie lo dibuja si esta activa) --------
 \newif\ifdespachofolio
 \despachofoliofalse
@@ -68,7 +95,7 @@
 % --- Pie SOLO folio ----------------------------------------------------
 %%  Sin filete ni datos del despacho; queda únicamente el «Pág. x de y»
 %%  (si \confolio está activo). Para documentos que NO son del despacho
-%%  individual, p. ej. los oficios de la BANCADA REGIONAL, firmados por
+%%  individual, p. ej. los oficios de una bancada (NOMBRE_BANCADA), firmados por
 %%  varios parlamentarios (pedido de Edison, 2026-08-23).
 \newcommand{\solofoliopie}{%
   \fancyfoot[C]{%

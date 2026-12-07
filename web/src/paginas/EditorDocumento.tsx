@@ -6,9 +6,9 @@ import { extensionesDocumento } from '../extensiones/esquema'
 import { AutocompletarReferencias, crearControl } from '../extensiones/AutocompletarReferencias'
 import PopupReferencias, { avisarRelaciones, useAvisoReferencias } from '../componentes/PopupReferencias'
 import SugerenciaInformeSR from '../componentes/SugerenciaInformeSR'
+import AvisoRepetido from '../componentes/AvisoRepetido'
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCaret from '@tiptap/extension-collaboration-caret'
-import type * as Y from 'yjs'
 import type { Transaction } from '@tiptap/pm/state'
 import type { Node as NodoPM } from '@tiptap/pm/model'
 import { ySyncPluginKey } from '@tiptap/y-tiptap'
@@ -18,12 +18,16 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined'
 import GroupsOutlinedIcon from '@mui/icons-material/GroupsOutlined'
 import { colorDe, estiloCursores, useOtrosEnTexto, useProveedorCompartido } from '../componentes/textoCompartido'
-import BarraFormato, { MenuTabla, estiloHerramientas } from '../componentes/BarraFormato'
+import BarraFormato, { MenuTabla, estiloContenido, estiloHerramientas } from '../componentes/BarraFormato'
+import { abreMenuTexto, cursorAlClic } from '@qillqa/tiqsi/editor/MenuTexto.tsx'
+import { EVENTO_ORTOGRAFIA, Ortografia } from '@qillqa/tiqsi/editor/Ortografia.ts'
+import PanelOrtografia from '../componentes/word/PanelOrtografia'
+import * as diccionario from '@qillqa/tiqsi/editor/diccionario.ts'
+import { BarraTablaVinculada, useTablasVinculadas } from '../componentes/TablaVinculada'
 import Typography from '@mui/material/Typography'
 import Dialog from '@mui/material/Dialog'
 import DialogTitle from '@mui/material/DialogTitle'
 import DialogContent from '@mui/material/DialogContent'
-import DialogActions from '@mui/material/DialogActions'
 import Box from '@mui/material/Box'
 import Paper from '@mui/material/Paper'
 import MenuItem from '@mui/material/MenuItem'
@@ -49,11 +53,12 @@ import SaveIcon from '@mui/icons-material/Save'
 import VisibilityIcon from '@mui/icons-material/Visibility'
 import HistoryIcon from '@mui/icons-material/History'
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined'
-import ContentPasteOutlinedIcon from '@mui/icons-material/ContentPasteOutlined'
 import DownloadIcon from '@mui/icons-material/Download'
 import FlagIcon from '@mui/icons-material/Flag'
 import CajonActividad from '../componentes/CajonActividad'
-import FormularioCampos, { type CampoEsquema } from '../componentes/FormularioCampos'
+import FirmasPersonales, { FirmaPredeterminada } from '../componentes/FirmasPersonales'
+import CampoEmisor from '../componentes/CampoEmisor'
+import FormularioCampos, { cambiosAlUsar, type CampoEsquema } from '../componentes/FormularioCampos'
 import PanelFormato from '../componentes/PanelFormato'
 import { MarcaFormato } from '../componentes/AjusteFormato'
 import VisorDocumento, { type VisorDocumentoHandle } from '../componentes/VisorDocumento'
@@ -61,7 +66,8 @@ import { destinatariosDe } from '../componentes/GestionEntrega'
 import PanelArchivos from '../componentes/PanelArchivos'
 import Adjuntos, { EVENTO_ADJUNTOS, cargarArchivoDeManual, parsearManuales, serializarManuales } from '../componentes/Adjuntos'
 import PanelSeguimiento, { EVENTO_REGISTRAR_STD, type Tramite } from '../componentes/PanelSeguimiento'
-import PegarDocumento from '../componentes/PegarDocumento'
+import PegarDocumento, { type ExtraRevision } from '../componentes/PegarDocumento'
+import { unidadesDeCuerpo } from '../revisionIA'
 import EstadoVistaPrevia, { type EstadoCompilacion } from '../componentes/EstadoVistaPrevia'
 import DialogoPegarSeguimiento from '../componentes/seguimiento/DialogoPegarSeguimiento'
 import { textoDeCuerpo } from '../diferencias'
@@ -75,25 +81,41 @@ import { ArmarExpediente, EVENTO_EXPEDIENTE } from '../componentes/Expediente'
 import { conConfirmacion, esAnulaFirma, MENSAJE_NO_GUARDADO, textoAnulacion, type Anulacion } from '../vigencia'
 import { Rotulo } from '../componentes/Paso'
 import DialogoRevision from '../componentes/DialogoRevision'
+import DialogoCompartir from '../componentes/DialogoCompartir'
+import AnunciarContexto from '../componentes/AnunciarContexto'
+import DialogoIA from '../componentes/DialogoIA'
+import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined'
+import IosShareOutlinedIcon from '@mui/icons-material/IosShareOutlined'
+import DialogoDuplicar from '../componentes/DialogoDuplicar'
+import { avisarCambioDocumentos } from '../canalDocumentos'
+import { cambiaronGuardados, traerGuardados } from '../datosFormulario'
+import { avisoFaltan, enumerar, faltantes } from '../minimos'
+import { editableEnWord } from '../componentes/word/modelo'
+import { aplicarIdioma, leerIdioma, leerOrtografia } from '../componentes/word/menus'
 import { ConPresencia, ProveedorSala, useSala } from '../componentes/Presencia'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import BotonPaso from '../componentes/BotonPaso'
 import BarraSinConexion from '../componentes/BarraSinConexion'
-import DialogoVerificacion, { type Copia, type PuntoVerificacion } from '../componentes/DialogoVerificacion'
+import DialogoVerificacion, { type Copia, type LineaResumen, type PuntoVerificacion } from '../componentes/DialogoVerificacion'
 import PostAddIcon from '@mui/icons-material/PostAdd'
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined'
 import ZonaBloqueada from '../componentes/ZonaBloqueada'
-import { firmaEnCurso, PREGUNTA_DESBLOQUEO } from '../bloqueoFirma'
+import CambiarDocumento from '../componentes/CambiarDocumento'
+import { AccesosDestinatario, DocumentosCitados } from '../componentes/AccesosDocumento'
+import { confirmaNumero, firmaEnCurso, preguntaCorregir } from '../bloqueoFirma'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
-import { Canal, ComentariosContext, ConObservaciones, MarcaObservacion, PendientesSeccion, TituloSeccion, useComentarios } from '../componentes/ObservacionesSeccion'
-import { PALETA, esSinServidor, api, ErrorApi, confirmar, EstadoVacio, Marco, MapaLocal } from '@qillqa/tiqsi'
+import { Canal, ComentariosContext, ConObservaciones, MarcaObservacion, TituloSeccion, useComentarios } from '../componentes/ObservacionesSeccion'
+import { PALETA, esSinServidor, api, ErrorApi, pedirTexto, EstadoVacio, Marco, MapaLocal, Pieza, hayPieza } from '@qillqa/tiqsi'
 import { Bloque, BotonActualizar, Titulo } from '@qillqa/tiqsi/estilo'
 import { apiPdf, copiarTextoConFormato, encolar, haceCuanto, hayColaboracion, hayServidor, leyendoDeCache, ofrecerAlVolver } from '../componentes/qillqasqa/apoyo'
 import { registrarPegado, textoDeMensaje, tipoDelBloque } from '../componentes/qillqasqa/pegar'
 import { claveConflicto, escribirApartadosAnteriores, guardarApartado, leerApartadosAnteriores } from '../componentes/qillqasqa/apartados'
 import type { ContenidoApartado } from '../componentes/qillqasqa/apartados'
 import { DialogoMesaDePartes, EquipoEnLinea, hayMesaDePartes } from '../componentes/qillqasqa/piezas'
+import NormasCitadas from '../componentes/NormasCitadas'
+import DialogoEnviar from '../componentes/DialogoEnviar'
+import SendOutlinedIcon from '@mui/icons-material/SendOutlined'
 
 // Cuerpo del 409 «verificacion_pendiente» de /generar.
 interface DetalleVerificacion {
@@ -101,6 +123,7 @@ interface DetalleVerificacion {
   puntos?: PuntoVerificacion[]
   copias?: Copia[]
   sugeridas?: Copia[]
+  resumen?: LineaResumen[]
 }
 
 interface DetalleConflicto {
@@ -133,11 +156,21 @@ interface Documento {
   numero: number | null
   numero_completo: string
   tipo: string
+  personal?: boolean
+  // qillqa | framework | manual: lo mínimo de cada fase solo se mide en lo nacido en el sistema.
+  origen?: string
+  // Quién lo ve (2026-10-29, servicios/visibilidad.py): privado = solo su autor y su responsable.
+  privado?: boolean
+  puede_privar?: boolean
   tipo_nombre: string
+  // Quién emite (2026-10-29; componentes/CampoEmisor.tsx): null = el despacho.
+  emisor_id?: number | null
   estado: string
   campos: Record<string, string>
   cuerpo: object
   transiciones: string[]
+  // ¿Genera el oficial? Todo el equipo menos el invitado (2026-11-14; ausente = servidor viejo: sí).
+  puede_numerar?: boolean
   esquema_campos: CampoEsquema[]
   cuerpo_con_secciones: boolean
   actualizado_en: string
@@ -164,9 +197,6 @@ interface Documento {
   firma_en_curso?: boolean
 }
 
-// Claves del formulario que NO se comparten en vivo: los anexos son editores
-// aparte y viajan al guardar (por turnos).
-const CAMPOS_LOCALES = new Set(['anexos', 'anexo_cuerpo', 'anexo_titulo'])
 const iniciales = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase()
 
 // Pausa tras la última tecla antes del guardado automático (2026-10-08).
@@ -179,6 +209,9 @@ function camposIguales(a: Record<string, string>, b: Record<string, string>): bo
   return true
 }
 
+/** Ancho del divisor de las dos columnas: la cuenta del arrastre lo descuenta para centrarlo en el puntero. */
+const ANCHO_DIVISOR = 16
+
 export default function EditorDocumento() {
   const { id } = useParams()
   const navegar = useNavigate()
@@ -186,6 +219,8 @@ export default function EditorDocumento() {
   const [documento, setDocumento] = useState<Documento | null>(null)
   const [campos, setCampos] = useState<Record<string, string>>({})
   const [urlPdf, setUrlPdf] = useState('')
+  // Cuándo se compiló el PDF que muestra la vista previa (estado_compilacion.en): el sondeo la renueva si cambia.
+  const compiladoRef = useRef('')
   const [ocupado, setOcupado] = useState('')
   const ocupadoRef = useRef(ocupado)
   ocupadoRef.current = ocupado
@@ -205,12 +240,14 @@ export default function EditorDocumento() {
   const [ajeno, setAjeno] = useState<DetalleConflicto | null>(null)
   // Documento FIRMADO = solo lectura (Edison 2026-10-06, bloqueoFirma.ts):
   // lo firmado, enviado o en trámite no se reescribe por un toque. Solo
-  // «Editar de todos modos» lo abre, y vale para esta visita.
+  // «Corregir este» (escribiendo el número) lo abre, y vale para esta visita.
   const [desbloqueado, setDesbloqueado] = useState(false)
   useEffect(() => setDesbloqueado(false), [id])
   const firmado = documento ? firmaEnCurso(documento) : false
   const bloqueado = firmado && !desbloqueado
   const bloqueadoRef = useRef(bloqueado)
+  // El idioma del texto (español salvo que se eligiera inglés en Formato Word › Herramientas) también aquí.
+  useEffect(() => { aplicarIdioma() }, [])
   bloqueadoRef.current = bloqueado
   // Guardado automático (2026-10-08): nunca en un firmado (aun desbloqueado:
   // guardar anularía la firma y eso lo decide la persona con Guardar) ni para
@@ -231,6 +268,7 @@ export default function EditorDocumento() {
     puntos: PuntoVerificacion[]
     copias: Copia[]
     sugeridas: Copia[]
+    resumen: LineaResumen[]
   } | null>(null)
   // Visor derecho (componente compartido con la vista heredada): PDF del
   // documento + firmado / constancias / respuestas externas. Se refresca con
@@ -249,12 +287,71 @@ export default function EditorDocumento() {
   // La columna del formulario: lo que se desplaza en escritorio (el índice
   // de secciones la vigila para marcar en qué parte se está).
   const [columna, setColumna] = useState<HTMLElement | null>(null)
+  // El reparto del escritorio entre lo que se redacta y la vista previa (2026-11-12, Edison: «abrir un poco de espacio para
+  // que se vea mejor»; un cuadro de seis columnas no cabía en la mitad). Se arrastra el divisor y se recuerda.
+  const [reparto, setReparto] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('qillqa_reparto_editor')); return v >= 0.35 && v <= 0.8 ? v : 0.56 } catch { return 0.56 }
+  })
+  const zonaColumnas = useRef<HTMLDivElement | null>(null)
+  // Mientras se arrastra, la línea se pinta con el acento y nada se selecciona al pasar por encima: así se ve
+  // dónde va a quedar (Edison, 2026-11-28: «no permite saber dónde va a quedar exactamente»).
+  const [repartiendo, setRepartiendo] = useState(false)
+  /**
+   * ARRASTRAR EL DIVISOR (Edison, 2026-11-28: «cuando suelto el puntero sigue arrastrando, y a veces el punto se
+   * adelanta y no deja saber dónde va a quedar exactamente»). Tres arreglos sobre lo anterior:
+   *
+   *  - Se CAPTURA el puntero. Sin capturarlo, al cruzar sobre la vista del PDF los eventos se los quedaba ese visor
+   *    y el `pointerup` no llegaba nunca aquí: el divisor seguía pegado al ratón después de soltar.
+   *  - La cuenta descuenta el relleno del contenedor y el ancho del propio divisor, y lo centra en el puntero: antes
+   *    repartía sobre el ancho entero y la línea caía unos píxeles por delante del ratón.
+   *  - Un repintado por cuadro en vez de uno por evento, que con el editor cargado hacía saltar la línea.
+   */
+  const arrastrarReparto = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const zona = zonaColumnas.current
+    if (!zona) return
+    const caja = zona.getBoundingClientRect()
+    const estilo = getComputedStyle(zona)
+    const relleno = (lado: 'paddingLeft' | 'paddingRight') => parseFloat(estilo[lado] || '0') || 0
+    const origen = caja.left + relleno('paddingLeft')
+    const util = Math.max(1, caja.width - relleno('paddingLeft') - relleno('paddingRight') - ANCHO_DIVISOR)
+    const tira = e.currentTarget
+    // Si el navegador no deja capturar (el puntero ya no está activo), se sigue igual: peor es no arrastrar.
+    try { tira.setPointerCapture(e.pointerId) } catch { /* sin captura */ }
+    setRepartiendo(true)
+    document.body.style.userSelect = 'none'
+    let ultimo = reparto
+    let cuadro = 0
+    const pintar = () => { cuadro = 0; setReparto(ultimo) }
+    const mover = (ev: PointerEvent) => {
+      ultimo = Math.min(0.8, Math.max(0.35, (ev.clientX - origen - ANCHO_DIVISOR / 2) / util))
+      if (!cuadro) cuadro = requestAnimationFrame(pintar)
+    }
+    const soltar = () => {
+      if (cuadro) { cancelAnimationFrame(cuadro); pintar() }
+      setRepartiendo(false)
+      document.body.style.userSelect = ''
+      tira.removeEventListener('pointermove', mover)
+      tira.removeEventListener('pointerup', soltar)
+      tira.removeEventListener('pointercancel', soltar)
+      tira.removeEventListener('lostpointercapture', soltar)
+      try { tira.releasePointerCapture(e.pointerId) } catch { /* ya lo soltó el navegador */ }
+      try { localStorage.setItem('qillqa_reparto_editor', String(ultimo)) } catch { /* sin almacenamiento */ }
+    }
+    tira.addEventListener('pointermove', mover)
+    tira.addEventListener('pointerup', soltar)
+    tira.addEventListener('pointercancel', soltar)
+    tira.addEventListener('lostpointercapture', soltar)
+  }
   const [menuMas, setMenuMas] = useState<HTMLElement | null>(null)
   const [mesaPartes, setMesaPartes] = useState(false)
+  const [dlgEnviar, setDlgEnviar] = useState(false)
   const [dlgRevision, setDlgRevision] = useState(false)
-  // «Enviar» (2026-10-10): no cambia el estado. Externo: abre la mesa de partes; el cargo lo
-  // marca enviado. Interno: abre el STD de la intranet (enlace fijado en Administración); el
-  // registro en el STD lo marca enviado.
+  // «Enviar» (2026-10-10): no cambia el estado. Externo: primero la vía (2026-10-31: mesa de partes,
+  // WhatsApp, correo o en físico; DialogoEnviar); el cargo o el envío declarado lo marcan enviado.
+  // Interno: abre el STD de la intranet (enlace fijado en Administración); el registro en el STD lo
+  // marca enviado.
   const enviar = () => {
     if (documento?.tramite?.ambito === 'interno') {
       api<{ url: string }>('/api/ajustes/std-url')
@@ -265,11 +362,7 @@ export default function EditorDocumento() {
         .catch(() => setAviso({ tipo: 'error', texto: 'No se pudo leer el enlace del STD.' }))
       return
     }
-    if (!hayMesaDePartes()) {
-      setAviso({ tipo: 'info', texto: 'La mesa de partes virtual no está disponible aquí.' })
-      return
-    }
-    setMesaPartes(true)
+    setDlgEnviar(true)
   }
 
   // El cuerpo se carga en el editor UNA vez por documento; sin este
@@ -303,10 +396,8 @@ export default function EditorDocumento() {
   const { proveedor, estado: estadoCompartido } = useProveedorCompartido(nombreCompartido, {
     alRecargar: () => recargarRef.current(),
     alFallar: () => {
+      // Por turnos desde lo que hay en pantalla: los datos nunca viajaron por Yjs (datosFormulario.ts, 2026-10-29).
       setModoTurnos(true)
-      // Por turnos desde lo último escrito en compartido, no desde lo guardado.
-      const vivo = documento?.borrador?.campos
-      if (vivo) setCampos((previos) => ({ ...previos, ...vivo }))
       if (!fallaAvisadaRef.current) {
         fallaAvisadaRef.current = true
         setAviso({
@@ -332,6 +423,9 @@ export default function EditorDocumento() {
   // (PopupReferencias) por este objeto, que vive lo que la página.
   const controlReferencias = useMemo(crearControl, [])
   const autocompletar = useMemo(() => AutocompletarReferencias.configure({ control: controlReferencias }), [controlReferencias])
+  // El corrector de la casa (2026-11-28): Hunspell del servidor más el diccionario de la entidad, en lugar del
+  // subrayado del navegador. Solo pinta decoraciones, así que no entra en `esquema.ts` ni toca a Yjs.
+  const corrector = useMemo(() => Ortografia.configure({ activa: leerOrtografia(), lengua: leerIdioma() }), [])
   // Memorizadas: useEditor compara extensiones por identidad y recrearía el
   // editor (y su enlace con Yjs) en cada render.
   const extensionesCuerpo = useMemo(
@@ -344,17 +438,39 @@ export default function EditorDocumento() {
             Collaboration.configure({ document: proveedor.document }),
             CollaborationCaret.configure({ provider: proveedor, user: { name: yo, color: colorDe(yo) } }),
             autocompletar,
+            corrector,
           ]
-        : [...extensionesDocumento(), autocompletar],
-    [proveedor, yo, autocompletar],
+        : [...extensionesDocumento(), autocompletar, corrector],
+    [proveedor, yo, autocompletar, corrector],
   )
   // Sin re-render por transacción (2026-10-06): por defecto useEditor repinta
   // TODA la página en cada tecla y en el celular se notaba al escribir. Lo que
   // depende del estado del editor (barra, recuento) lo vigila con useEditorState.
   const editor = useEditor(
-    { extensions: extensionesCuerpo, shouldRerenderOnTransaction: false, editorProps: { attributes: { spellcheck: 'true', lang: 'es' } } },
+    { extensions: extensionesCuerpo, shouldRerenderOnTransaction: false, editorProps: { attributes: { spellcheck: 'false', lang: leerIdioma() } } },
     [extensionesCuerpo],
   )
+  // Lo que el corrector encontró, para la lista y para que Qinti lo ofrezca (no se repinta en cada tecla: el editor
+  // avisa solo cuando cambia la cuenta).
+  const [revisando, setRevisando] = useState(false)
+  const [porRevisar, setPorRevisar] = useState(0)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    const dom = editor.view.dom
+    const oir = (e: Event) => setPorRevisar((e as CustomEvent<{ cuantas: number }>).detail?.cuantas ?? 0)
+    dom.addEventListener(EVENTO_ORTOGRAFIA, oir)
+    return () => dom.removeEventListener(EVENTO_ORTOGRAFIA, oir)
+  }, [editor])
+  // Si el servidor no tuviera el corrector instalado, vuelve el del navegador: antes quedarse con el de siempre
+  // que dejar a alguien escribiendo sin ninguno.
+  useEffect(() => {
+    if (!editor || !leerOrtografia()) return
+    let vivo = true
+    void diccionario.cargar(leerIdioma()).then(() => {
+      if (vivo && !diccionario.disponible() && !editor.isDestroyed) editor.view.dom.setAttribute('spellcheck', 'true')
+    })
+    return () => { vivo = false }
+  }, [editor])
   // false = sin evento 'update': setEditable lo emite por defecto y marcaría
   // el formulario como cambiado.
   useEffect(() => {
@@ -362,6 +478,8 @@ export default function EditorDocumento() {
   }, [editor, bloqueado])
   // Las citas en pantalla, aún sin guardar, se ven en el mapa local como pendientes.
   useAvisoReferencias(editor, id ? `doc:${id}` : null)
+  // Las tablas que salen de un consolidado se ponen al día solas (2026-11-12; componentes/TablaVinculada.tsx).
+  useTablasVinculadas(editor, id ? `doc:${id}` : null, proveedor)
 
   // Anexos compuestos (cuadros/tablas del formulario), aparte de los
   // adjuntos escaneados. Pueden ser VARIOS (ANEXO 1, 2, …): cada uno es un
@@ -370,12 +488,14 @@ export default function EditorDocumento() {
   // tras la firma. El padre los jala al guardar mediante esta ref.
   const anexosRef = useRef<AnexosEditorHandle>(null)
 
-  // Menú contextual de TABLAS (clic derecho): alineaciones por celda/fila/
-  // columna/tabla y operaciones de filas/columnas.
+  // Menú contextual (clic derecho): en una TABLA, alineaciones por celda/fila/
+  // columna/tabla y operaciones de filas/columnas; fuera, el del texto (formato,
+  // alineación y sangría; MenuTexto de Tiqsi, 2026-11-16).
   const [menuTabla, setMenuTabla] = useState<{ x: number; y: number; ed: Editor } | null>(null)
 
   const abrirMenuTabla = (ed: Editor | null) => (e: React.MouseEvent) => {
-    if (!ed || !ed.isActive('table')) return
+    if (ed && !e.shiftKey) cursorAlClic(ed, e)
+    if (!ed || (!ed.isActive('table') && !(ed.isEditable && abreMenuTexto(e)))) return
     e.preventDefault()
     setMenuTabla({ x: e.clientX, y: e.clientY, ed })
   }
@@ -417,6 +537,11 @@ export default function EditorDocumento() {
   // estructura sin serializar el documento.
   const camposRef = useRef(campos)
   camposRef.current = campos
+  // ¿El cuerpo tiene texto? Lo mínimo para enviar a revisión o numerar lo pide (minimos.ts, 2026-10-29).
+  const [cuerpoConTexto, setCuerpoConTexto] = useState(false)
+  // Los datos GUARDADOS sobre los que se edita (2026-10-29): viajan como `campos_base` y el servidor aplica solo lo que
+  // cambió desde ahí; lo que guardan otros entra en lo no tocado (datosFormulario.ts).
+  const camposBaseRef = useRef<Record<string, string>>({})
   const limpioRef = useRef<{ doc: NodoPM; campos: Record<string, string> } | null>(null)
   const temporizadorLimpio = useRef<ReturnType<typeof setTimeout>>()
   const marcarLimpio = useCallback(() => {
@@ -431,6 +556,7 @@ export default function EditorDocumento() {
     sucioVistoRef.current = false
     setSucio(false)
     localStorage.removeItem(claveRespaldo)
+    avisarCambioDocumentos()   // la bandeja de otra pestaña se pone al día (canalDocumentos.ts)
   }, [claveRespaldo])
 
   // Guardado automático: a los AUTO_MS de la última tecla se guarda y compila
@@ -516,8 +642,17 @@ export default function EditorDocumento() {
     const alSalir = () => {
       if (sucioRef.current) guardarRespaldo()
     }
+    // El iPhone no dispara `beforeunload` y Android puede cerrar la pestaña en segundo plano (2026-11-13): también al
+    // ocultarse la página (cambiar de app, bloquear el celular) y en `pagehide`.
+    const alOcultar = () => { if (document.visibilityState === 'hidden') alSalir() }
     window.addEventListener('beforeunload', alSalir)
-    return () => window.removeEventListener('beforeunload', alSalir)
+    window.addEventListener('pagehide', alSalir)
+    document.addEventListener('visibilitychange', alOcultar)
+    return () => {
+      window.removeEventListener('beforeunload', alSalir)
+      window.removeEventListener('pagehide', alSalir)
+      document.removeEventListener('visibilitychange', alOcultar)
+    }
   }, [guardarRespaldo])
 
   // Registrar la APERTURA del documento: si el revisor abre un borrador, el
@@ -560,6 +695,7 @@ export default function EditorDocumento() {
     api<Documento>(`/api/documentos/${id}`)
       .then((doc) => {
         baseRef.current = doc.version
+        camposBaseRef.current = doc.campos ?? {}
         // El respaldo vale SOLO si se hizo sobre la versión que hay ahora en
         // el servidor. Antes se restauraba siempre, así que una pestaña vieja
         // pisaba con texto obsoleto lo que otra persona (o la API) ya había
@@ -605,6 +741,7 @@ export default function EditorDocumento() {
           setDocumento(doc)
           setCampos(doc.campos)
         }
+        compiladoRef.current = doc.estado_compilacion?.en ?? ''
         // Los valores que el ajuste automático usó en el PDF vienen también al ABRIR
         // (`ajuste_valores` del GET); solo se tomaban al guardar, y al recargar la
         // pestaña el panel Formato volvía a callarlos (auditoría 2026-10-10).
@@ -615,6 +752,15 @@ export default function EditorDocumento() {
       .then(setUrlPdf)
       .catch(() => {})
   }, [id, claveRespaldo])
+
+  // Si el cuerpo tiene texto, para lo mínimo de cada fase (minimos.ts). En cada transacción, también la carga.
+  useEffect(() => {
+    if (!editor) return
+    const medir = () => setCuerpoConTexto(editor.state.doc.textContent.trim().length > 0)
+    medir()
+    editor.on('transaction', medir)
+    return () => { editor.off('transaction', medir) }
+  }, [editor])
 
   // Un editor nuevo (se encendió o apagó el modo compartido) carga de nuevo.
   useEffect(() => {
@@ -641,34 +787,13 @@ export default function EditorDocumento() {
     }
   }, [editor, documento, id, proveedor, marcarLimpio])
 
-  // Datos del formulario en vivo: el mapa `campos` del texto compartido. Lo
-  // que escriben los demás llega aquí; lo de aquí sale en ponerCampo.
-  useEffect(() => {
-    if (!proveedor) return
-    const mapa = proveedor.document.getMap<string>('campos')
-    const aplicar = () =>
-      setCampos((previos) => {
-        const nuevos = { ...previos }
-        mapa.forEach((valor, clave) => {
-          if (!CAMPOS_LOCALES.has(clave)) nuevos[clave] = valor
-        })
-        return nuevos
-      })
-    const observar = (evento: Y.YMapEvent<string>) => {
-      if (!evento.transaction.local) aplicar()
-    }
-    if (proveedor.isSynced) aplicar()
-    proveedor.on('synced', aplicar)
-    mapa.observe(observar)
-    return () => {
-      mapa.unobserve(observar)
-      proveedor.off('synced', aplicar)
-    }
-  }, [proveedor])
+  // Los datos del formulario NO viajan por el texto compartido (2026-10-29): el mapa `campos` de Yjs se aplicaba
+  // encima de lo cargado cada vez que Yjs sincronizaba y, como Word nunca lo escribía, devolvía el cargo de cuando
+  // nació el texto compartido (Edison: «cambio el cargo en Word… y volvió al valor anterior»). Van por el guardado,
+  // con su base, y lo que guardan otros llega con la comprobación de abajo (datosFormulario.ts).
 
   const ponerCampo = (nombre: string, valor: string) => {
     setCampos((previos) => ({ ...previos, [nombre]: valor }))
-    if (proveedor && !CAMPOS_LOCALES.has(nombre)) proveedor.document.getMap<string>('campos').set(nombre, valor)
     programarRespaldo()
   }
 
@@ -684,6 +809,8 @@ export default function EditorDocumento() {
         anexo_cuerpo: '',
         anexo_titulo: '',
       },
+      // Sobre qué datos guardados se editó: el servidor aplica solo lo que cambió desde ahí (2026-10-29).
+      campos_base: camposBaseRef.current,
       cuerpo: editor?.getJSON() ?? {},
       // Sobre qué versión se editó: el servidor rechaza (409) si ya no es la
       // vigente, en vez de pisar lo que otra persona guardó.
@@ -749,6 +876,7 @@ export default function EditorDocumento() {
     try {
       const doc = await api<Documento>(`/api/documentos/${id}`)
       baseRef.current = doc.version
+      camposBaseRef.current = doc.campos ?? {}
       setDocumento(doc)
       setCampos(doc.campos)
       setAjusteValores((doc as Documento & { ajuste_valores?: Record<string, string> }).ajuste_valores ?? {})
@@ -827,12 +955,18 @@ export default function EditorDocumento() {
     if (apartado) cargarApartado(apartado)
   }
 
+  // Nunca falla (2026-11-14: 6 «No se pudo obtener el PDF» sin atender en el uso): si el PDF no llega, queda el
+  // anterior en el visor. Lo que ya se hizo (guardar, numerar, recargar) no se corta ni se informa como fallido.
   const refrescarPdf = async () => {
-    const url = await apiPdf(`/api/documentos/${id}/pdf`)
-    setUrlPdf((anterior) => {
-      if (anterior) URL.revokeObjectURL(anterior)
-      return url
-    })
+    try {
+      const url = await apiPdf(`/api/documentos/${id}/pdf`)
+      setUrlPdf((anterior) => {
+        if (anterior) URL.revokeObjectURL(anterior)
+        return url
+      })
+    } catch {
+      /* queda el PDF anterior */
+    }
   }
 
   // Tras subir firmado/constancias el estado puede cambiar solo (envío
@@ -849,8 +983,14 @@ export default function EditorDocumento() {
             ? {
                 ...prev,
                 estado: d.estado,
+                // Un /generar que numeró y luego no compiló deja el número puesto (2026-10-26).
+                numero: d.numero,
+                numero_completo: d.numero_completo,
                 transiciones: d.transiciones,
                 tramite: d.tramite,
+                // El candado de la firma: sin esto, quitar el firmado dejaba el documento
+                // bloqueado hasta recargar la página (Edison 2026-10-26).
+                firma_en_curso: d.firma_en_curso,
                 responsable: d.responsable,
                 // Sin esto, el respaldo posterior a un Guardar quedaría atado
                 // a la versión ANTERIOR y se descartaría al recargar.
@@ -921,6 +1061,7 @@ export default function EditorDocumento() {
         estado_compilacion?: EstadoCompilacion
         ajuste_valores?: Record<string, string>
         agenda_propuesta?: number
+        campos?: Record<string, string>
       }
       const pedir = (confirmar: boolean) =>
         api<Respuesta>(`/api/documentos/${id}`, {
@@ -936,6 +1077,15 @@ export default function EditorDocumento() {
         return
       }
       if (typeof r.version === 'number') baseRef.current = r.version
+      if (r.campos) {
+        // Lo guardado (fusionado con lo de otros y normalizado) es la nueva base; entra en lo que no se tocó
+        // desde el envío, y lo escrito mientras viajaba se queda.
+        const guardados = r.campos
+        camposBaseRef.current = guardados
+        camposRef.current = traerGuardados(camposRef.current, datos.campos, guardados)
+        setCampos((c) => traerGuardados(c, datos.campos, guardados))
+        if (enviado) enviado.campos = traerGuardados(enviado.campos, datos.campos, guardados)
+      }
       if (enviado) limpioRef.current = enviado
       if (coincideConLimpio()) {
         quedarLimpio()
@@ -973,6 +1123,7 @@ export default function EditorDocumento() {
       }
       ajusteFirmaRef.current = r.ajuste_firma ?? ''
       if (r.estado_compilacion) setEstadoVista(r.estado_compilacion)
+      if (r.estado_compilacion?.en) compiladoRef.current = r.estado_compilacion.en
       setAjusteValores(r.ajuste_valores ?? {})
       // Las citas del cuerpo ya son relaciones: el mapa local las pide de nuevo.
       avisarRelaciones(`doc:${id}`)
@@ -1056,6 +1207,22 @@ export default function EditorDocumento() {
     }
   }
   const invitado = localStorage.getItem('qillqa_rol') === 'invitado'
+  // En un borrador sin número el interruptor dice QUIÉN LO VE (Edison 2026-10-29): encendido, todos; apagado, solo
+  // su autor. Con número o en revisión lo ven todos y el interruptor vuelve a ser el de la edición simultánea.
+  const borradorPrivable = Boolean(documento?.puede_privar || documento?.privado)
+  const cambiarVisibilidad = async (privado: boolean) => {
+    setOcupado('compartido')
+    try {
+      const r = await api<{ privado: boolean }>(`/api/documentos/${id}/privado`, { method: 'PUT', body: JSON.stringify({ privado }) })
+      setDocumento((d) => (d ? { ...d, privado: r.privado } : d))
+      avisarCambioDocumentos()
+      setAviso({ tipo: 'success', texto: r.privado ? 'Solo usted lo ve. Al numerarlo, lo verán todos.' : 'Lo ven todos.' })
+    } catch (e) {
+      setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudo cambiar quién lo ve.' })
+    } finally {
+      setOcupado('')
+    }
+  }
 
   // Copiar el cuerpo entero, con formato y notas al pie, para empezar otro
   // documento (Edison 2026-10-06). Lo parcial se selecciona y se copia con
@@ -1113,6 +1280,18 @@ export default function EditorDocumento() {
       return api<Documento>(`/api/documentos/${id}`)
         .then((d) => {
           if (!activo || leyendoDeCache()) return
+          // En compartido el texto lo guarda el servidor de colaboración, no esta pestaña: la vista previa se renueva cuando
+          // el PDF se vuelve a compilar (2026-11-12, Edison: «ajusté el ancho de una columna pero en el PDF nada»).
+          const compilado = d.estado_compilacion?.en ?? ''
+          if (compilado && compilado !== compiladoRef.current) {
+            const antes = compiladoRef.current
+            compiladoRef.current = compilado
+            if (antes && enVivoRef.current) {
+              if (d.estado_compilacion) setEstadoVista(d.estado_compilacion)
+              void refrescarPdf()
+              visorRef.current?.refrescar()
+            }
+          }
           // Edición simultánea: alguien la encendió o apagó, o el texto
           // compartido se reinició (restaurar, guardado por turnos).
           const previo = documentoRef.current
@@ -1132,10 +1311,18 @@ export default function EditorDocumento() {
             return
           }
           if (enVivoRef.current) {
-            // En compartido el contenido llega en vivo: solo la versión
-            // guardada (base del próximo guardado) y quién guardó.
+            // En compartido el CUERPO llega en vivo; los datos del formulario no (2026-10-29): lo que guardaron
+            // otros (Word, otra pestaña, otra persona) entra en lo que aquí no se tocó.
             baseRef.current = d.version
-            setDocumento((prev) => (prev ? { ...prev, version: d.version, ultima_edicion: d.ultima_edicion, estado: d.estado, transiciones: d.transiciones, tramite: d.tramite } : prev))
+            const base = camposBaseRef.current
+            if (d.campos && cambiaronGuardados(base, d.campos)) {
+              camposBaseRef.current = d.campos
+              camposRef.current = traerGuardados(camposRef.current, base, d.campos)
+              setCampos((c) => traerGuardados(c, base, d.campos))
+              const limpio = limpioRef.current
+              if (limpio) limpioRef.current = { ...limpio, campos: traerGuardados(limpio.campos, base, d.campos) }
+            }
+            setDocumento((prev) => (prev ? { ...prev, version: d.version, ultima_edicion: d.ultima_edicion, estado: d.estado, transiciones: d.transiciones, tramite: d.tramite, firma_en_curso: d.firma_en_curso } : prev))
             return
           }
           if (!(d.version > baseRef.current)) {
@@ -1148,6 +1335,7 @@ export default function EditorDocumento() {
             return
           }
           baseRef.current = d.version
+          camposBaseRef.current = d.campos ?? {}
           setDocumento(d)
           setCampos(d.campos)
           cuerpoCargadoId.current = null
@@ -1174,9 +1362,40 @@ export default function EditorDocumento() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
+  // En compartido, tras la última edición: el servidor de colaboración guarda a los 10 s y el PDF tarda unos segundos más;
+  // dos comprobaciones (18 s y 28 s) traen la vista previa nueva sin esperar el sondeo de 20 s (2026-11-12).
+  useEffect(() => {
+    if (!editor) return
+    let t1 = 0
+    let t2 = 0
+    const alEditar = ({ transaction }: { transaction: { docChanged: boolean; getMeta: (k: string) => unknown } }) => {
+      if (!enVivoRef.current || !transaction.docChanged || transaction.getMeta('y-sync$')) return
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+      t1 = window.setTimeout(() => void comprobarRef.current(), 18_000)
+      t2 = window.setTimeout(() => void comprobarRef.current(), 28_000)
+    }
+    editor.on('update', alEditar)
+    return () => {
+      editor.off('update', alEditar)
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
+  }, [editor])
   // Formato (Edison 2026-09-07: «que estos ajustes se visualicen
   // inmediatamente en la vista previa»): un ajuste se guarda y compila antes
   // que lo escrito, agrupando varios cambios seguidos.
+  // Otro emisor cambia el membrete y la serie: se fija y se vuelve a componer la vista previa (2026-10-29).
+  const cambiarEmisor = async (emisorId: number | null) => {
+    try {
+      await api(`/api/documentos/${id}/emisor`, { method: 'PUT', body: JSON.stringify({ emisor_id: emisorId }) })
+      setDocumento((d) => (d ? { ...d, emisor_id: emisorId } : d))
+      void guardar('auto')
+    } catch (e) {
+      setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudo cambiar quién emite.' })
+    }
+  }
+
   const ponerFormato = (clave: string, valor: string) => {
     ponerCampo(clave, valor)
     programarAuto(1200)
@@ -1290,6 +1509,8 @@ export default function EditorDocumento() {
         setAviso({ tipo: 'warning', texto: textoAnulacion(respuesta.anulacion) })
       } else {
         setAviso({ tipo: 'success', texto: `Documento oficial: ${respuesta.numero_completo}` })
+        // El anfitrión puede celebrarlo (Qinti, la compañera de Qillqa, 2026-11-24).
+        window.dispatchEvent(new Event('qillqa:logro'))
       }
     } catch (e) {
       // El servidor no numera sin que alguien haya mirado las copias: no es un
@@ -1306,6 +1527,7 @@ export default function EditorDocumento() {
           puntos: d.puntos ?? [],
           copias: d.copias ?? [],
           sugeridas: d.sugeridas ?? [],
+          resumen: d.resumen ?? [],
         })
         return
       }
@@ -1314,6 +1536,9 @@ export default function EditorDocumento() {
         return
       }
       setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'Error al generar.' })
+      // El servidor guarda antes de compilar: si el PDF falló, el número (si se asignó) y la versión
+      // ya cambiaron allá. Sin releerlos, el próximo guardado iría con la versión vieja (409).
+      refrescarEstado()
     } finally {
       setOcupado('')
     }
@@ -1322,6 +1547,8 @@ export default function EditorDocumento() {
   // Un borrador nuevo con todo lo de este documento (POST /duplicar).
   // Pegar el documento redactado con el skill (2026-10-12): prellena campos y cuerpo en memoria.
   const [pegarDoc, setPegarDoc] = useState(false)
+  // «revision»: la respuesta de la revisión con IA (DialogoRevision → «Pegar la respuesta de la IA»).
+  const [modoPegar, setModoPegar] = useState<'redaccion' | 'revision'>('redaccion')
   // `?pegar=skill` (entrada doble de «Nuevo documento»): la caja de pegado abierta al llegar;
   // `?pegar=<id de mensaje>` (chat): el bloque ya leído; si es un seguimiento, su diálogo.
   const [consulta, setConsulta] = useSearchParams()
@@ -1366,25 +1593,47 @@ export default function EditorDocumento() {
       .catch(() => setAviso({ tipo: 'error', texto: 'No se pudo traer el mensaje del chat; pegue el texto a mano.' }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pedidoPegar, documento === null])
-  const aplicarPegado = (nuevos: Record<string, string>, cuerpoHtml: string | null, aplicado: { tipo: string; version: number | null; fuente: string; texto: string; campos_propuestos: Record<string, unknown>; aceptadas: Set<string>; rechazadas: string[] }) => {
+  const aplicarPegado = (nuevos: Record<string, string>, cuerpo: string | object | null, aplicado: { tipo: string; version: number | null; fuente: string; texto: string; campos_propuestos: Record<string, unknown>; aceptadas: Set<string>; rechazadas: string[] }, extra?: ExtraRevision, anexos?: { titulo: string; html: string }[]) => {
     // Campo a campo por `ponerCampo`: en modo compartido el mapa Yjs es la fuente y pisaría un setCampos directo.
     for (const [k, v] of Object.entries(nuevos)) if ((campos[k] ?? '') !== (v ?? '')) ponerCampo(k, v)
-    if (cuerpoHtml !== null && editor) editor.commands.setContent(cuerpoHtml, { emitUpdate: true })
+    if (cuerpo !== null && editor) editor.commands.setContent(cuerpo, { emitUpdate: true })
     programarRespaldo()
     setPegarDoc(false)
+    setModoPegar('redaccion')
     setTextoPegar('')
-    setAviso({ tipo: 'info', texto: 'Aplicado. Revise el formulario y el texto y pulse Guardar.' })
+    // Los anexos del bloque («Anexo: título» en el cuerpo, 2026-11-13) se suman a «Figuras y tablas».
+    const nAnexos = anexos?.length && anexosRef.current ? anexos.length : 0
+    if (nAnexos) anexosRef.current!.agregar(anexos!)
+    setAviso({ tipo: 'info', texto: `Aplicado${nAnexos ? ` con ${nAnexos === 1 ? 'un anexo' : `${nAnexos} anexos`} en «Figuras y tablas»` : ''}. Revise el formulario y el texto y pulse Guardar.` })
+    // La revisión con IA: cada observación junto a su campo (servicios de seguimiento, `comentarios/lote`).
+    if (extra) {
+      const avisos = [extra.cuerpoNoAlineado ? 'La IA cambió el número de párrafos del cuerpo: el cuerpo no se tocó.' : '']
+      const obs = extra.observaciones
+      if (obs.length)
+        void api(`/api/documentos/${id}/comentarios/lote`, { method: 'POST', body: JSON.stringify({ comentarios: obs, origen: 'revisión con IA' }) })
+          .then(() => comentarios.recargar())
+          .catch(() => setAviso({ tipo: 'error', texto: 'Se aplicaron los cambios, pero no se pudieron guardar las observaciones.' }))
+      const pendientes = obs.filter((o) => o.tipo === 'observacion').length
+      avisos.push(pendientes ? `${pendientes} observación(es) quedaron junto a su campo.` : 'Sin observaciones de fondo.')
+      setAviso({ tipo: 'info', texto: `${extra.cuerpoNoAlineado ? 'Revise el resultado.' : 'Revisión aplicada.'} ${avisos.filter(Boolean).join(' ')} Revise y pulse Guardar.` })
+    }
     const { aceptadas, rechazadas, ...resto } = aplicado
     void registrarPegado({ ...resto, rechazados: rechazadas, entidad: `doc:${id}`, campos_aplicados: Object.fromEntries([...aceptadas].map((k) => [k, k === 'cuerpo' ? '(cuerpo)' : nuevos[k]])) })
   }
 
-  const duplicar = () => {
-    api<{ id: number }>(`/api/documentos/${id}/duplicar`, { method: 'POST' })
-      .then((r) => navegar(`/documentos/${r.id}`))
-      .catch((e) => setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudo duplicar.' }))
+  // Duplicar abre su ventana (DialogoDuplicar, 2026-10-26): cuántas copias y si van sin destinatario. Lo que está en
+  // pantalla sin guardar se guarda antes, para que la copia lleve el avance de verdad.
+  const [dlgDuplicar, setDlgDuplicar] = useState(false)
+  const [dlgCompartir, setDlgCompartir] = useState(false)
+  const [dlgIA, setDlgIA] = useState(false)
+  const duplicar = () => setDlgDuplicar(true)
+  const guardarAntesDeCopiar = async (): Promise<boolean> => {
+    if (bloqueadoRef.current || !sucioRef.current) return true
+    await guardar('manual')
+    return !sucioRef.current
   }
 
-  const cambiarEstado = async (nuevo: string, extra: { responsable_id?: number | null; comentario?: string } = {}): Promise<boolean> => {
+  const cambiarEstado = async (nuevo: string, extra: { responsable_id?: number | null; comentario?: string; aviso_texto?: string; silenciar?: boolean } = {}): Promise<boolean> => {
     if (!hayServidor()) {
       setDlgRevision(false)
       void ofrecerAlVolver('estado', `Cambiar el estado de ${rotuloAlVolver()} a «${ETIQUETA_ESTADO[nuevo] ?? nuevo}»`, `/documentos/${id}`)
@@ -1422,6 +1671,11 @@ export default function EditorDocumento() {
     )
   }
 
+  // Antes de pasar al documento anterior o al siguiente: guardar lo escrito; si no se pudo, quedarse.
+  const antesDeCambiar = async () => {
+    if (!bloqueadoRef.current && sucioRef.current) await guardar()
+    return bloqueadoRef.current || !sucioRef.current
+  }
   if (!documento) {
     return (
       <Marco modulo="documentos" volver="/documentos" sinBarraInferior>
@@ -1450,6 +1704,15 @@ export default function EditorDocumento() {
   // en la barra con su número (Edison 2026-09-05) y se habilita solo cuando
   // el rol tiene esa transición disponible en el estado actual.
   const puedeRevision = documento.transiciones.includes('EN_REVISION')
+  // Generar el oficial: todo el equipo menos el invitado (servidor: `flujo.puede_numerar`, 2026-11-14).
+  const puedeNumerar = documento.puede_numerar ?? localStorage.getItem('qillqa_rol') !== 'invitado'
+  // Lo mínimo para pasar de fase (Edison 2026-10-29): se dice en el botón antes de intentarlo y, si se pulsa igual,
+  // con un aviso breve; el servidor lo exige igual (422 `faltan_datos`).
+  const faltan = (documento.origen ?? 'qillqa') === 'qillqa' ? faltantes(documento.tipo, documento.esquema_campos, campos, cuerpoConTexto) : []
+  const conMinimo = (accion: 'enviar a revisión' | 'numerar', hacer: () => void) => () => {
+    if (faltan.length) setAviso({ tipo: 'warning', texto: avisoFaltan(accion, faltan) })
+    else hacer()
+  }
   // La acción destacada de la barra: la del paso que toca ahora.
   // Un solo lugar para el registro en el STD: el diálogo del seguimiento.
   const registrarStd = () => {
@@ -1463,12 +1726,21 @@ export default function EditorDocumento() {
   const pasoActual = etapaActual(etapas)
   // Cambios de estado que NO tienen ya su acción propia en el trámite.
   const otrosEstados = documento.transiciones.filter((t) => t !== 'EN_REVISION' && t !== 'ENVIADO')
-  const accionPrincipal: { texto: string; orden: number; ayuda: string; alPulsar: () => void; deshabilitada?: boolean } | null = (() => {
+  const accionPrincipal: { texto: string; orden: number; ayuda: string; alPulsar: () => void; deshabilitada?: boolean; incompleta?: boolean } | null = (() => {
     if (!pasoActual) return null
     const base = { orden: pasoActual.orden, ayuda: pasoActual.ayuda }
+    const generarOficial = (b: { orden: number; ayuda: string }) => ({ ...b, ...(faltan.length ? { ayuda: avisoFaltan('numerar', faltan), incompleta: true } : {}), texto: 'Generar oficial', alPulsar: conMinimo('numerar', () => void generar()), deshabilitada: bloqueado || !puedeNumerar })
     switch (pasoActual.accion) {
-      case 'revision': return { ...base, texto: 'Enviar a revisión', alPulsar: () => setDlgRevision(true), deshabilitada: !puedeRevision }
-      case 'generar': return { ...base, texto: documento.numero == null ? 'Generar oficial' : 'Regenerar PDF', alPulsar: () => void generar(), deshabilitada: bloqueado }
+      case 'revision': {
+        // Quien no manda a revisión porque revisa él (el diputado: la matriz no le da BORRADOR → EN_REVISION) tenía el
+        // botón apagado y nunca llegaba a «Generar oficial» (2026-11-14): numera directamente, como todo el equipo.
+        const pasoGenerar = etapas?.find((e) => e.accion === 'generar')
+        if (!puedeRevision && puedeNumerar && documento.numero == null && pasoGenerar) return generarOficial({ orden: pasoGenerar.orden, ayuda: pasoGenerar.ayuda })
+        return { ...base, ...(faltan.length ? { ayuda: avisoFaltan('enviar a revisión', faltan), incompleta: true } : {}), texto: 'Enviar a revisión', alPulsar: conMinimo('enviar a revisión', () => setDlgRevision(true)), deshabilitada: !puedeRevision }
+      }
+      case 'generar': return documento.numero == null
+        ? generarOficial(base)
+        : { ...base, texto: 'Regenerar PDF', alPulsar: () => void generar(), deshabilitada: bloqueado }
       case 'enviar': return { ...base, texto: 'Enviar', alPulsar: enviar, deshabilitada: documento.numero == null }
       case 'firmado': return { ...base, texto: 'Subir firmado', alPulsar: () => irASeccion('archivos') }
       case 'recepcion': return { ...base, texto: 'Subir cargo', alPulsar: () => irASeccion('archivos') }
@@ -1490,6 +1762,115 @@ export default function EditorDocumento() {
     </IconButton>
   )
 
+  // La línea de la edición: «Última edición: X, hace N», «En vivo» y su interruptor. En la computadora va en la franja de
+  // las acciones, a la izquierda (Edison 2026-11-16: ese espacio quedaba vacío y esta línea ocupaba una fila propia); en
+  // las pantallas angostas, sobre el formulario, como antes.
+  const lineaEdicion = (
+    <>
+      {/* «Última edición: X, hace N min», como en Google Docs (Edison
+          2026-10-05); al pulsarla se abren las versiones con «Ver cambios». */}
+      {documento.ultima_edicion?.en && (
+        <Box
+          component="button"
+          type="button"
+          onClick={() => setCajonAbierto(true)}
+          title={`Ver versiones y qué cambió (${new Date(documento.ultima_edicion.en).toLocaleString('es-PE')})`}
+          sx={{
+            all: 'unset',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 0.5,
+            fontSize: 13,
+            color: 'text.secondary',
+            '&:hover, &:focus-visible': { color: 'primary.main', textDecoration: 'underline' },
+          }}
+        >
+          <HistoryIcon sx={{ fontSize: 16 }} />
+          Última edición{documento.ultima_edicion.por ? `: ${documento.ultima_edicion.por}` : ''},{' '}
+          {haceCuanto(documento.ultima_edicion.en, ahora)}
+        </Box>
+      )}
+        {angosta && <Box sx={{ flex: 1 }} />}
+        {/* Borrador privado (2026-10-29): «Apagado · solo usted» y «Encender», en el lugar de «En vivo». */}
+        {documento.privado && (
+          <>
+            <Tooltip title="Solo usted (y quien lo tenga a cargo) lo ve. Al numerarlo o enviarlo a revisión, lo verán todos.">
+              <Chip size="small" variant="outlined" label="Apagado · solo usted" />
+            </Tooltip>
+            {documento.puede_privar && (
+              <Tooltip title="Que lo vean todos">
+                <span>
+                  <Button size="small" onClick={() => void cambiarVisibilidad(false)} disabled={ocupado !== ''}>Encender</Button>
+                </span>
+              </Tooltip>
+            )}
+          </>
+        )}
+        {/* Edición simultánea (paso 5.6): estado, quién está y el interruptor. */}
+        {proveedor && !documento.privado && (
+          <>
+            <Tooltip
+              title={
+                estadoCompartido === 'reconectando'
+                  ? 'Sin conexión: siga escribiendo, no cierre la pestaña.'
+                  : 'Se ve al instante. «Guardar» crea versión y PDF.'
+              }
+            >
+              <Chip
+                size="small"
+                color={estadoCompartido === 'en_vivo' ? 'success' : estadoCompartido === 'reconectando' ? 'warning' : 'default'}
+                variant={estadoCompartido === 'en_vivo' ? 'filled' : 'outlined'}
+                label={
+                  estadoCompartido === 'en_vivo'
+                    ? otrosEnTexto.length
+                      ? `En vivo · con ${otrosEnTexto.map((o) => o.name.split(' ')[0]).join(', ')}`
+                      : 'En vivo'
+                    : estadoCompartido === 'reconectando'
+                      ? 'Sin conexión: siga escribiendo'
+                      : 'Conectando…'
+                }
+              />
+            </Tooltip>
+            {otrosEnTexto.map((o, i) => (
+              <Tooltip key={`${o.name}-${i}`} title={`${o.name} está en este documento`}>
+                <Avatar sx={{ width: 22, height: 22, fontSize: 10, bgcolor: o.color }}>{iniciales(o.name)}</Avatar>
+              </Tooltip>
+            ))}
+            {!invitado && (!borradorPrivable || documento.puede_privar) && (
+              <Tooltip title={borradorPrivable ? 'Solo usted lo verá hasta numerarlo o enviarlo a revisión' : 'Guarda y vuelve a la edición por turnos'}>
+                <span>
+                  <Button size="small" onClick={() => void (borradorPrivable ? cambiarVisibilidad(true) : cambiarCompartido(false))} disabled={ocupado !== ''}>
+                    Apagar
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+          </>
+        )}
+        {!proveedor && !documento.privado && documento.compartible && !invitado && hayColaboracion() && (
+          <Tooltip
+            title={
+              documento.colaboracion
+                ? 'El servidor de edición simultánea no responde: por ahora se guarda por turnos. Pulse para reintentar.'
+                : 'Varias personas escriben a la vez. Se apaga al firmar o enviar.'
+            }
+          >
+            <span>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<GroupsOutlinedIcon />}
+                onClick={() => (documento.colaboracion ? setModoTurnos(false) : void cambiarCompartido(true))}
+                disabled={ocupado !== ''}
+              >
+                {documento.colaboracion ? 'Reintentar en simultáneo' : 'Editar en simultáneo'}
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+    </>
+  )
   return (
     <ComentariosContext.Provider value={comentarios}>
     <ProveedorSala sala={sala}>
@@ -1499,9 +1880,13 @@ export default function EditorDocumento() {
       titulo={angosta && documento.numero != null
         ? `${documento.tipo_nombre} N.º ${String(documento.numero).padStart(4, '0')}`
         : documento.numero_completo}
+      // El anterior y el siguiente de la bandeja; lo escrito se guarda antes, como al pasar al Formato Word. En la
+      // computadora van en la columna izquierda (Edison 2026-10-28), aquí solo en el celular.
+      trasTitulo={angosta ? <CambiarDocumento id={Number(id)} antes={antesDeCambiar} /> : undefined}
       volver="/documentos"
       sinBarraInferior
       equipo={<EquipoEnLinea documentoId={Number(id)} />}
+      estado={angosta ? undefined : lineaEdicion}
       accionesFijas={
         <>
           {/* En el celular, la mesa de partes como ícono junto a los «⋮», arriba. */}
@@ -1512,6 +1897,12 @@ export default function EditorDocumento() {
               </IconButton>
             </Tooltip>
           )}
+          {/* Compartir en cualquier momento (2026-11-17): WhatsApp, Telegram o correo, con lo que se elija; no cambia el estado. */}
+          <Tooltip title="Compartir: WhatsApp, Telegram, correo o el grupo de la entidad">
+            <IconButton color="inherit" onClick={() => setDlgCompartir(true)} aria-label="Compartir" sx={{ flexShrink: 0 }}>
+              <IosShareOutlinedIcon />
+            </IconButton>
+          </Tooltip>
           <Tooltip title="Más acciones: trámite, estado e historial">
             <IconButton color="inherit" onClick={(e) => setMenuMas(e.currentTarget)} aria-label="Más acciones" sx={{ flexShrink: 0 }}>
               <MoreVertIcon />
@@ -1522,7 +1913,7 @@ export default function EditorDocumento() {
                 enviar y mesa de partes ya están en la barra y en el paso que toca; el PDF se
                 rehace en cada guardado, así que «Regenerar PDF» sobraba. */}
             {otrosEstados.length > 0 && (
-              <ListSubheader sx={{ lineHeight: '30px', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: 0.5 }}>Cambiar estado</ListSubheader>
+              <ListSubheader sx={{ lineHeight: '30px', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.5 }}>Cambiar estado</ListSubheader>
             )}
             {otrosEstados.map((t) => (
               <MenuItem key={t} onClick={() => { setMenuMas(null); void cambiarEstado(t) }}>
@@ -1534,17 +1925,41 @@ export default function EditorDocumento() {
             {/* Sin duplicidades (2026-10-06): el historial lo abre «Última
                 edición» y el mapa completo, «Ampliar» del mapa local; el menú
                 ofrece el historial solo si aún no hay esa línea. */}
-            {localStorage.getItem('qillqa_rol') !== 'invitado' && !bloqueado && (
-              <MenuItem onClick={() => { setMenuMas(null); setPegarDoc(true) }}>
-                <ListItemIcon><ContentPasteOutlinedIcon fontSize="small" /></ListItemIcon>
-                <ListItemText primary="Pegar lo que redactó la IA" />
+            {/* Los envíos por WhatsApp, correo o en físico, también después del paso 06 (2026-10-31): marcar enviado,
+                confirmar la recepción o enviar a otro destinatario. */}
+            {localStorage.getItem('qillqa_rol') !== 'invitado' && documento.numero != null && documento.tramite?.ambito !== 'interno' && (
+              <MenuItem onClick={() => { setMenuMas(null); setDlgEnviar(true) }}>
+                <ListItemIcon><SendOutlinedIcon fontSize="small" /></ListItemIcon>
+                <ListItemText primary="Envíos…" secondary="WhatsApp, correo, en físico o mesa de partes" />
               </MenuItem>
             )}
+            {/* Todo lo de la IA en una sola entrada (Edison 2026-11-17): revisar lo escrito y pegar lo redactado. */}
+            {localStorage.getItem('qillqa_rol') !== 'invitado' && !bloqueado && (
+              <MenuItem onClick={() => { setMenuMas(null); setDlgIA(true) }}>
+                <ListItemIcon><AutoAwesomeOutlinedIcon fontSize="small" /></ListItemIcon>
+                <ListItemText primary="Con la IA…" secondary="Revisar este documento o pegar lo que redactó" />
+              </MenuItem>
+            )}
+            {/* Formato Word desde «Más», siempre (Edison 2026-10-26: al generar el oficial el botón «Word» de la barra
+                deja su sitio a la Mesa de Partes). Con número o firma se ve en solo lectura. */}
+            <MenuItem onClick={async () => {
+              setMenuMas(null)
+              if (!bloqueadoRef.current && sucioRef.current) await guardar()
+              if (bloqueadoRef.current || !sucioRef.current) navegar(`/documentos/word?doc=${id}`)
+            }}>
+              <ListItemIcon><DescriptionOutlinedIcon fontSize="small" /></ListItemIcon>
+              <ListItemText primary="Formato Word" secondary={editableEnWord(documento) ? 'La hoja como se imprime' : 'Solo lectura: ya está firmado o enviado'} />
+            </MenuItem>
             {localStorage.getItem('qillqa_rol') !== 'invitado' && (
               <MenuItem onClick={() => { setMenuMas(null); duplicar() }}>
                 <ListItemIcon><ContentCopyOutlinedIcon fontSize="small" /></ListItemIcon>
-                <ListItemText primary="Duplicar como borrador" />
+                <ListItemText primary="Duplicar (una o varias copias)…" />
               </MenuItem>
+            )}
+            {/* Copiar a Qillqa de prueba (2026-11-28): una pieza del anfitrión, que decide quién la ve (en Qillqa, solo su
+                dueño y fuera de la prueba); sin anfitrión que la tenga, no aparece. */}
+            {hayPieza('prueba.CopiarDocumento') && (
+              <Pieza pieza="prueba.CopiarDocumento" documentoId={id} alCerrarMenu={() => setMenuMas(null)} />
             )}
             {!documento.ultima_edicion?.en && (
               <MenuItem onClick={() => { setMenuMas(null); setCajonAbierto(true) }}>
@@ -1553,7 +1968,10 @@ export default function EditorDocumento() {
               </MenuItem>
             )}
           </Menu>
-          <PegarDocumento abierto={pegarDoc} tipo={documento.tipo} campos={campos} cuerpoTexto={editor ? textoDeCuerpo(editor.getJSON()) : ''} textoInicial={textoPegar || undefined} alCerrar={() => { setPegarDoc(false); setTextoPegar('') }} alAplicar={aplicarPegado} />
+          <PegarDocumento abierto={pegarDoc} tipo={documento.tipo} campos={campos} modo={modoPegar} personal={documento.personal}
+            cuerpoTexto={editor ? (modoPegar === 'revision' ? unidadesDeCuerpo(editor.getJSON()).texto : textoDeCuerpo(editor.getJSON())) : ''}
+            cuerpoJson={modoPegar === 'revision' && editor ? editor.getJSON() : undefined}
+            textoInicial={textoPegar || undefined} alCerrar={() => { setPegarDoc(false); setModoPegar('redaccion'); setTextoPegar('') }} alAplicar={aplicarPegado} />
           <DialogoPegarSeguimiento abierto={pegarSeg !== null} documentoId={Number(id)} textoInicial={pegarSeg ?? undefined} alCerrar={() => setPegarSeg(null)} alAplicado={() => { refrescarEstado(); setAviso({ tipo: 'success', texto: 'Seguimiento aplicado.' }) }} />
         </>
       }
@@ -1578,6 +1996,17 @@ export default function EditorDocumento() {
           {/* «Actualizar» (2026-10-18): trae lo guardado por otros ahora mismo. Con cambios sin guardar aquí,
               solo avisa (el servidor hará elegir al guardar); nunca descarta lo escrito. */}
           <BotonActualizar alActualizar={() => comprobarRef.current()} etiqueta="Actualizar: traer lo guardado por otros" color="inherit" />
+          {/* Pasar al Formato Word (Edison 2026-10-26: «no tengo opción de pasar a modo Word desde el formulario»): solo
+              donde Word puede editarlo (borrador del sistema sin número ni firma); lo no guardado se guarda antes. */}
+          {documento.numero == null && editableEnWord(documento) && (
+            <Tooltip title="Abrir en Formato Word (la hoja como se imprime)">
+              <Button color="inherit" startIcon={<DescriptionOutlinedIcon />} disabled={ocupado !== ''}
+                onClick={async () => { if (sucioRef.current) await guardar(); if (!sucioRef.current) navegar(`/documentos/word?doc=${id}`) }}
+                sx={{ flexShrink: 0, whiteSpace: 'nowrap', minWidth: 0 }}>
+                {angosta ? '' : 'Word'}
+              </Button>
+            </Tooltip>
+          )}
           {/* La mesa de partes del destinatario, cuando toca enviar (ya con número): en su ventana,
               fuera del formulario (no estorba la redacción y funciona aunque esté firmado). Solo
               EXTERNOS: lo interno del Congreso va por el STD (Edison 2026-10-06). */}
@@ -1593,6 +2022,14 @@ export default function EditorDocumento() {
               Trámite completo
             </Box>
           )}
+          {/* Aún redactando: lo que falta para enviar a revisión, antes de intentarlo (2026-10-29, minimos.ts). */}
+          {!accionPrincipal && pasoActual?.accion === 'redactar' && documento.estado === 'BORRADOR' && faltan.length > 0 && (
+            <Tooltip title={avisoFaltan('enviar a revisión', faltan)}>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ ml: 0.5, maxWidth: { xs: 130, sm: 260 }, flexShrink: 1 }}>
+                Falta: {enumerar(faltan)}
+              </Typography>
+            </Tooltip>
+          )}
           {accionPrincipal && (
             <Tooltip title={accionPrincipal.ayuda}>
               <span style={{ flexShrink: 0 }}>
@@ -1603,9 +2040,10 @@ export default function EditorDocumento() {
                   variant="contained"
                   onClick={accionPrincipal.alPulsar}
                   disabled={ocupado !== '' || accionPrincipal.deshabilitada}
-                  sx={{ flexShrink: 0, ml: 0.5, gap: 0.75, whiteSpace: 'nowrap' }}
+                  // Sin lo mínimo se ve atenuado y, al pulsarlo, dice qué falta (2026-10-29).
+                  sx={{ flexShrink: 0, ml: 0.5, gap: 0.75, whiteSpace: 'nowrap', opacity: accionPrincipal.incompleta ? 0.55 : 1 }}
                 >
-                  <Box component="span" sx={{ width: 20, height: 20, borderRadius: '50%', display: 'inline-grid', placeItems: 'center', fontSize: 11.5, fontWeight: 800, lineHeight: 1, bgcolor: `${PALETA.sobrePrimario}33`, color: 'inherit', flexShrink: 0 }}>
+                  <Box component="span" sx={{ width: 20, height: 20, borderRadius: '50%', display: 'inline-grid', placeItems: 'center', fontSize: 12, fontWeight: 700, lineHeight: 1, bgcolor: `${PALETA.sobrePrimario}33`, color: 'inherit', flexShrink: 0 }}>
                     {accionPrincipal.orden}
                   </Box>
                   {accionPrincipal.texto}
@@ -1662,11 +2100,13 @@ export default function EditorDocumento() {
 
       {/* Escritorio: dos columnas con desplazamiento propio, del alto que
           deja el Marco (flex 1 1 0 + minHeight 0). Angosta: flujo normal. */}
-      <Box sx={{ flex: angosta ? 'none' : '1 1 0', minHeight: 0, display: 'flex', gap: 2, p: { xs: 1.5, sm: 2 }, overflow: angosta ? 'visible' : 'hidden' }}>
-        <Box ref={setColumna} sx={{ flex: 1, minWidth: 0, overflowY: angosta ? 'visible' : 'auto', pr: angosta ? 0 : 1, display: angosta && vistaMovil !== 'redactar' ? 'none' : 'block' }}>
+      <Box ref={zonaColumnas} sx={{ flex: angosta ? 'none' : '1 1 0', minHeight: 0, display: 'flex', gap: angosta ? 2 : 0, p: { xs: 1.5, sm: 2 }, overflow: angosta ? 'visible' : 'hidden' }}>
+        <Box ref={setColumna} sx={{ flex: angosta ? 1 : `${reparto} 1 0`, minWidth: 0, overflowY: angosta ? 'visible' : 'auto', pr: angosta ? 0 : 1, display: angosta && vistaMovil !== 'redactar' ? 'none' : 'block' }}>
           <BarraSinConexion alAvisar={(texto) => setAviso({ tipo: 'info', texto })} />
           {/* Firmado (2026-10-12, uniformidad): las acciones con el aspecto de la ficha del recibido
-              —pequeñas, delineadas en vino, con ícono— y «Editar de todos modos» como texto, aparte. */}
+              —pequeñas, delineadas en vino, con ícono— y «Corregir este» como texto, aparte. Jerarquía (2026-11-14,
+              PanelSeguimiento.tsx): Descargar, Copiar cuerpo y Duplicar son secundarias (delineadas, del mismo alto);
+              «Corregir este» es terciaria y de riesgo (texto, separada del grupo). */}
           {firmado && bloqueado && (
             <Alert severity="info" icon={<LockOutlinedIcon fontSize="small" />} sx={{ mb: 1.5, py: 0.25 }}>
               <b>Firmado: solo lectura.</b> Cambiarlo anularía la firma.
@@ -1683,8 +2123,15 @@ export default function EditorDocumento() {
                   </Button>
                 )}
                 {!invitado && (
-                  <Button size="small" startIcon={<LockOpenOutlinedIcon fontSize="small" />} onClick={async () => { if (await confirmar(PREGUNTA_DESBLOQUEO, { titulo: 'Editar un documento firmado', aceptar: 'Editar de todos modos', peligro: true })) setDesbloqueado(true) }}>
-                    Editar de todos modos
+                  <Button size="small" startIcon={<LockOpenOutlinedIcon fontSize="small" />} sx={{ ml: 1 }} onClick={async () => {
+                    const escrito = await pedirTexto(
+                      preguntaCorregir(documento.numero ?? 0, ['ENVIADO', 'OBSERVADO_ENVIADO'].includes(documento.estado)),
+                      { titulo: 'Corregir un documento firmado', etiqueta: 'Número', aceptar: 'Corregir este', peligro: true },
+                    )
+                    if (confirmaNumero(escrito, documento.numero)) setDesbloqueado(true)
+                    else if (escrito !== null) setAviso({ tipo: 'warning', texto: 'El número no coincide: sigue en solo lectura.' })
+                  }}>
+                    Corregir este
                   </Button>
                 )}
               </Box>
@@ -1700,95 +2147,7 @@ export default function EditorDocumento() {
               <b>Edición desbloqueada.</b> Guardar anula la firma.
             </Alert>
           )}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
-          {/* «Última edición: X, hace N min», como en Google Docs (Edison
-              2026-10-05); al pulsarla se abren las versiones con «Ver cambios». */}
-          {documento.ultima_edicion?.en && (
-            <Box
-              component="button"
-              type="button"
-              onClick={() => setCajonAbierto(true)}
-              title={`Ver versiones y qué cambió (${new Date(documento.ultima_edicion.en).toLocaleString('es-PE')})`}
-              sx={{
-                all: 'unset',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 0.5,
-                fontSize: 13,
-                color: 'text.secondary',
-                '&:hover, &:focus-visible': { color: 'primary.main', textDecoration: 'underline' },
-              }}
-            >
-              <HistoryIcon sx={{ fontSize: 16 }} />
-              Última edición{documento.ultima_edicion.por ? `: ${documento.ultima_edicion.por}` : ''},{' '}
-              {haceCuanto(documento.ultima_edicion.en, ahora)}
-            </Box>
-          )}
-            <Box sx={{ flex: 1 }} />
-            {/* Edición simultánea (paso 5.6): estado, quién está y el interruptor. */}
-            {proveedor && (
-              <>
-                <Tooltip
-                  title={
-                    estadoCompartido === 'reconectando'
-                      ? 'Sin conexión: siga escribiendo, no cierre la pestaña.'
-                      : 'Se ve al instante. «Guardar» crea versión y PDF.'
-                  }
-                >
-                  <Chip
-                    size="small"
-                    color={estadoCompartido === 'en_vivo' ? 'success' : estadoCompartido === 'reconectando' ? 'warning' : 'default'}
-                    variant={estadoCompartido === 'en_vivo' ? 'filled' : 'outlined'}
-                    label={
-                      estadoCompartido === 'en_vivo'
-                        ? otrosEnTexto.length
-                          ? `En vivo · con ${otrosEnTexto.map((o) => o.name.split(' ')[0]).join(', ')}`
-                          : 'En vivo'
-                        : estadoCompartido === 'reconectando'
-                          ? 'Sin conexión: siga escribiendo'
-                          : 'Conectando…'
-                    }
-                  />
-                </Tooltip>
-                {otrosEnTexto.map((o, i) => (
-                  <Tooltip key={`${o.name}-${i}`} title={`${o.name} está en este documento`}>
-                    <Avatar sx={{ width: 22, height: 22, fontSize: 10, bgcolor: o.color }}>{iniciales(o.name)}</Avatar>
-                  </Tooltip>
-                ))}
-                {!invitado && (
-                  <Tooltip title="Guarda y vuelve a la edición por turnos">
-                    <span>
-                      <Button size="small" onClick={() => void cambiarCompartido(false)} disabled={ocupado !== ''}>
-                        Apagar
-                      </Button>
-                    </span>
-                  </Tooltip>
-                )}
-              </>
-            )}
-            {!proveedor && documento.compartible && !invitado && hayColaboracion() && (
-              <Tooltip
-                title={
-                  documento.colaboracion
-                    ? 'El servidor de edición simultánea no responde: por ahora se guarda por turnos. Pulse para reintentar.'
-                    : 'Varias personas escriben a la vez. Se apaga al firmar o enviar.'
-                }
-              >
-                <span>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<GroupsOutlinedIcon />}
-                    onClick={() => (documento.colaboracion ? setModoTurnos(false) : void cambiarCompartido(true))}
-                    disabled={ocupado !== ''}
-                  >
-                    {documento.colaboracion ? 'Reintentar en simultáneo' : 'Editar en simultáneo'}
-                  </Button>
-                </span>
-              </Tooltip>
-            )}
-          </Box>
+          {angosta && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>{lineaEdicion}</Box>}
           {(conflicto || anteriores.length > 0) && (
             <Alert
               severity="warning"
@@ -1828,7 +2187,7 @@ export default function EditorDocumento() {
             <DialogTitle>Cambios apartados en este equipo</DialogTitle>
             <DialogContent dividers sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
               <Typography variant="body2" color="text.secondary">
-                Cada choque apartó lo que había en pantalla. Cargue el que necesite; reemplaza lo de la pantalla y luego se guarda.
+                Cada choque apartó lo que había en pantalla; cargue el que necesite para reemplazarlo.
               </Typography>
               {anteriores.map((a, i) => (
                 <Box key={a.apartado_en} sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
@@ -1844,9 +2203,6 @@ export default function EditorDocumento() {
                 </Box>
               ))}
             </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setVerAnteriores(false)}>Cerrar</Button>
-            </DialogActions>
           </Dialog>
           {ajeno && !conflicto && (
             <Alert severity="info" sx={{ mb: 1.5 }} onClose={() => setAjeno(null)}>
@@ -1871,8 +2227,18 @@ export default function EditorDocumento() {
               en el celular va pegado arriba; en la computadora el carril vertical ocupa toda la
               altura de la fila (alignSelf: stretch) para que su `sticky` tenga dónde quedarse. */}
           {angosta && <IndiceSecciones secciones={SECCIONES_FORM} contenedor={null} fijo />}
-          <Box sx={{ display: 'grid', gridTemplateColumns: angosta ? '1fr' : '128px minmax(0, 1fr)', gap: angosta ? 0 : 2, alignItems: 'start' }}>
-          {!angosta && <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={SECCIONES_FORM} contenedor={columna} fijo vertical /></Box>}
+          <Box sx={{ display: 'grid', gridTemplateColumns: angosta ? '1fr' : '132px minmax(0, 1fr)', gap: angosta ? 0 : 2, alignItems: 'start' }}>
+          {/* La columna izquierda (Edison 2026-10-28: «aprovecha ese espacio»): bajo las partes, el paso de documento, el
+              directorio del destinatario y los documentos citados (AccesosDocumento.tsx). */}
+          {!angosta && <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={SECCIONES_FORM} contenedor={columna} fijo vertical debajo={<>
+            <CambiarDocumento id={Number(id)} antes={antesDeCambiar} vertical />
+            <AccesosDestinatario documentoId={Number(id)} vertical
+              institucion={documento.esquema_campos.some((c) => c.clave === 'destinatario_institucion') ? campos.destinatario_institucion ?? '' : ''}
+              persona={campos.destinatario_nombre ?? ''}
+              alUsar={bloqueado ? undefined : (pd, por, como) =>
+                cambiosAlUsar(campos, documento.esquema_campos, pd, por, como).forEach(([clave, valor]) => ponerCampo(clave, valor))} />
+            <Box data-zona-libre><DocumentosCitados documentoId={Number(id)} referencia={campos.referencia ?? ''} ancha /></Box>
+          </>} /></Box>}
           <Box sx={{ minWidth: 0 }}>
 
           <Box id="sec-seguimiento" sx={ANCLA} />
@@ -1889,6 +2255,8 @@ export default function EditorDocumento() {
               bloquean enteros (ZonaBloqueada); seguimiento, archivos y
               expediente siguen activos. */}
           <ZonaBloqueada activo={bloqueado}>
+          {/* ¿El mismo oficio hecho dos veces? (2026-10-22) */}
+          <AvisoRepetido documentoId={id!} campos={campos} numerado={documento.numero != null} />
           {/* El oficio que presenta un informe SR reconoce su informe (2026-10-06). */}
           <SugerenciaInformeSR
             documentoId={id!}
@@ -1903,6 +2271,12 @@ export default function EditorDocumento() {
           />
           <Bloque>
           <Titulo>Datos del documento</Titulo>
+          <CampoEmisor
+            tipo={documento.tipo}
+            valor={documento.emisor_id}
+            numerado={documento.numero != null}
+            alCambiar={cambiarEmisor}
+          />
           <FormularioCampos
             esquema={documento.esquema_campos}
             valores={campos}
@@ -1913,6 +2287,7 @@ export default function EditorDocumento() {
             alAvisar={(tipo, texto) => setAviso({ tipo, texto })}
             envolver={envolverCampo}
             numerado={documento.numero != null}
+            accesosAparte={!angosta}
           />
 
           </Bloque>
@@ -1962,18 +2337,13 @@ export default function EditorDocumento() {
               sx={{
                 p: 2,
                 minHeight: 260,
+                // El estilo COMÚN del editor (listas con su marca, notas, citas, cuadros, saltos):
+                // antes este editor lo tenía copiado a mano y las mejoras del editor común no le
+                // llegaban, de ahí que la pantalla mostrara «1.» donde el PDF ponía «1.1.»
+                // (2026-11-28). Lo propio de Gestión documental va DESPUÉS y manda sobre esto.
+                ...estiloContenido,
                 '& .ProseMirror': { outline: 'none', minHeight: 240, counterReset: 'nota' },
-                '& .ProseMirror h2': { fontSize: '1.05rem', fontWeight: 600, mt: 1.5 },
-                // Numeradas como en el PDF (1, 2, 3…): el contador CSS tapa el «†».
-                '& .ProseMirror sup.nota-al-pie': {
-                  color: 'primary.main',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  px: '2px',
-                  counterIncrement: 'nota',
-                  fontSize: 0,
-                  '&::after': { content: 'counter(nota)', fontSize: '0.75rem' },
-                },
+                '& .ProseMirror h2': { fontSize: 16, fontWeight: 600, mt: 1.5 },
                 // Solo al editar: en solo lectura la llamada debe entrar en lo
                 // que se selecciona y copia, o la nota se pierde al pegar.
                 '& .ProseMirror[contenteditable="true"] sup.nota-al-pie': { userSelect: 'none' },
@@ -1981,14 +2351,6 @@ export default function EditorDocumento() {
                   borderCollapse: 'collapse',
                   width: '100%',
                   my: 1,
-                },
-                // Citas enlazadas (Referencia.ts): texto normal con un subrayado tenue.
-                '& .ProseMirror span.referencia': {
-                  borderBottom: '1px dotted',
-                  borderColor: 'primary.main',
-                  bgcolor: 'action.hover',
-                  borderRadius: '2px',
-                  px: '1px',
                 },
                 '& .ProseMirror td, & .ProseMirror th': {
                   border: '1px solid',
@@ -2014,15 +2376,25 @@ export default function EditorDocumento() {
           </Typography>
           </ConPresencia>
 
-          {/* ANEXOS (Edison 2026-09-05): solo DOS formularios, uno al lado del
-              otro:
-                1. Documentos adjuntos — archivos EXTERNOS que acompañan al
+          {/* ANEXOS (Edison 2026-09-05): solo DOS formularios, uno bajo el otro
+              (2026-10-26):
+                1. Figuras y tablas — lo que se genera AQUÍ y se imprime como
+                   páginas «ANEXO N» tras la firma.
+                2. Documentos adjuntos — archivos EXTERNOS que acompañan al
                    documento (nombre + archivo). Sus nombres forman SOLOS la
-                   línea «Adj.» del pie del documento al compilar.
-                2. Figuras y tablas — lo que se genera AQUÍ y se imprime como
-                   páginas «ANEXO N» tras la firma. */}
+                   línea «Adj.» del pie del documento al compilar. */}
           </Bloque>
           </ZonaBloqueada>
+          {/* Las normas que cita lo escrito, con lo que Inteligencia Legislativa sabe de cada una (2026-11-14). Fuera de
+              la zona bloqueada: con la firma en curso también se consulta. Antes de ir allá, se guarda lo escrito. */}
+          <NormasCitadas editor={editor} campos={campos} antesDeSalir={antesDeCambiar} />
+          {documento.personal && (
+            <ZonaBloqueada activo={bloqueado}>
+              <Bloque>
+                <FirmasPersonales campos={campos} alCambiar={ponerCampo} bloqueado={bloqueado} />
+              </Bloque>
+            </ZonaBloqueada>
+          )}
           <Box id="sec-anexos" sx={ANCLA} />
           <Bloque>
             <Titulo
@@ -2036,39 +2408,10 @@ export default function EditorDocumento() {
             >
               <Rotulo n={subNumero(secAnexos)}>Anexos</Rotulo>
             </Titulo>
-            <PendientesSeccion seccion="anexos" />
             <ZonaBloqueada activo={bloqueado}>
-            <Box
-              sx={{
-                display: 'grid',
-                // Por el ancho de la COLUMNA, no de la ventana: el formulario
-                // ocupa media pantalla y a dos columnas «Figuras y tablas»
-                // quedaba estrujada. Lado a lado solo si caben holgadas.
-                // min(100%, …): en el celular la columna mide menos de 340 px
-                // y sin esto la retícula desborda.
-                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
-                gap: 2,
-                mt: 1.5,
-              }}
-            >
-              <Box>
-                <Titulo nivel="sub">Documentos adjuntos</Titulo>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-                  Archivos externos: forman la línea «Adj.» y entran al expediente.
-                </Typography>
-                <Adjuntos
-                  documentoId={id!}
-                  manuales={parsearManuales(campos.anexo ?? '')}
-                  alCambiarManuales={(ns) => ponerCampo('anexo', serializarManuales(ns))}
-                  alAvisar={(tipo, texto) => setAviso({ tipo, texto })}
-                  alActualizar={() => {
-                    visorRef.current?.refrescar()
-                    // Un cambio de adjuntos puede anular la firma (estado y trámite).
-                    refrescarEstado()
-                  }}
-                  alVer={(aid) => visorRef.current?.mostrar(aid)}
-                />
-              </Box>
+            {/* Una sola columna (2026-10-26, Edison: «ordenar de forma vertical: Documentos adjuntos debajo de
+                Figuras y tablas»): lado a lado, cada mitad quedaba estrujada. */}
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, mt: 1.5 }}>
               <Box>
                 <Titulo nivel="sub">Figuras y tablas</Titulo>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
@@ -2084,6 +2427,25 @@ export default function EditorDocumento() {
                     botonFormato={botonFormato}
                   />
                 )}
+              </Box>
+              <Box>
+                <Titulo nivel="sub">Documentos adjuntos</Titulo>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                  Archivos externos: forman la línea «Adj.» y entran al expediente.
+                </Typography>
+                <Adjuntos
+                  documentoId={id!}
+                  manuales={parsearManuales(campos.anexo ?? '')}
+                  alCambiarManuales={(ns) => ponerCampo('anexo', serializarManuales(ns))}
+                  alAvisar={(tipo, texto) => setAviso({ tipo, texto })}
+                  alActualizar={() => {
+                    visorRef.current?.refrescar()
+                    // Un cambio de adjuntos puede anular la firma (estado y trámite).
+                    refrescarEstado()
+                  }}
+                  alPdfRegenerado={() => void refrescarPdf()}
+                  alVer={(aid) => visorRef.current?.mostrar(aid)}
+                />
               </Box>
             </Box>
             </ZonaBloqueada>
@@ -2103,7 +2465,9 @@ export default function EditorDocumento() {
           <Box id="sec-archivos" sx={ANCLA} />
           <PanelArchivos
             documentoId={id!}
+            alVer={(aid) => visorRef.current?.mostrar(aid)}
             interno={documento.tramite?.ambito === 'interno'}
+            numerado={documento.numero != null}
             destinatarios={destinatariosDe(campos)}
             etapas={documento.tramite?.etapas}
             alAvisar={(tipo, texto) => setAviso({ tipo, texto })}
@@ -2125,7 +2489,17 @@ export default function EditorDocumento() {
         {/* Columna del visor: el FORMATO del PDF va aquí, encima de la vista
             previa, porque es lo que sus ajustes cambian (antes iba entre los
             datos y el cuerpo, donde no se entendía qué afectaba). */}
-        <Box sx={{ flex: 1, display: angosta && vistaMovil !== 'pdf' ? 'none' : 'flex', flexDirection: 'column', minWidth: 0 }}>
+        {!angosta && (
+          <Box role="separator" aria-orientation="vertical" aria-label="Arrastre para repartir el ancho entre el texto y la vista previa"
+            title="Arrastre para dar más espacio al texto o a la vista previa (doble clic: mitad y mitad)"
+            onPointerDown={arrastrarReparto}
+            onDoubleClick={() => { setReparto(0.5); try { localStorage.setItem('qillqa_reparto_editor', '0.5') } catch { /* sin almacenamiento */ } }}
+            sx={{ flex: `0 0 ${ANCHO_DIVISOR}px`, cursor: 'col-resize', alignSelf: 'stretch', display: 'flex', justifyContent: 'center', touchAction: 'none',
+              '&::after': { content: '""', width: repartiendo ? 3 : 2, borderRadius: 1, transition: 'background-color .15s',
+                bgcolor: repartiendo ? 'primary.main' : 'divider' },
+              '&:hover::after': { bgcolor: 'primary.main' } }} />
+        )}
+        <Box sx={{ flex: angosta ? 1 : `${1 - reparto} 1 0`, display: angosta && vistaMovil !== 'pdf' ? 'none' : 'flex', flexDirection: 'column', minWidth: 0 }}>
           <Box id="sec-formato" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.25, mb: 1, scrollMarginTop: 8 }}>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <ZonaBloqueada activo={bloqueado}>
@@ -2137,12 +2511,18 @@ export default function EditorDocumento() {
                 alGuardado={(v) => setPredeterminados(v)}
                 predeterminados={predeterminados}
                 efectivos={ajusteValores}
+                firmaPredeterminada={documento.personal && (
+                  <FirmaPredeterminada
+                    visible={campos.fmt_firma_personal !== 'no'}
+                    bloqueado={bloqueado}
+                    alCambiar={(visible) => ponerCampo('fmt_firma_personal', visible ? 'si' : 'no')}
+                  />
+                )}
               />
               </ZonaBloqueada>
             </Box>
             <MarcaObservacion seccion="formato" sx={{ mt: 1.5 }} />
           </Box>
-          <PendientesSeccion seccion="formato" />
           {/* Con guardado automático la vista previa se pone al día sola; el aviso
               queda para un firmado desbloqueado, donde guardar lo decide la persona. */}
           {sucio && urlPdf && ocupado === '' && !autoPermitido && (
@@ -2196,11 +2576,37 @@ export default function EditorDocumento() {
         </Box>
       </Box>
 
+      {/* Lo que falta y lo que se puede hacer aquí, para la compañera del anfitrión (2026-11-24). */}
+      <PanelOrtografia editor={editor} abierto={revisando} alCerrar={() => setRevisando(false)} />
+      <AnunciarContexto
+        clave={`doc:${id}`}
+        titulo={documento.numero_completo}
+        notas={[
+          ...comentarios.pendientes.slice(0, 1).map((c) => ({
+            id: `doc:${id}:observaciones`,
+            texto: comentarios.pendientes.length === 1 ? `Por atender${c.seccion_nombre ? ` en ${c.seccion_nombre}` : ''}: ${c.texto}` : `${comentarios.pendientes.length} observaciones por atender`,
+            alAbrir: () => irASeccion(['cuerpo', 'anexos', 'archivos'].includes(c.seccion) ? c.seccion : c.seccion ? 'datos' : 'seguimiento'),
+          })),
+          ...(porRevisar > 0 && !bloqueado ? [{
+            id: `doc:${id}:ortografia`,
+            texto: porRevisar === 1 ? 'Hay una palabra por revisar en el cuerpo' : `Hay ${porRevisar} palabras por revisar en el cuerpo`,
+            alAbrir: () => { irASeccion('cuerpo'); setRevisando(true) },
+          }] : []),
+          ...(faltan.length && documento.estado === 'BORRADOR' && !bloqueado ? [{ id: `doc:${id}:faltan`, texto: `Para enviar a revisión falta: ${enumerar(faltan)}`, alAbrir: () => irASeccion(faltan[0] === 'cuerpo' ? 'cuerpo' : 'datos') }] : []),
+        ]}
+        herramientas={[
+          { id: `doc:${id}:revisar`, texto: 'Ver la ortografía y la redacción', alAbrir: () => { irASeccion('cuerpo'); setRevisando(true) } },
+          ...(localStorage.getItem('qillqa_rol') !== 'invitado' && !bloqueado ? [{ id: 'ia', texto: 'Revisar con la IA', alAbrir: () => setDlgIA(true) }] : []),
+          { id: 'versiones', texto: 'Ver versiones y qué cambió', alAbrir: () => setCajonAbierto(true) },
+          { id: 'compartir', texto: 'Compartir', alAbrir: () => setDlgCompartir(true) },
+        ]}
+      />
       <DialogoVerificacion
         abierto={dlgCopias !== null}
         puntos={dlgCopias?.puntos ?? []}
         copias={dlgCopias?.copias ?? []}
         sugeridas={dlgCopias?.sugeridas ?? []}
+        resumen={dlgCopias?.resumen ?? []}
         noSeImprimen={copiasOcultas(campos)}
         ocupado={ocupado === 'generar'}
         alCancelar={() => setDlgCopias(null)}
@@ -2211,6 +2617,7 @@ export default function EditorDocumento() {
       />
 
       <MenuTabla estado={menuTabla} alCerrar={() => setMenuTabla(null)} />
+      <BarraTablaVinculada editor={editor} documento={id ? `doc:${id}` : null} alAviso={(texto, error) => setAviso({ tipo: error ? 'error' : 'success', texto })} />
 
       <Snackbar
         open={aviso !== null}
@@ -2234,6 +2641,8 @@ export default function EditorDocumento() {
           // viejo ni un Guardar deshaga la restauración.
           limpiarRespaldo()
           api<Documento>(`/api/documentos/${id}`).then((doc) => {
+            baseRef.current = doc.version
+            camposBaseRef.current = doc.campos ?? {}
             setDocumento(doc)
             setCampos(doc.campos)
             cuerpoCargadoId.current = null
@@ -2241,11 +2650,41 @@ export default function EditorDocumento() {
         }}
       />
       <DialogoMesaDePartes documentoId={mesaPartes ? Number(id) : null} alCerrar={() => setMesaPartes(false)} />
+      <DialogoEnviar documentoId={dlgEnviar ? Number(id) : null} alCerrar={() => setDlgEnviar(false)}
+        alCambiar={() => { refrescarEstado(); window.dispatchEvent(new Event(EVENTO_ADJUNTOS)) }} />
+      <DialogoDuplicar
+        documentoId={dlgDuplicar ? id ?? null : null}
+        rotulo={documento.numero_completo || undefined}
+        antes={guardarAntesDeCopiar}
+        alCerrar={() => setDlgDuplicar(false)}
+        alHecho={(ids) => {
+          setDlgDuplicar(false)
+          if (ids.length === 1) navegar(`/documentos/${ids[0]}`)
+          else setAviso({ tipo: 'success', texto: `Se crearon ${ids.length} borradores con este avance: están en la bandeja para completar cada uno.` })
+        }}
+      />
+      <DialogoIA
+        abierto={dlgIA}
+        alCerrar={() => setDlgIA(false)}
+        documentoId={id}
+        contenido={() => ({ campos, cuerpoTexto: editor ? unidadesDeCuerpo(editor.getJSON()).texto : '' })}
+        alPegarRevision={() => { setModoPegar('revision'); setPegarDoc(true) }}
+        alPegarRedaccion={() => { setModoPegar('redaccion'); setPegarDoc(true) }}
+      />
+      <DialogoCompartir
+        abierto={dlgCompartir}
+        alCerrar={() => setDlgCompartir(false)}
+        documentos={[{ id: Number(id), rotulo: documento.numero_completo, asunto: campos.asunto || '', destinatario: campos.destinatario_nombre || campos.para || '', estado: documento.estado }]}
+      />
       <DialogoRevision
         abierto={dlgRevision}
         alCerrar={() => setDlgRevision(false)}
         responsableActual={documento.responsable_id ?? null}
-        alEnviar={(quien, nota) => cambiarEstado('EN_REVISION', { responsable_id: quien, comentario: nota })}
+        alEnviar={(quien, nota, aviso) => cambiarEstado('EN_REVISION', { responsable_id: quien, comentario: nota, ...aviso })}
+        avisoDe={id}
+        documentoId={bloqueado ? undefined : id}
+        contenido={() => ({ campos, cuerpoTexto: editor ? unidadesDeCuerpo(editor.getJSON()).texto : '' })}
+        alPegarRespuesta={() => { setModoPegar('revision'); setPegarDoc(true) }}
       />
     </Marco>
     </ProveedorSala>

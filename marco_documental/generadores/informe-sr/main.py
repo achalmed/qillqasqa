@@ -20,6 +20,7 @@ Uso (desde el despacho, representacion/generar.sh carga el .env y llama aquí):
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import sys
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import config  # noqa: E402
 from lib import compilar as cp  # noqa: E402
+from lib import control as ctl  # noqa: E402
 from lib import datos as ds  # noqa: E402
 from lib import fotos as ft  # noqa: E402
 from lib import graficos as gf  # noqa: E402
@@ -125,7 +127,7 @@ def nuevo_informe(aaaa_mm: str, numero: str, slug: str) -> Path:
                       .replace("informe: ISR-00", f"informe: ISR-{numero}")
                       .replace("anio: 2000", f"anio: {anio}")
                       .replace("mes: 1\n", f"mes: {int(mes)}\n")
-                      .replace('slug: "«slug»"', f"slug: {slug}")
+                      .replace('nombre_corto: "«slug»"', f'nombre_corto: "{slug}"')
                       .replace("2000/2000-01_sr-00_«slug»", f"{anio}/{anio}-{mes}_sr-{numero}_{slug}"))
         exp.write_text(texto, encoding="utf-8")
     print(f"Expediente creado: {destino}\nSiguiente paso: llenar {config.ARCHIVO_EXPEDIENTE}, "
@@ -192,8 +194,17 @@ def generar(carpeta: Path, *, con_fotos=True, forzar_fotos=False, compilar=True,
         anexos.append(dict(a, n=i, pdfs=pdfs, archivos=archivos))
     contexto = dict(inf=inf, datos=datos, dias=datos["dias"], actividades=datos["actividades"]["actividades"],
                     pedidos=datos["pedidos_lista"], stats=stats, fotos=fotos_listas, graficos=graficos,
-                    anexos=anexos, carpeta=carpeta, lx=lx, columnas=columnas,
+                    anexos=anexos, carpeta=carpeta, lx=lx, columnas=columnas, portada=ds.portada(inf, "portada" in fotos_listas),
                     mes_nombre=lx.mes_nombre(int(inf["mes"]), capital=True))
+    # Lo automático, bajo control de quien redacta (lib/control.py, 2026-11-12); el editor de Qillqa lo lee de
+    # editables/automaticos.json para mostrar lo que saldrá si no se cambia.
+    contexto["ctl"] = ctl.control(inf, stats, datos["dias"], datos["pedidos_lista"], contexto["mes_nombre"])
+    (editables / "automaticos.json").write_text(
+        json.dumps(ctl.automaticos(contexto["ctl"], datos["dias"]), ensure_ascii=False, indent=1, default=str),
+        encoding="utf-8")
+    if contexto["portada"]:
+        print(f"  [portada] catálogo de escritura: estilo {contexto['portada']['estilo']}"
+              f"{' · composición ' + contexto['portada']['composicion'] if contexto['portada']['composicion'] else ''}")
     env = rd.entorno()
     # limpia módulos de la otra edición para que editables/ no engañe
     for viejo in editables.glob("parte_*.tex"):
@@ -208,7 +219,7 @@ def generar(carpeta: Path, *, con_fotos=True, forzar_fotos=False, compilar=True,
     if not compilar:
         print("  (sin compilar: --sin-compilar)")
         return
-    pdf = cp.compilar(editables / config.ARCHIVO_MAESTRO)
+    pdf = cp.compilar(editables / config.ARCHIVO_MAESTRO, clave=f"{edicion}-{columnas}")
     final = cp.archivar(pdf, carpeta, inf, columnas, edicion)
     n = cp.paginas(final)
     print(f"== PDF: {final}{f' ({n} páginas)' if n else ''}")

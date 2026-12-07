@@ -344,7 +344,7 @@
 
 \newcommand{\adjunto}[1]{%
   \vspace{\despachoEspacioPie\baselineskip}%
-  \noindent{\despachotampie \textbf{Adj.:} #1\par}%
+  \listapie{\despachotampie}{Adj.:}{\itempie{#1}}%
 }
 \newcommand{\concopia}[1]{%
   \vspace{0.3\baselineskip}%
@@ -364,7 +364,7 @@
 \newlength{\despachoMarcaPie}
 \newcommand{\itempie}[2][]{%
   \if\relax\detokenize{#1}\relax
-    {\hangindent=1em\hangafter=1 \noindent #2\par}%
+    {\hangindent=0pt \noindent #2\par}%
   \else
     \settowidth{\despachoMarcaPie}{#1\ }%
     {\hangindent=\despachoMarcaPie\hangafter=1 \noindent #1\ #2\par}%

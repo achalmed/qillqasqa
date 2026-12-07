@@ -4,8 +4,9 @@ Son DATOS, no código: un tipo nuevo de proyecto (un informe, una moción)
 se agrega aquí sin tocar la lógica. Del proyecto de ley:
 
   · PARTES = los componentes del esquema `proyecto-de-ley` del ecosistema
-    (escritura/esquemas/proyecto-de-ley.tex: Reglamento del Congreso arts.
-    75-76 y Manual de Técnica Legislativa 2021, secs. VI y X), el mismo que
+    (escritura/esquemas/proyecto-de-ley.tex: Reglamento de la Cámara de
+    Diputados arts. 106-107 y Manual de Técnica Legislativa 2021, secs. VI y
+    X), el mismo que
     exige la plantilla LaTeX del marco. Las claves coinciden con
     `\\componente{clave}` para que el PDF se genere desde estas partes.
   · FASES = el procedimiento (ver FASES_PL y docs/plataforma/), separadas en
@@ -16,6 +17,17 @@ se agrega aquí sin tocar la lógica. Del proyecto de ley:
 from __future__ import annotations
 
 # (clave, título, grupo, obligatoria)
+#
+# La exposición de motivos sigue, desde el 2026-11-18, el ORDEN DEL ARTÍCULO 106 del Reglamento de la Cámara de Diputados
+# (el que usan los proyectos que el asesor presentó en noviembre de 2026, REC-2026-00229): I. Planteamiento del problema
+# público; II. Evidencia; III. Objetivos generales y específicos; IV. Fundamentación; V. Antecedentes legislativos,
+# investigaciones y fuentes; VI. Sectores comprendidos; VII. Normas que se modifican o derogan; VIII. Análisis
+# costo-beneficio; IX. Impacto ambiental. Cuando el proyecto implica gasto, la Sentencia 158/2026 del Tribunal
+# Constitucional (Exp. 00018-2023-PI/TC, f. 118.II) pide además X. Derechos económicos, sociales y culturales a
+# garantizar; XI. Identificación expresa de la fuente de financiamiento; XII. Necesidades sociales básicas que se atienden.
+# Las claves de siempre (fundamentos, antecedentes, efecto, costo-beneficio, ambiental, agenda) no cambian: son los
+# marcadores del esquema LaTeX y de los proyectos ya escritos; las nuevas salen con su rótulo numerado, en su orden.
+# La exposición sigue siendo OPCIONAL parte por parte (asesor, 2026-10-05: «el contenido varía según el tipo de PL»).
 SECCIONES_PL: list[tuple[str, str, str, bool]] = [
     ("titulo", "Título de la ley", "formula", True),
     ("preliminar", "Título preliminar", "formula", False),
@@ -24,22 +36,33 @@ SECCIONES_PL: list[tuple[str, str, str, bool]] = [
     ("dct", "Disposiciones complementarias transitorias", "formula", False),
     ("dcm", "Disposiciones complementarias modificatorias", "formula", False),
     ("dcd", "Disposiciones complementarias derogatorias", "formula", False),
-    # La exposición de motivos es OPCIONAL parte por parte (asesor, 2026-10-05:
-    # «no necesariamente se sigue ese esquema, el contenido varía según el tipo
-    # de PL»): cada parte se renombra o se deja vacía; el PDF solo avisa si la
-    # exposición no tiene ninguna (proyecto_ley.maestro).
-    ("fundamentos", "Fundamentos de la propuesta", "exposicion", False),
-    ("antecedentes", "Antecedentes legislativos", "exposicion", False),
-    ("efecto", "Efecto de la vigencia de la norma sobre la legislación nacional", "exposicion", False),
+    # Lo que va tras el rótulo «EXPOSICIÓN DE MOTIVOS» y antes de la sección I, sin número (las siglas usadas, a qué
+    # requisitos responden los rótulos): el proyecto de salud del 2026-11 lo trae.
+    ("preambulo", "Nota preliminar (sin número)", "exposicion", False),
+    ("problema", "Planteamiento del problema público", "exposicion", False),
+    ("evidencia", "Evidencia que sustenta el problema", "exposicion", False),
+    ("objetivos", "Objetivos generales y específicos", "exposicion", False),
+    ("fundamentos", "Fundamentación de la iniciativa", "exposicion", False),
+    ("antecedentes", "Antecedentes legislativos, investigaciones y fuentes utilizadas", "exposicion", False),
+    ("sectores", "Sectores comprendidos", "exposicion", False),
+    ("efecto", "Normas que se modifican o derogan", "exposicion", False),
     ("costo-beneficio", "Análisis costo-beneficio", "exposicion", False),
+    ("ambiental", "Impacto ambiental", "exposicion", False),
     ("agenda", "Relación con la Agenda Legislativa y el Acuerdo Nacional", "exposicion", False),
-    ("ambiental", "Incidencia ambiental", "exposicion", False),
-    # No está en el esquema del ecosistema ni en el MTL 2021, pero el primer
-    # proyecto real (piloto 2026-10-01) la trae: «VI. Conclusión de la
-    # fundamentación». Opcional; se propone sumarla al esquema.
+    ("desc", "Derechos económicos, sociales y culturales a garantizar", "exposicion", False),
+    ("financiamiento", "Identificación expresa de la fuente de financiamiento", "exposicion", False),
+    ("necesidades", "Necesidades sociales básicas que se atienden", "exposicion", False),
+    # No está en el Reglamento, pero el primer proyecto real (piloto 2026-10-01) la trae: «Conclusión de la
+    # fundamentación». Opcional; el esquema del ecosistema la declara opcional desde el 2026-10-25.
     ("conclusion", "Conclusión de la fundamentación", "exposicion", False),
     ("comparativo", "Cuadro comparativo", "final", False),
+    # Los listados que la ley invoca (beneficiarios, víctimas, padrones): cada anexo, en hoja propia con su rótulo.
+    ("anexos", "Anexos", "final", False),
 ]
+
+# Las partes con que un proyecto NO nace: se añaden desde «Partes» cuando el proyecto las necesita (la nota preliminar,
+# la agenda, las tres de la Sentencia 158/2026 para un proyecto con gasto, la conclusión y los anexos).
+OPCIONALES_PL = frozenset({"preambulo", "agenda", "desc", "financiamiento", "necesidades", "conclusion", "anexos"})
 
 GRUPOS_PL = {
     "formula": "Fórmula legal",
@@ -66,6 +89,12 @@ FASES_PL: list[dict] = [
         "requisitos": [
             ("Problema público delimitado en una frase", "flujo de la entidad", "despacho"),
             ("Responsable y equipo asignados", "flujo de la entidad", "despacho"),
+            # 2026-12-01: en el PL-2026-010 la búsqueda de duplicados se hizo (cinco búsquedas, 66 halladas,
+            # 18 incluidas) y pasó dos días sin quedar escrita, porque el sitio donde se registra cuelga del
+            # proyecto y esa búsqueda ocurre antes de que el proyecto exista. Queda como requisito de la fase
+            # para que se pida, no como un trámite: el art. 107 manda rechazar de plano la iniciativa que
+            # copia otros proyectos, así que buscar antes no es orden, es defensa.
+            ("Búsqueda de duplicados registrada en la bitácora", f"{RCD}, art. 107", "despacho"),
         ],
     },
     {
@@ -85,6 +114,7 @@ FASES_PL: list[dict] = [
             ("Sumilla o título", f"{RCD}, art. 106 a"),
             ("Problema público, evidencia, objetivos generales y específicos y exposición de motivos fundamentada", f"{RCD}, art. 106 b"),
             ("Sectores comprendidos", f"{RCD}, art. 106 d"),
+            ("Cuadros y figuras con número, título y fuente (APA 7); las cifras, con su fuente primaria", "buena práctica (APA 7, caps. 7 y 8)", "buena_practica"),
             ("Normas que se modifican o derogan, con precisión de artículos", f"{RCD}, art. 106 e"),
             ("Análisis costo-beneficio: actores, efectos monetarios y no monetarios, impacto económico, presupuestal y ambiental", f"{RCD}, art. 106 f"),
             ("Relación con la Agenda Legislativa y el Acuerdo Nacional", "buena práctica (MTL 2021, cap. X)"),
@@ -96,9 +126,25 @@ FASES_PL: list[dict] = [
         "descripcion": "Revisión de forma, de técnica legislativa y de las causales de rechazo de plano.",
         "requisitos": [
             ("No crea ni aumenta gasto público", f"{RCD}, art. 107"),
-            ("Incluye la lista de beneficiarios, si corresponde", f"{RCD}, art. 107"),
-            ("No copia otros proyectos", f"{RCD}, art. 107"),
-            ("Técnica legislativa: estructura, numeración, disposiciones", "MTL 2021, caps. VI y X"),
+            # 2026-11-18: el proyecto de salud del asesor (REC-2026-00229) se diseña conforme a esta sentencia.
+            ("Si implica gasto en derechos sociales: coordinación con el Ejecutivo, fuente de financiamiento identificada, informe de "
+             "sostenibilidad fiscal pedido a las comisiones, gasto prioritario en necesidades básicas y desarrollo progresivo",
+             "Sentencia 158/2026 del Tribunal Constitucional (Exp. 00018-2023-PI/TC), f. 118.II"),
+            # 2026-11-30, leído el artículo: el inciso b es categórico («deben contener la lista de los beneficiarios»);
+            # el «cuando corresponda» del Reglamento es para el régimen penitenciario de las amnistías, no para la lista.
+            ("Incluye la lista de los beneficiarios (en las amnistías, con el régimen penitenciario de quienes beneficia)",
+             f"{RCD}, art. 107 b"),
+            ("No copia otros proyectos", f"{RCD}, art. 107 c"),
+            # El último párrafo del art. 107: lo que una ley expresa del Congreso exija para presentar una proposición
+            # se rechaza de plano igual que los requisitos del Reglamento.
+            ("Cumple los requisitos que alguna ley expresa del Congreso exija para esta materia", f"{RCD}, art. 107, último párrafo"),
+            # El art. 106, último párrafo, y el art. 137 remiten a «los criterios de calidad y técnica legislativa»: la
+            # forma no es un consejo. El verificador del Taller aplica las reglas mecánicas de la Guía rápida.
+            ("Técnica legislativa: estructura, numeración, disposiciones y lenguaje, pasadas por el verificador",
+             f"{RCD}, art. 106, último párrafo; MTL 2021, caps. VI y X"),
+            ("Autoevaluación del primer pilar del Índice de Calidad Legislativa: problema público con evidencia, objetivos, "
+             "análisis costo-beneficio, vínculo con políticas priorizadas y análisis del marco normativo",
+             "Manual de Calidad Legislativa (Congreso, 1.ª ed., 2025), IV.4"),
         ],
         "depende_de": ["redaccion"],
     },
@@ -123,10 +169,16 @@ FASES_PL: list[dict] = [
     },
     {
         "clave": "presentacion", "nombre": "Presentación y registro", "ambito": "interna",
-        "descripcion": "Se presenta en la mesa de partes de la Cámara; la Oficialía Mayor verifica los requisitos, lo registra con número y lo publica.",
+        "descripcion": "Se presenta por el Sistema de Trámite Documentario de la Cámara; la Oficialía Mayor verifica los "
+                       "requisitos, lo registra con número y lo publica.",
         "requisitos": [
-            ("Presentado en mesa de partes de la Cámara de Diputados, por medios virtuales", f"{RCD}, arts. 111 y 97"),
-            ("Constancia de registro y número del proyecto", f"{RCD}, art. 112"),
+            # 2026-11-30, de la «Guía rápida: Presentación de proposiciones legislativas»: la presentación es
+            # íntegramente digital por el Sistema de Trámite Documentario de la intranet, no por una mesa de partes.
+            ("Registrado en el Sistema de Trámite Documentario como «PROYECTO DE LEY», con el título, el autor principal, "
+             "los diputados adherentes y el directivo portavoz del grupo", f"{RCD}, arts. 111 y 97"),
+            ("Archivo principal y anexos adjuntos en el sistema, sin marcar su firma digital ahí (el PDF ya va firmado)",
+             "Guía rápida: Presentación de proposiciones legislativas (Congreso, 2026)", "buena_practica"),
+            ("Número de registro único y estado «ENVIADO» comprobado en el sistema", f"{RCD}, art. 112"),
         ],
         "depende_de": ["respaldo"],
     },
@@ -195,6 +247,7 @@ PLANTILLAS: dict[str, dict] = {
         "nombre": "Proyecto de ley",
         "prefijo": "PL",
         "secciones": SECCIONES_PL,
+        "opcionales": OPCIONALES_PL,
         "grupos": GRUPOS_PL,
         "fases": FASES_PL,
     },

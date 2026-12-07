@@ -10,10 +10,19 @@ framework y un constructor de maestro en latex/generador.py.)
 """
 
 from qillqasqa.config import config   # siglas y nombres de la bancada vienen del .env (P317)
+from qillqasqa.servicios.catalogos_legislativos import GRUPOS
+from qillqasqa.servicios.mociones import FORMULAS, NOMBRES_MOCION
 
 # Tipos de campo que entiende el formulario del frontend:
-#   texto | area | select | fecha
-_TRATAMIENTOS = ["Señor:", "Señora:", "Señorita:", "Señores:", "Señoras:"]
+#   texto | area | select | fecha | diputados (lista de diputados del directorio, uno por línea; 2026-10-26)
+# Ampliado el 2026-10-26 (Edison: «hay que ampliar el tratamiento, incluso con capacidad de poner otro»): la web deja
+# además escribir uno que no esté (componentes/CampoTratamiento.tsx).
+_TRATAMIENTOS = [
+    "Señor:", "Señora:", "Señorita:", "Señores:", "Señoras:",
+    "Doctor:", "Doctora:", "Ingeniero:", "Ingeniera:", "Licenciado:", "Licenciada:",
+    "Magíster:", "Abogado:", "Abogada:", "Profesor:", "Profesora:", "Arquitecto:", "Arquitecta:",
+    "Economista:", "Contador:", "Contadora:", "General:", "Coronel:", "Monseñor:", "Padre:",
+]
 
 # `destinatario_tratamiento` va como 'oculto' (no se pinta suelto) pero
 # CONSERVA sus opciones: el componente de destinatarios lo dibuja INLINE,
@@ -122,6 +131,17 @@ _CAMPOS_SOLICITUD = [
      "tipo": "copias", "opcional": True},
 ]
 
+# Declaración jurada (2026-11-18, Edison: «la solicitud con su declaración jurada»): título centrado, el cuerpo
+# (identificación, «declaro bajo juramento», lo declarado, la advertencia) y la firma; sin número impreso. El asunto
+# solo la identifica en la lista y en el nombre de la carpeta: no se imprime.
+_CAMPOS_DECLARACION = [
+    {"clave": "asunto", "etiqueta": "Asunto (para reconocerla; no se imprime)", "tipo": "texto"},
+    {"clave": "titulo", "etiqueta": "Título (vacío: «Declaración jurada»)", "tipo": "texto", "opcional": True},
+    {"clave": "fecha", "etiqueta": "Fecha", "tipo": "fecha", "ancho": "corto"},
+    {"clave": "anexo", "etiqueta": "Línea «Adj.» al pie",
+     "tipo": "oculto", "opcional": True, "seccion": "anexos"},
+]
+
 # Acta de sesión (órganos deliberantes): título + clase + órgano, cuerpo
 # con estaciones (encabezados → \estacion) y doble firma.
 _CAMPOS_ACTA = [
@@ -179,6 +199,27 @@ _CAMPOS_RECIBIDO = [
      "opcional": True},
 ]
 
+# Moción de orden del día (2026-10-26, Edison: «deben estar todas», las doce clases del STD). Un solo tipo: la clase
+# (`tipo_mocion`) elige lo que cita el proemio, las firmas mínimas, el pliego y el rótulo de la de saludo
+# (servicios/mociones.py). El cuerpo del editor son los CONSIDERANDOS; `acuerdo`, la parte resolutiva, un acuerdo por
+# línea (el marco los numera). El número oficial lo da la Cámara al recibirla: el MOC de Qillqa no se imprime.
+_CAMPOS_MOCION = [
+    {"clave": "tipo_mocion", "etiqueta": "Tipo de moción", "tipo": "select", "opciones": NOMBRES_MOCION},
+    {"clave": "asunto", "etiqueta": "Sumilla (es también el «Título» en el STD)", "tipo": "area"},
+    {"clave": "autores", "etiqueta": "Autor(es)", "tipo": "diputados"},
+    {"clave": "adherentes", "etiqueta": "Adherentes", "tipo": "diputados", "opcional": True},
+    {"clave": "grupo", "etiqueta": "Grupo parlamentario", "tipo": "select", "opciones": GRUPOS + ["Multipartidario"],
+     "opcional": True},
+    {"clave": "fecha", "etiqueta": "Fecha", "tipo": "fecha", "ancho": "corto"},
+    {"clave": "proemio", "etiqueta": "Presentación (vacía: la arma Qillqa con el artículo que corresponde)",
+     "tipo": "area", "opcional": True},
+    {"clave": "acuerdo", "etiqueta": "Acuerdos (uno por línea; Qillqa los numera: «PRIMERO.» o, en la de saludo, «Artículo Primero.-»)", "tipo": "area"},
+    {"clave": "pliego", "etiqueta": "Pliego interpelatorio (una pregunta por línea; «I. …» abre un eje)",
+     "tipo": "area", "opcional": True},
+    {"clave": "formula", "etiqueta": "Fórmula del acuerdo", "tipo": "select", "opciones": FORMULAS,
+     "opcional": True},
+]
+
 TIPOS: dict[str, dict] = {
     "oficio": {
         "codigo": "oficio",
@@ -200,13 +241,13 @@ TIPOS: dict[str, dict] = {
         "cuerpo_con_secciones": False,
         "campos": _CAMPOS_OFICIO_MULTIPLE,
     },
-    # Oficio múltiple de la BANCADA REGIONAL (espacio de coordinación
+    # Oficio múltiple de la BANCADA (un espacio de coordinación
     # parlamentaria multipartidario y bicameral). Identidad PROPIA de
     # serie declarada aquí y consumida por numero_completo()/
-    # generar_metadata(): siglas «BANCADA REGIONAL-CR», número de 3
+    # generar_metadata(): siglas SIGLAS_BANCADA del .env, número de 3
     # dígitos con «N.° » y «/» ante las siglas (impreso: «OFICIO MÚLTIPLE
-    # N.° 001-2026-2027/BANCADA REGIONAL-CR»); la caja del membrete dice
-    # «BANCADA REGIONAL» sin línea de cargo (metadata_extra) y NO se
+    # N.° 001-2026-2027/<SIGLAS_BANCADA>»); la caja del membrete dice
+    # NOMBRE_BANCADA sin línea de cargo (metadata_extra) y NO se
     # normalizan mayúsculas (destinatarios/asunto van en MAYÚSCULAS y
     # negrita a propósito). Las firmas son escaneos de los parlamentarios
     # de la bancada -> hand-LaTeX + origen 'framework' tras generar
@@ -228,14 +269,14 @@ TIPOS: dict[str, dict] = {
         "metadata_extra": {"autor": config.nombre_bancada, "cargo": ""},
         "normalizar": False,
     },
-    # Oficio SIMPLE de la BANCADA REGIONAL: gemelo del oficio_multiple_bancada
+    # Oficio SIMPLE de la BANCADA: gemelo del oficio_multiple_bancada
     # pero con serie PROPIA («OB») y tipodoc «Oficio» (no «Múltiple»), para los
     # oficios de la bancada dirigidos a UN solo destinatario. Su contador es
     # INDEPENDIENTE del de los múltiples (la numeración se lleva por `serie` en
     # `contadores`), así el simple arranca en «N.° 001» sin chocar con el OMB.
-    # Misma identidad visual de bancada (siglas «BANCADA REGIONAL-CR», «N.° »
-    # de 3 dígitos, «/» ante las siglas -> «OFICIO N.° 001-2026-2027/BANCADA
-    # REGIONAL-CR», caja del membrete «BANCADA REGIONAL» sin cargo, sin
+    # Misma identidad visual de bancada (siglas SIGLAS_BANCADA, «N.° »
+    # de 3 dígitos, «/» ante las siglas -> «OFICIO N.° 001-2026-2027/
+    # <SIGLAS_BANCADA>», caja del membrete NOMBRE_BANCADA sin cargo, sin
     # normalizar) y misma personalización A MANO + origen 'framework' tras
     # generar (§5/§7). Distinción pedida por Edison 2026-08-24: el oficio
     # simple de bancada numera aparte del oficio múltiple.
@@ -303,6 +344,18 @@ TIPOS: dict[str, dict] = {
         "cuerpo_con_secciones": False,
         "campos": _CAMPOS_SOLICITUD,
     },
+    # Solo del espacio personal (servicios/personal.py, 2026-11-18): el despacho no la ve en su lista de tipos.
+    "declaracion_jurada": {
+        "codigo": "declaracion_jurada",
+        "nombre": "Declaración jurada",
+        "serie": "DJ",
+        "clase": "declaracion-jurada",
+        "carpeta": "declaraciones_juradas",
+        "tipodoc": "Declaración jurada",
+        "cuerpo_con_secciones": False,
+        "campos": _CAMPOS_DECLARACION,
+        "solo_personal": True,
+    },
     "acta": {
         "codigo": "acta",
         "nombre": "Acta de sesión",
@@ -313,6 +366,17 @@ TIPOS: dict[str, dict] = {
         # El acta organiza su cuerpo en estaciones (encabezados).
         "cuerpo_con_secciones": True,
         "campos": _CAMPOS_ACTA,
+    },
+    "mocion": {
+        "codigo": "mocion",
+        "nombre": "Moción de orden del día",
+        "serie": "MOC",
+        "clase": "mocion",
+        "carpeta": "mociones",
+        "tipodoc": "Moción de orden del día",
+        # Los considerandos admiten subtítulos («I. Marco normativo»), como las mociones reales.
+        "cuerpo_con_secciones": True,
+        "campos": _CAMPOS_MOCION,
     },
     # --- Series propias de la entidad (M10 D5): el PDF se produce fuera y entra por «incorporar» ---
     "informe_sr": {
@@ -384,7 +448,11 @@ def tipo_config(codigo: str) -> dict:
 
 
 def lista_tipos() -> list[dict]:
-    """Datos que el frontend necesita para el selector y el formulario."""
+    """Datos que el frontend necesita para el selector y el formulario. Los del espacio personal (`solo_personal`) solo
+    dentro de él: el despacho no sabe que existen."""
+    from qillqasqa.servicios import personal
+
+    dentro = personal.en_espacio()
     return [
         {
             "codigo": t["codigo"],
@@ -395,4 +463,5 @@ def lista_tipos() -> list[dict]:
             "externo": bool(t.get("externo")),
         }
         for t in TIPOS.values()
+        if dentro or not t.get("solo_personal")
     ]

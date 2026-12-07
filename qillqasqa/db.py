@@ -25,8 +25,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from qillqasqa.config import url_base
 
-motor = create_async_engine(url_base(), pool_pre_ping=True)
+# lock_timeout (2026-10-24): una espera de bloqueo de más de dos minutos es un interbloqueo, no trabajo; falla esa
+# petición en vez de apilar las demás hasta agotar el pool (el incidente del candado de compilación).
+motor = create_async_engine(url_base(), pool_pre_ping=True,
+                            connect_args={"server_settings": {"lock_timeout": "120000"}} if url_base().startswith("postgresql+asyncpg") else {})
 SesionQillqasqa = async_sessionmaker(motor, expire_on_commit=False)
+
+# El espacio personal (2026-11-18, servicios/personal.py): lo personal se aparta en la RAÍZ, en cada consulta del ORM.
+from qillqasqa.servicios import personal as _personal  # noqa: E402
+
+_personal.instalar()
 
 
 async def obtener_sesion_qillqasqa() -> AsyncGenerator[AsyncSession, None]:
@@ -54,6 +62,20 @@ MIGRACIONES = (
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS expediente_entidad varchar(120) NOT NULL DEFAULT ''",
     "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS etiqueta varchar(160) NOT NULL DEFAULT ''",
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS oculto boolean NOT NULL DEFAULT false",
+    # Borrador privado (2026-10-29; servicios/visibilidad.py): nace en falso, nadie queda oculto de golpe.
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS privado boolean NOT NULL DEFAULT false",
+    # Del espacio personal (2026-11-18; servicios/personal.py): nace en falso, ningún documento cambia de dueño.
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false",
+    # Y lo que cuelga de un documento personal lleva su propia marca, puesta al crearse dentro del espacio personal.
+    *(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false" for t in (
+        "eventos", "adjuntos", "papelera_documentos", "versiones_documento", "documento_relaciones", "comentarios",
+        "asignaciones_documento", "relaciones", "actuaciones", "envios_documento", "colab_estado")),
+    "CREATE INDEX IF NOT EXISTS documentos_personal ON documentos (id) WHERE personal",
+    # Etiquetas del documento (2026-10-29; servicios/etiquetado.py).
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS etiquetas jsonb NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS etiquetas_apagadas jsonb NOT NULL DEFAULT '[]'::jsonb",
+    # Los contactos vinculados a mano a cada destinatario (2026-10-30; servicios/matriz.py).
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS vinculos jsonb NOT NULL DEFAULT '{}'::jsonb",
     # Control de concurrencia del contenido (2026-09-14): ver modelos_qillqasqa.Documento.version_contenido.
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS version_contenido integer NOT NULL DEFAULT 0",
     # La exposición de motivos es opcional parte por parte (2026-10-05; servicios/proyectos_plantillas.py).
@@ -61,6 +83,9 @@ MIGRACIONES = (
     "AND clave IN ('fundamentos', 'antecedentes', 'efecto', 'costo-beneficio')",
     # Documentos relacionados: destino_id NULL = documento externo, con sus columnas.
     "ALTER TABLE documento_relaciones ALTER COLUMN destino_id DROP NOT NULL",
+    # Bitácora: usuario_id NULL = lo hizo el sistema (2026-12-07; modelos.Evento). La caducidad diaria de la Mesa de
+    # Partes anota sin usuario y la columna era NOT NULL: la anotación se perdía tras ocho reintentos.
+    "ALTER TABLE eventos ALTER COLUMN usuario_id DROP NOT NULL",
     *(f"ALTER TABLE documento_relaciones ADD COLUMN IF NOT EXISTS {c}" for c in (
         "externo_numero varchar(120) NOT NULL DEFAULT ''", "externo_tipo varchar(60) NOT NULL DEFAULT ''",
         "externo_institucion varchar(300) NOT NULL DEFAULT ''", "externo_fecha varchar(20) NOT NULL DEFAULT ''",
@@ -84,6 +109,9 @@ MIGRACIONES = (
     "ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS eliminado_por integer",
     *(f"ALTER TABLE proyecto_secciones ADD COLUMN IF NOT EXISTS {c}" for c in (
         "borrador jsonb", "borrador_en timestamptz", "borrador_por integer", "colab_gen integer NOT NULL DEFAULT 0")),
+    # Partes apagadas (2026-12-02; modelos.ProyectoSeccion.apagada): nace en falso, ninguna parte
+    # deja de imprimirse de golpe en los proyectos que ya existen.
+    "ALTER TABLE proyecto_secciones ADD COLUMN IF NOT EXISTS apagada boolean NOT NULL DEFAULT false",
     *(f"ALTER TABLE documentos ADD COLUMN IF NOT EXISTS {c}" for c in (
         "colaboracion boolean NOT NULL DEFAULT false", "colab_gen integer NOT NULL DEFAULT 0", "borrador jsonb",
         "borrador_en timestamptz", "borrador_por integer")),
@@ -93,13 +121,33 @@ MIGRACIONES = (
     "ALTER TABLE proyecto_archivos ADD COLUMN IF NOT EXISTS sha256 varchar(64) NOT NULL DEFAULT ''",
     "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS sha256 varchar(64)",
     "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS huella_impresa varchar(90)",
+    # Cuándo recibió la entidad el documento, según su cargo (2026-10-26): de ahí corre el plazo, no del día de subida.
+    "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS fecha_recepcion varchar(10) NOT NULL DEFAULT ''",
+    # Por dónde se entregó (2026-10-26): mesa de partes, correo, WhatsApp o en persona; solo la mesa da expediente.
+    "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS medio varchar(20) NOT NULL DEFAULT ''",
+    # El expediente de cada cargo (2026-11-12): el destinatario y cada copia tienen el suyo.
+    "ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS expediente varchar(120) NOT NULL DEFAULT ''",
     "ALTER TABLE proyecto_archivos ADD COLUMN IF NOT EXISTS huella varchar(90) NOT NULL DEFAULT ''",
     "ALTER TABLE proyecto_archivos ADD COLUMN IF NOT EXISTS base_id integer",
     "CREATE INDEX IF NOT EXISTS actuaciones_entidad_fecha ON actuaciones (entidad, fecha)",
+    # La ruta dentro de la entidad (2026-11-07): oficina, funcionario, código de seguimiento y enlace de consulta.
+    "ALTER TABLE actuaciones ADD COLUMN IF NOT EXISTS oficina varchar(300) NOT NULL DEFAULT ''",
+    "ALTER TABLE actuaciones ADD COLUMN IF NOT EXISTS funcionario varchar(300) NOT NULL DEFAULT ''",
+    "ALTER TABLE actuaciones ADD COLUMN IF NOT EXISTS codigo varchar(120) NOT NULL DEFAULT ''",
+    "ALTER TABLE actuaciones ADD COLUMN IF NOT EXISTS enlace varchar(500) NOT NULL DEFAULT ''",
+    "ALTER TABLE actuaciones ADD COLUMN IF NOT EXISTS destino varchar(300) NOT NULL DEFAULT ''",
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS plazo_legal jsonb NOT NULL DEFAULT '{}'::jsonb",
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS estado_compilacion jsonb NOT NULL DEFAULT '{}'::jsonb",
     # El nombre viejo sale de los datos (2026-10-22, fase 10.4; propuesta §8.9): idempotente, al arrancar; el corte lo aplica
     # sobre los datos de producción y su vuelta atrás es restaurar el respaldo del corte.
+    # Emisores (2026-10-29, servicios/emisores.py): quién emite y el número tal como se imprimió. La unicidad del
+    # número pasa a incluir la serie (cada emisor numera aparte con el mismo tipo): el índice nuevo es más laxo que la
+    # restricción vieja, así que se crea sin riesgo sobre los datos existentes, y después se quita la vieja.
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS emisor_id integer",
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS numero_impreso varchar(160)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS documentos_tipo_serie_numero "
+    "ON documentos (despacho_id, tipo, serie, periodo, numero)",
+    "ALTER TABLE documentos DROP CONSTRAINT IF EXISTS documentos_despacho_id_tipo_periodo_numero_key",
     "UPDATE documentos SET origen = 'qillqa' WHERE origen = 'sgdp'",
     "UPDATE proyecto_fuentes SET clave_externa = 'qillqa:' || substr(clave_externa, 6) WHERE clave_externa LIKE 'sgdp:%'",
 )
@@ -232,6 +280,14 @@ async def preparar(_anfitrion=None) -> None:
             await conexion.execute(text(TRAER_AJUSTES))   # en la misma base: sus ajustes, una vez
         await _una_vez(conexion)
     await sembrar_contadores()
+    from qillqasqa.servicios import emisores
+
+    async with SesionQillqasqa() as sesion:
+        await emisores.recargar(sesion, crear_principal=True)
+    from qillqasqa.servicios import etiquetado
+
+    async with SesionQillqasqa() as sesion:
+        await etiquetado.sembrar(sesion)
 
 
 async def separar(aplicar: bool = False) -> dict:

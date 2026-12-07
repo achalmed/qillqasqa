@@ -1,0 +1,20 @@
+%% =====================================================================
+%%  structures/hoja/structure.tex  --  Esqueleto de la hoja del despacho
+%% ---------------------------------------------------------------------
+%%     TITULO      (opcional; centrado, negrita, como se escribio)
+%%     … el texto, tal como se escribio …
+%%
+%%  Guardia anti doble carga; sin @.
+%% =====================================================================
+\ifcsname despachoEstructuraHoja\endcsname
+  \expandafter\endinput
+\fi
+\expandafter\def\csname despachoEstructuraHoja\endcsname{cargada}
+
+%% --- Titulo (centrado, en negrita; respeta las mayusculas escritas) --
+\newcommand{\titulohoja}[1]{%
+  \begin{center}%
+    {\large\textbf{#1}}%
+  \end{center}%
+  \par\vspace{0.6\baselineskip}%
+}

@@ -142,7 +142,7 @@ export default function DialogoPegarSemana({ abierto, s, alCerrar, recargar, tex
                 <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Typography variant="caption" sx={{ fontWeight: 700, color: 'primary.main' }}>{a.ref}</Typography>
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>{texto(a.datos.titulo)}</Typography>
-                  <Chip size="small" label={a.estado === 'nuevo' ? 'nueva' : 'ya está'} sx={{ height: 18, fontSize: 10.5 }} />
+                  <Chip size="small" label={a.estado === 'nuevo' ? 'nueva' : 'ya está'} sx={{ height: 18, fontSize: 11 }} />
                 </Box>
                 <Typography variant="caption" color="text.secondary">
                   {[a.datos.fecha && fechaLarga(texto(a.datos.fecha)), a.datos.hora_inicio && `${texto(a.datos.hora_inicio)}${a.datos.hora_fin ? `–${texto(a.datos.hora_fin)}` : ''}`, a.datos.distrito, a.datos.tipo, a.datos.sector].filter(Boolean).map(texto).join(' · ')}
@@ -154,7 +154,7 @@ export default function DialogoPegarSemana({ abierto, s, alCerrar, recargar, tex
               <>
                 <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Typography variant="caption" sx={{ fontWeight: 700, color: 'primary.main' }}>{p.ref} · {p.actividad_ref || 'sin actividad'}</Typography>
-                  <Chip size="small" label={p.estado === 'nuevo' ? 'nuevo' : 'ya está'} sx={{ height: 18, fontSize: 10.5 }} />
+                  <Chip size="small" label={p.estado === 'nuevo' ? 'nuevo' : 'ya está'} sx={{ height: 18, fontSize: 11 }} />
                 </Box>
                 <Typography variant="body2">{texto(p.datos.pedido)}</Typography>
                 <Typography variant="caption" color="text.secondary">

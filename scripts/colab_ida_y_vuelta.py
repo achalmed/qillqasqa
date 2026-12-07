@@ -3,7 +3,7 @@
 Toma de la base (solo LECTURA) todo el texto TipTap que existe —las partes de los proyectos con
 cada versión guardada y el cuerpo de cada documento nacido en Qillqa— y lo pasa por el mismo
 transformador del servidor de colaboración (web/colab/ida_y_vuelta.ts): JSON → Yjs → JSON.
-Criterios del diseño (docs/plataforma/fase-5-edicion-simultanea.md §6):
+Criterios (los de la ida y vuelta exacta, `../qillqa/docs/arquitectura.md §14`):
 
   1. el documento de vuelta es idéntico al original tal como los ve el editor al cargarlos
      (Yjs no guarda atributos que valen null; ProseMirror los repone con su valor por omisión);

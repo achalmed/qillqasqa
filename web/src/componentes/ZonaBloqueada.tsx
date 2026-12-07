@@ -15,10 +15,13 @@
 //     acción nativa, para que no se active ni se abra.
 //   · los campos de texto que se tocan quedan `readOnly` mientras dure el
 //     bloqueo (se pueden seleccionar, no escribir; en el celular, sin teclado).
+// Lo marcado `data-zona-libre` queda fuera del bloqueo: consulta que no cambia el documento (los accesos al directorio
+// del destinatario, 2026-10-28).
 // Si algo escapara (p. ej. la composición del teclado del celular en un
 // cuadro de anexos), Guardar y Vista previa siguen bloqueados en el editor.
-import { useEffect, useRef, type ReactNode } from 'react'
+import { createContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
+import Snackbar from '@mui/material/Snackbar'
 
 const CONTROLES = [
   'button', 'a[href]', 'label', 'summary', 'select',
@@ -36,11 +39,19 @@ const AISLAR = [
 const PUNTERO = new Set(['pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'touchend'])
 const TECLAS_QUE_ACTIVAN = new Set([' ', 'Enter', 'ArrowUp', 'ArrowDown'])
 
+const libre = (e: Event) => e.target instanceof Element && e.target.closest('[data-zona-libre]') !== null
 const esTexto = (t: EventTarget | null): t is HTMLInputElement | HTMLTextAreaElement =>
   t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !t.matches(CONTROLES))
 
+/** ¿La zona está en solo lectura? Lo leen las acciones que cambian el documento desde una ventana encima (que se abre
+ *  en un portal, fuera de la zona y de sus escuchas): poner a un contacto como destinatario o como copia (2026-10-31). */
+export const ZonaBloqueadaActiva = createContext(false)
+
 export default function ZonaBloqueada({ activo, children }: { activo: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Un toque sobre un control bloqueado se explica (2026-11-13): en el celular, que no pasara nada se leía como
+  // «los toques no funcionan».
+  const [aviso, setAviso] = useState(false)
   useEffect(() => {
     const zona = ref.current
     if (!zona || !activo) return
@@ -52,16 +63,19 @@ export default function ZonaBloqueada({ activo, children }: { activo: boolean; c
       }
     }
     const cancelar = (e: Event) => {
+      if (libre(e)) return
       e.preventDefault()
       e.stopPropagation()
     }
     const aislar = (e: Event) => {
+      if (libre(e)) return
       e.stopPropagation()
       const t = e.target
       if (e.type === 'focusin' || e.type === 'pointerdown' || e.type === 'touchstart') soloLectura(t)
       const control = t instanceof Element && t.closest(CONTROLES)
       if (!control) return
       if (PUNTERO.has(e.type)) e.preventDefault()
+      if (e.type === 'click') setAviso(true)
       else if (e.type === 'keydown' && TECLAS_QUE_ACTIVAN.has((e as KeyboardEvent).key)) e.preventDefault()
     }
     CANCELAR.forEach((tipo) => zona.addEventListener(tipo, cancelar, true))
@@ -80,9 +94,10 @@ export default function ZonaBloqueada({ activo, children }: { activo: boolean; c
       aria-readonly={activo || undefined}
       // Los botones de la zona se ven apagados: parecían activos y no respondían
       // (Edison 2026-10-06, Anexos de un firmado). El texto sigue legible.
-      sx={activo ? { '& button, & [role="button"], & .MuiChip-clickable': { opacity: 0.4, cursor: 'not-allowed' } } : undefined}
+      sx={activo ? { '& :is(button, [role="button"], .MuiChip-clickable):not([data-zona-libre] *)': { opacity: 0.4, cursor: 'not-allowed' } } : undefined}
     >
-      {children}
+      <ZonaBloqueadaActiva.Provider value={activo}>{children}</ZonaBloqueadaActiva.Provider>
+      <Snackbar open={aviso} autoHideDuration={2500} onClose={() => setAviso(false)} message="Documento firmado: solo se puede leer y copiar" anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} sx={{ bottom: { xs: 'calc(80px + env(safe-area-inset-bottom, 0px))', sm: 24 } }} />
     </Box>
   )
 }

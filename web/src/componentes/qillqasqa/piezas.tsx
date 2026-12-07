@@ -2,7 +2,8 @@
  * Las piezas del anfitrión que Gestión documental, Proyectos de ley y la Semana pintan (Qillqasqa Q6b-2e, 2026-10-21),
  * con sus tipos, como las de la Mesa de Partes (`componentes/entradas/piezas.tsx`): el directorio (autocompletar y
  * agregar), la tabla del pegado y los botones del prompt, las actuaciones del seguimiento, quién más está (presencia),
- * la mesa de partes virtual, OpenProject, el visor completo, la Mediateca y la Agenda de un documento.
+ * la mesa de partes virtual, OpenProject, el visor completo, la Mediateca, la Agenda de un documento y los accesos al
+ * directorio del destinatario (su ficha, su organigrama y la persona en una ventana sobre el documento).
  * Las da Qillqa por nombre (`<Pieza>` de Tiqsi web); sola, no están: el destinatario se escribe a mano y lo demás no
  * aparece.
  */
@@ -11,6 +12,7 @@ import TextField from '@mui/material/TextField'
 import { Pieza, hayPieza, type ArchivoVisor } from '@qillqa/tiqsi'
 import type { Eleccion, FotoElegida, Persona, RefDir } from './apoyo'
 import type { PegadoAplicado, RespuestaPegado } from './pegar'
+import type { Como, PersonaDirectorio, Por } from '../../viasDestinatario'
 
 // --- el directorio ---------------------------------------------------------------------------------------------------
 
@@ -24,6 +26,8 @@ export interface PropsAutocompletado {
   /** Texto pegado de varias líneas (un bloque de destinatario): true si lo repartió. */
   alPegar?: (texto: string) => boolean
   sx?: object
+  /** Solo personas o solo instituciones (2026-11-12). Un anfitrión anterior ofrece las dos. */
+  solo?: 'personas' | 'instituciones'
 }
 
 /** Sin el directorio (sola), el destinatario se escribe como texto libre. */
@@ -47,6 +51,26 @@ export function DialogoAgregarDirectorio(props: {
   return <Pieza pieza="directorio.DialogoAgregar" {...props} />
 }
 
+/** Una pestaña propia en la ventana del directorio del destinatario (Gestión documental: otros documentos con esa
+ *  institución). `institucion` es la ficha del directorio que se está mirando. */
+export interface PestanaDirectorio {
+  clave: string
+  etiqueta: string
+  icono?: ReactNode
+  contenido: (contexto: { institucion: { id: number; nombre: string; siglas: string } | null; cerrar: () => void }) => ReactNode
+}
+
+/** Bajo «Institución o entidad del destinatario» (2026-10-28): lo que el directorio sabe del destinatario, en una
+ *  ventana encima del documento. Sin nada conocido, o sola, no se pinta. `vertical`: una pastilla por renglón, en la
+ *  columna izquierda de la ficha. */
+export function AccesosDirectorio(props: {
+  institucion: string; persona?: string; extras?: PestanaDirectorio[]; vertical?: boolean
+  /** Desde la ficha del destinatario, poner a un contacto relacionado como destinatario o como copia (2026-10-31). */
+  alUsar?: (p: PersonaDirectorio, por: Por, como: Como) => void
+}) {
+  return <Pieza pieza="directorio.Accesos" {...props} />
+}
+
 // --- el pegado y el seguimiento --------------------------------------------------------------------------------------
 
 export interface PropsPegarResultado<P> {
@@ -68,7 +92,7 @@ export function PegarResultado<P = Record<string, unknown>>(props: PropsPegarRes
 }
 
 /** Copiar o descargar el prompt institucional de un formato. */
-export function BotonesPrompt(props: { tipo: string; compacto?: boolean; soloCopiar?: boolean }) {
+export function BotonesPrompt(props: { tipo: string; compacto?: boolean; soloCopiar?: boolean; soloDescargar?: boolean }) {
   return <Pieza pieza="pegado.BotonesPrompt" {...props} />
 }
 
@@ -130,4 +154,21 @@ export function BotonAgendaDocumento(props: {
   alAvisar?: (tipo: 'success' | 'error' | 'info', texto: string) => void
 }) {
   return <Pieza pieza="tareas.BotonAgendaDocumento" {...props} />
+}
+
+// --- Yachay --------------------------------------------------------------------------------------------------------
+
+/** ¿Está la ficha breve de una norma de Yachay? (la da el anfitrión con Yachay; sola, no). */
+export const hayVistazoNorma = (): boolean => hayPieza('normas.Vistazo')
+
+/** Una norma citada en una ventana sobre el documento (2026-11-14): su vigencia, sus estudios, cuadernos y análisis,
+ *  «Ver la ficha completa» y «Armar un estudio». `antesDeSalir` guarda lo escrito antes de ir a Yachay. */
+export function VistazoNorma(props: {
+  clave: string
+  abierto: boolean
+  alCerrar: () => void
+  alerta?: { estado: string; texto: string } | null
+  antesDeSalir?: () => Promise<unknown> | void
+}) {
+  return <Pieza pieza="normas.Vistazo" {...props} />
 }

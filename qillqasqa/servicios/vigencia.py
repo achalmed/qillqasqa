@@ -49,11 +49,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import event, or_, select
+from sqlalchemy import delete, event, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from qillqasqa.modelos import Adjunto, Documento
+from qillqasqa.modelos import Adjunto, Documento, FirmadoRetirado
 from tiqsi.puertos import Usuario
 
 log = logging.getLogger(__name__)
@@ -116,9 +116,13 @@ def campos_impresos(campos: dict | None, adjuntos: list[str]) -> dict:
     vacíos (un `anexo_cuerpo: ''` que el editor manda y antes no estaba no es
     un cambio) y con los adjuntos resueltos (escritos + archivos) en lugar de
     la lista cruda de `campos.anexo`."""
+    from qillqasqa.servicios.destinatario_vinculo import CLAVES as VINCULO
+
+    # Los números del Directorio del destinatario (2026-11-12) no se imprimen: elegir del Directorio al mismo
+    # destinatario no cambia lo firmado.
     salida = {
         k: v for k, v in (campos or {}).items()
-        if not k.startswith("_") and k != "anexo" and not _vacio(v)
+        if not k.startswith("_") and k != "anexo" and k not in VINCULO and not _vacio(v)
     }
     impresos = adjuntos_impresos(adjuntos)
     if impresos:
@@ -327,11 +331,63 @@ async def firmado_vigente(sesion: AsyncSession, doc: Documento) -> Adjunto | Non
     ).scalars().first()
 
 
+# --- Firmados retirados a propósito (2026-12-03) -----------------------------------------------
+# Quitar el firmado es el paso normal para corregir un documento ya firmado y volver a firmarlo. Pero el archivo
+# sigue en la carpeta sincronizada de quien lo trajo, y la importación automática (api/sync.py) solo se defiende de
+# los duplicados por SHA: borrado el adjunto, ese mismo PDF vuelve a parecer un firmado nuevo y reingresa en la
+# siguiente sincronización. Por eso el SHA de lo quitado se RECUERDA: `modelos.FirmadoRetirado`.
+
+
+async def retirar_firmado(
+    sesion: AsyncSession, doc: Documento, adj: Adjunto, usuario: Usuario | None = None
+) -> str | None:
+    """Anota que este firmado se quitó a propósito. Se llama ANTES de mover el archivo a ``anulados/``: si el
+    adjunto no tenía SHA guardado, hay que calcularlo donde todavía está. Devuelve el SHA anotado, o None."""
+    sha = await asegurar_sha(doc, adj)
+    if not sha:
+        return None
+    ya = (await sesion.execute(
+        select(FirmadoRetirado.id).where(
+            FirmadoRetirado.documento_id == doc.id, FirmadoRetirado.sha256 == sha
+        ).limit(1)
+    )).first()
+    if not ya:
+        sesion.add(FirmadoRetirado(
+            documento_id=doc.id, sha256=sha, nombre=adj.nombre_original or "",
+            retirado_por=getattr(usuario, "id", None),
+        ))
+    return sha
+
+
+async def retiro_de(sesion: AsyncSession, doc: Documento, sha: str | None) -> FirmadoRetirado | None:
+    """¿Este archivo es un firmado que ya se quitó de este documento? El más reciente, o None."""
+    if not sha:
+        return None
+    return (await sesion.execute(
+        select(FirmadoRetirado).where(
+            FirmadoRetirado.documento_id == doc.id, FirmadoRetirado.sha256 == sha
+        ).order_by(FirmadoRetirado.id.desc())
+    )).scalars().first()
+
+
+async def levantar_retiro(sesion: AsyncSession, doc: Documento, sha: str | None) -> bool:
+    """Deja de estar retirado: lo pide una persona al subir ese mismo archivo A MANO desde la pantalla del
+    documento (se quitó por error, o se decidió volver a él). Devuelve si había algo que levantar."""
+    if not sha:
+        return False
+    r = await sesion.execute(delete(FirmadoRetirado).where(
+        FirmadoRetirado.documento_id == doc.id, FirmadoRetirado.sha256 == sha
+    ))
+    return bool(r.rowcount)
+
+
 async def cargos_vigentes(sesion: AsyncSession, doc: Documento) -> list[Adjunto]:
     return list(
         (
             await sesion.execute(
-                select(Adjunto).where(Adjunto.documento_id == doc.id, Adjunto.categoria == "recepcion")
+                # Los de las copias también (2026-11-08): sellan la misma versión firmada.
+                select(Adjunto).where(Adjunto.documento_id == doc.id,
+                                      Adjunto.categoria.in_(("recepcion", "recepcion_copia")))
                 .order_by(Adjunto.id)
             )
         ).scalars().all()
@@ -426,7 +482,7 @@ async def estado_firma(sesion: AsyncSession, doc: Documento) -> dict:
 # solo armó el oficio y el adjunto; que pregunte qué documentos considerar»). De fábrica, los adjuntos
 # generales; quien arma puede quitar alguno y sumar cargos de recepción y archivos de respuesta. La
 # elección queda en el manifiesto (`seleccion`) y la vigencia se calcula contra ella.
-CATEGORIAS_EXTRA = ("recepcion", "respuesta")
+CATEGORIAS_EXTRA = ("recepcion", "recepcion_copia", "respuesta")
 
 
 def normalizar_seleccion(datos: dict | None) -> dict:

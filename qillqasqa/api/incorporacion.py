@@ -39,6 +39,7 @@ async def incorporar(
     campos: str = Form("{}"),
     motivo: str = Form(""),
     archivo: UploadFile | None = File(None),
+    emisor_id: int | None = Form(None),
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
@@ -65,7 +66,7 @@ async def incorporar(
         incorporacion.validar_pdf(contenido, nombre_origen)
     doc = await incorporacion.incorporar(
         sesion, usuario, tipo, numero, _campos_de(campos), contenido,
-        nombre_origen=nombre_origen, motivo=motivo,
+        nombre_origen=nombre_origen, motivo=motivo, emisor_id=emisor_id,
     )
     return {
         "id": doc.id,

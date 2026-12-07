@@ -19,6 +19,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from qillqasqa.latex.hoja import completar_tabla
+
 ALINEACION = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}
 
 
@@ -102,7 +104,13 @@ class _Escritor:
             if attrs.get("textAlign") in ALINEACION:
                 p.alignment = ALINEACION[attrs["textAlign"]]
             sangria = attrs.get("sangria")
-            if sangria and not estilo_lista:
+            if sangria and not estilo_lista and attrs.get("sangriaTipo") == "ambos":
+                # Cita (2026-11-16): entra lo mismo por los dos lados, en los pasos de 0,75 cm del PDF.
+                try:
+                    p.paragraph_format.left_indent = p.paragraph_format.right_indent = Cm(0.75 * float(sangria))
+                except (TypeError, ValueError):
+                    pass
+            elif sangria and not estilo_lista:
                 try:
                     p.paragraph_format.first_line_indent = Cm(1.25 * float(sangria))
                 except (TypeError, ValueError):
@@ -112,7 +120,12 @@ class _Escritor:
             p = self.doc.add_heading(level=min(max(nivel, 1), 4))
             self._runs(p, n.get("content") or [])
         elif t in ("bulletList", "orderedList"):
-            estilo = "List Bullet" if t == "bulletList" else "List Number"
+            base = "List Bullet" if t == "bulletList" else "List Number"
+            # Word numera por nivel con estilos propios («List Number 2»): sin esto, una lista dentro
+            # de otra salía al ras de la primera (2026-11-28, como en el PDF).
+            estilo = base if nivel_lista < 1 else f"{base} {min(nivel_lista + 1, 5)}"
+            if estilo != base and estilo not in self.doc.styles:
+                estilo = base
             for item in n.get("content") or []:
                 for k, hijo in enumerate(item.get("content") or []):
                     if hijo.get("type") == "paragraph":
@@ -120,6 +133,8 @@ class _Escritor:
                     else:
                         self.bloque(hijo, nivel_lista + 1)
         elif t == "table":
+            # Con lo que calcula la hoja (número de orden, subtotales, totales, formatos), como en el PDF.
+            n = completar_tabla(n)
             filas = [f for f in (n.get("content") or []) if f.get("type") == "tableRow"]
             if not filas:
                 return
@@ -150,6 +165,30 @@ class _Escritor:
             titulo = attrs.get("titulo") or attrs.get("alt") or "Fotografía"
             p = self.doc.add_paragraph(f"[{titulo}]")
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        elif t == "grafico":
+            # El Word no dibuja TikZ (2026-11-18): la figura va como su cuadro de datos, con su título y su fuente, para
+            # que quien la reciba pueda rehacerla; el PDF la dibuja.
+            from qillqasqa.latex import grafico
+
+            d = grafico.leer(attrs)
+            p = self.doc.add_paragraph()
+            p.add_run("Figura. ").bold = True
+            p.add_run(d["titulo"]).italic = True
+            cab, filas = grafico.datos_planos(attrs)
+            tabla = self.doc.add_table(rows=len(filas) + 1, cols=len(cab))
+            tabla.style = "Table Grid"
+            for j, c in enumerate(cab):
+                tabla.cell(0, j).text = c
+                for r in tabla.cell(0, j).paragraphs[0].runs:
+                    r.bold = True
+            for i, fila in enumerate(filas, start=1):
+                for j, c in enumerate(fila[: len(cab)]):
+                    tabla.cell(i, j).text = c
+            for etiqueta, texto in (("Fuente: ", d["fuente"]), ("Nota. ", d["nota"])):
+                if texto:
+                    q = self.doc.add_paragraph()
+                    q.add_run(etiqueta).italic = etiqueta.startswith("Nota")
+                    q.add_run(texto)
         elif n.get("content"):
             for hijo in n["content"]:
                 self.bloque(hijo, nivel_lista)
@@ -234,10 +273,21 @@ def documento_a_docx(campos: dict | None, cuerpo: dict | None, *, titulo: str = 
                     for r in p.runs:
                         r.bold = True
         doc.add_paragraph("Presente.-")
+    estilo_a = c.get("fmt_asunto_estilo") == "A"
     for clave, rotulo in (("asunto", "ASUNTO"), ("sumilla", "ASUNTO"), ("referencia", "REFERENCIA")):
         if c.get(clave):
             p = doc.add_paragraph()
-            p.add_run(f"{rotulo}: ").bold = True
+            if estilo_a:
+                p.add_run(f"{rotulo}: ").bold = True
+            else:
+                # Estilo B (2026-11-16), como el PDF: «Asunto» desde el margen, «:» al final de una columna de
+                # 3,6 cm y el texto con las líneas siguientes bajo su primera letra.
+                p.paragraph_format.left_indent = Cm(3.6)
+                p.paragraph_format.first_line_indent = Cm(-3.6)
+                p.paragraph_format.tab_stops.add_tab_stop(Cm(3.3))
+                p.paragraph_format.tab_stops.add_tab_stop(Cm(3.6))
+                p.add_run(rotulo.capitalize()).bold = True
+                p.add_run("\t:\t").bold = True
             p.add_run(str(c[clave]).replace("\n", "; "))
     escritor = _Escritor(doc, _letra_pt(c))
     for n in (cuerpo or {}).get("content") or []:

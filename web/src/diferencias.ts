@@ -121,13 +121,69 @@ export function compararTextos(antes: string, despues: string): Trozo[] {
   return unidos
 }
 
+/** Una fila de la vista en dos paneles: la línea de antes, a la izquierda, y la
+ * de después, a la derecha, cada una con sus palabras marcadas; `null` donde ese
+ * lado no tiene línea (la línea entera se agregó o se quitó). */
+export type FilaComparada = { izquierda: Trozo[] | null; derecha: Trozo[] | null }
+
+/** Funde los trozos vecinos del mismo tipo: Myers devuelve una pieza por paso. */
+function fundir(trozos: Trozo[]): Trozo[] {
+  const unidos: Trozo[] = []
+  for (const t of trozos) {
+    const ultimo = unidos[unidos.length - 1]
+    if (ultimo && ultimo.tipo === t.tipo) ultimo.texto += t.texto
+    else if (t.texto) unidos.push({ ...t })
+  }
+  return unidos
+}
+
+/** Las mismas diferencias, pero en dos paneles (2026-11-28, «esto debe mostrarse
+ * en dos paneles»): una fila por línea, la de antes con lo que se quitó y la de
+ * después con lo que se agregó. Dentro de un bloque cambiado, la línea i de un
+ * lado se coteja con la i del otro —la vista partida de GitHub— y se marcan las
+ * palabras; la que no tiene pareja deja el otro lado en blanco. */
+export function compararEnFilas(antes: string, despues: string): FilaComparada[] {
+  const lineas = (t: string) => (t ? t.split('\n') : [])
+  const piezas = (t: string) => t.match(/\s*\S+|\s+/g) ?? []
+  const filas: FilaComparada[] = []
+  let quitadas: string[] = []
+  let puestas: string[] = []
+  const cerrarBloque = () => {
+    for (let i = 0; i < Math.max(quitadas.length, puestas.length); i++) {
+      const a = i < quitadas.length ? quitadas[i] : null
+      const b = i < puestas.length ? puestas[i] : null
+      if (a !== null && b !== null) {
+        const trozos = fundir(myers(piezas(a), piezas(b)))
+        filas.push({ izquierda: trozos.filter((t) => t.tipo !== 'agregado'), derecha: trozos.filter((t) => t.tipo !== 'quitado') })
+      } else if (a !== null) filas.push({ izquierda: [{ tipo: 'quitado', texto: a }], derecha: null })
+      else if (b !== null) filas.push({ izquierda: null, derecha: [{ tipo: 'agregado', texto: b }] })
+    }
+    quitadas = []
+    puestas = []
+  }
+  for (const t of myers(lineas(antes), lineas(despues))) {
+    if (t.tipo === 'quitado') quitadas.push(t.texto)
+    else if (t.tipo === 'agregado') puestas.push(t.texto)
+    else {
+      cerrarBloque()
+      filas.push({ izquierda: [{ tipo: 'igual', texto: t.texto }], derecha: [{ tipo: 'igual', texto: t.texto }] })
+    }
+  }
+  cerrarBloque()
+  return filas
+}
+
 export type CambioCampo = { clave: string; antes: string; despues: string }
 
 /** Campos del formulario que cambiaron (los del formato, `fmt_*`, aparte). */
+// Los números del Directorio que guarda el destinatario (2026-11-12, viasDestinatario.ts): no son datos que se lean en el
+// documento; su cambio ya se ve en el nombre o la entidad.
+const OCULTOS = /^destinatario_(persona|institucion)_(id|texto)$/
+
 export function camposCambiados(antes: Record<string, unknown> = {}, despues: Record<string, unknown> = {}): CambioCampo[] {
   const texto = (v: unknown) => (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v))
   return [...new Set([...Object.keys(antes), ...Object.keys(despues)])]
-    .filter((c) => texto(antes[c]) !== texto(despues[c]))
+    .filter((c) => !OCULTOS.test(c) && texto(antes[c]) !== texto(despues[c]))
     .sort((p, q) => Number(p.startsWith('fmt_')) - Number(q.startsWith('fmt_')) || p.localeCompare(q))
     .map((clave) => ({ clave, antes: texto(antes[clave]), despues: texto(despues[clave]) }))
 }

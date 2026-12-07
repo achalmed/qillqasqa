@@ -16,11 +16,14 @@ Cómo se decide, en este orden:
   1. Lo que haya elegido una persona (`documentos.ambito`). Manda siempre: el
      despacho conoce casos que ninguna regla adivina.
   2. El tipo de documento: un memorando es, por definición, interno.
-  3. El destinatario, contra el DIRECTORIO: si su nombre o su cargo mencionan
+  3. La institución del destinatario elegida del DIRECTORIO (2026-11-12,
+     servicios/destinatario_vinculo.py): interno si cuelga del Congreso de la
+     República, externo si no. Sin adivinar del texto.
+  4. El destinatario, contra el DIRECTORIO: si su nombre o su cargo mencionan
      un órgano que cuelga del Congreso de la República —los 75 que ya están
      cargados desde el organigrama oficial— es interno.
 
-El paso 3 se apoya en el directorio y no en una lista escrita a mano justamente
+Los pasos 3 y 4 se apoyan en el directorio y no en una lista escrita a mano justamente
 por lo que pidió Edison: que el directorio se mantenga actualizado y el sistema
 lea de ahí, en vez de repetir nombres en el código.
 """
@@ -53,8 +56,17 @@ def _normalizar(texto: str) -> str:
     return " ".join(sin_tildes.lower().split())
 
 
-async def indice_congreso(sesion: AsyncSession) -> set[str]:
-    """Nombres normalizados de los órganos que cuelgan del Congreso.
+class IndiceCongreso(set):
+    """Los nombres normalizados de los órganos del Congreso (el conjunto que siempre fue) y, en `ids`, sus números en el
+    Directorio (con la raíz): quien ya lo usaba como conjunto de nombres sigue igual."""
+
+    def __init__(self, nombres=(), ids=()):
+        super().__init__(nombres)
+        self.ids: frozenset[int] = frozenset(ids)
+
+
+async def indice_congreso(sesion: AsyncSession) -> IndiceCongreso:
+    """Nombres normalizados (y números) de los órganos que cuelgan del Congreso.
 
     Una sola consulta recursiva: la bandeja clasifica decenas de documentos por
     petición y no puede pagar una consulta por fila.
@@ -65,7 +77,7 @@ async def indice_congreso(sesion: AsyncSession) -> set[str]:
     todas = await puertos.instituciones()
     raiz = next((i.id for i in todas if i.siglas == "CR"), None)
     if raiz is None:
-        return set()
+        return IndiceCongreso()
     filas = [(i.id, i.nombre, i.parent_id) for i in todas]
     hijos: dict[int | None, list[tuple[int, str]]] = {}
     for ident, nombre, padre in filas:
@@ -86,7 +98,7 @@ async def indice_congreso(sesion: AsyncSession) -> set[str]:
                 nombres.add(n)
             pendientes.append(ident)
     nombres.add(_normalizar("Congreso de la República"))
-    return nombres
+    return IndiceCongreso(nombres, visitados)
 
 
 def _siglas_en(texto: str) -> set[str]:
@@ -110,6 +122,12 @@ def clasificar(doc: Documento, nombres_congreso: set[str]) -> str:
     if doc.tipo in _TIPOS_INTERNOS:
         return INTERNO
     campos = doc.campos or {}
+    from qillqasqa.servicios.destinatario_vinculo import vinculo
+
+    ids = getattr(nombres_congreso, "ids", frozenset())
+    _, inst_id = vinculo(campos)
+    if inst_id is not None and ids:
+        return INTERNO if inst_id in ids else EXTERNO
     crudo = f"{campos.get('destinatario_nombre', '')} {campos.get('destinatario_cargo', '')}"
     if _SIGLAS_CONGRESO & _siglas_en(crudo):
         return INTERNO

@@ -304,3 +304,291 @@ def test_exposicion_reordenada_no_rompe_los_marcadores_del_esquema():
     # Las claves se contemplan en orden: ningún marcador va hacia atrás.
     marcas = [m for m in ("efecto", "costo-beneficio") if f"\\componente{{{m}}}" in tex]
     assert marcas == ["efecto", "costo-beneficio"]
+
+
+# --- El orden lo da el esquema de escritura (2026-11-13) ---------------------------------------------------------
+
+def _esquema(*pares):
+    """Un esquema de mentira: (clave, nivel) en el orden en que se declaran."""
+    from types import SimpleNamespace as N
+    return N(componentes=[N(clave=c, nivel=n) for c, n in pares])
+
+
+def test_el_orden_sale_del_esquema_y_solo_de_los_hijos_del_padre():
+    e = _esquema(("titulo", "1"), ("formula", "1"), ("sustantiva", "2"), ("anexo-formula", "2"), ("preliminar", "2"),
+                 ("exposicion", "1"), ("preliminar", "2"))
+    # Las propias, en el orden del esquema; lo que el módulo no compone (anexo-formula) no entra.
+    assert pl.orden_del_esquema(e, "formula", ["preliminar", "sustantiva"]) == ["sustantiva", "preliminar"]
+
+
+def test_sin_esquema_o_si_le_falta_una_parte_rige_la_copia():
+    assert pl.orden_del_esquema(None, "formula", ["preliminar", "sustantiva"]) == ["preliminar", "sustantiva"]
+    e = _esquema(("formula", "1"), ("sustantiva", "2"))
+    assert pl.orden_del_esquema(e, "formula", ["preliminar", "sustantiva"]) == ["preliminar", "sustantiva"]
+
+
+def test_la_copia_de_respaldo_sigue_el_orden_de_escritura():
+    """Si escritura está (el espacio de trabajo), la copia que rige sin ella debe ser su mismo orden: si escritura
+    reordena el esquema, esta prueba pide poner al día `_FORMULA_PROPIAS` y `_EXPOSICION_PROPIAS`."""
+    import pytest
+    if pl._ESQUEMA is None:
+        pytest.skip("sin escritura: rige la copia")
+    assert pl.FORMULA == pl._FORMULA_PROPIAS
+    assert pl.EXPOSICION == pl._EXPOSICION_PROPIAS
+
+
+def test_la_exposicion_completa_sin_articulado_se_compone_en_avance():
+    """2026-11-15: un proyecto que nace de una idea de ley trae las cuatro partes de la exposición y aún no su parte
+    sustantiva; sin «en avance», el esquema del marco se detenía por la parte obligatoria que falta."""
+    proyecto = {"codigo": "PL-2026-003", "titulo": "Ley que prueba", "datos": {}}
+    partes = [
+        sec("titulo", "Título", [p("Ley que prueba")]),
+        sec("sustantiva", "Parte sustantiva", []),
+        sec("fundamentos", "Fundamentos", [p("f")]),
+        sec("antecedentes", "Antecedentes", [p("a")]),
+        sec("efecto", "Efecto", [p("e")]),
+        sec("costo-beneficio", "Costo", [p("c")]),
+    ]
+    tex, _ = pl.maestro(proyecto, partes)
+    assert "\\proyectoenavance" in tex
+    # Con articulado y la exposición completa, no: el esquema exige lo que corresponde.
+    partes[1] = sec("sustantiva", "Parte sustantiva", [h("Artículo 1.- Objeto"), p("x")])
+    tex, _ = pl.maestro(proyecto, partes)
+    assert "\\proyectoenavance" not in tex
+
+
+def test_los_articulos_del_titulo_preliminar_van_en_romanos():
+    """MTL cap. VI (p. 61): «salvo los artículos del título preliminar que se identifican con números romanos».
+
+    Mientras `RE_ARTICULO` solo leía cifras, «Artículo I. Principios…» caía en `_apartado` y salía sin el separador
+    ni el subrayado del artículo; el verificador del Taller, en cambio, exige romanos justo en esa parte.
+    """
+    tex = pl.parte_a_latex("preliminar", "Título preliminar",
+                           [h("Artículo I. Principios del estatuto"), p("Se rige por los siguientes principios:"),
+                            h("Artículo II.- Aplicación inmediata"), p("Es exigible."),
+                            h("Artículo XIII. Epígrafe largo"), p("x")])
+    # Los del título preliminar salen con su propia macro: van en negrita y SIN subrayar (MTL cap. IV, p. 44),
+    # al revés de los del articulado (2026-12-02).
+    assert "\\articulopreliminar{I}{Principios del estatuto}" in tex
+    assert "\\articulopreliminar{II}{Aplicación inmediata}" in tex
+    assert "\\articulopreliminar{XIII}{Epígrafe largo}" in tex
+    assert "apartadolegislativo" not in tex
+    # El preliminar sigue aceptando cifras: así el generador compone lo ya escrito, y el verificador lo observa.
+    # Una cifra ahí es del articulado por su forma, así que sale subrayada: el defecto se ve, no se disimula.
+    assert "\\articulo{1}{Objeto}" in pl.parte_a_latex("preliminar", "Título preliminar", [h("Artículo 1. Objeto")])
+    # Fuera del preliminar el número es arábigo: un romano ahí no se compone como artículo, se observa.
+    assert "\\articulo{" not in pl.parte_a_latex("sustantiva", "Parte sustantiva", [h("Artículo IV. Algo"), p("x")])
+    # «Artículo Importante» no es el artículo I: detrás del romano no puede venir otra letra.
+    assert "\\articulo{" not in pl.parte_a_latex("preliminar", "Título preliminar", [h("Artículo Importante de la ley")])
+
+
+def test_el_titulo_preliminar_lleva_su_mencion_centrada():
+    """MTL cap. IV (p. 44): «TÍTULO PRELIMINAR» al centro, con letras mayúsculas y en negrita.
+
+    No salía de ninguna parte: el componente del esquema LaTeX es mudo y una primera línea con la mención la quitaba
+    `_sin_titulo_repetido` por repetir el nombre de la parte. La pone el generador, con la macro de «TÍTULO I».
+    """
+    tex = pl.parte_a_latex("preliminar", "Título preliminar", [h("Artículo I. Principios"), p("x")])
+    assert tex.startswith("\\divisionlegislativa{TÍTULO PRELIMINAR}{}")
+    # Escrita a mano, no se duplica: ni como primera línea (la quita `_sin_titulo_repetido`) ni más abajo.
+    for nodos in ([h("TÍTULO PRELIMINAR"), h("Artículo I. Principios")],
+                  [p("Nota."), h("Título preliminar"), h("Artículo I. Principios")]):
+        assert pl.parte_a_latex("preliminar", "Título preliminar", nodos).count("TÍTULO PRELIMINAR") == 1
+    # Una parte vacía no la lleva, y ninguna otra parte la lleva nunca.
+    assert pl.parte_a_latex("preliminar", "Título preliminar", []) == ""
+    assert "PRELIMINAR" not in pl.parte_a_latex("sustantiva", "Parte sustantiva", [h("Artículo 1. Objeto"), p("x")])
+
+
+def test_la_parte_sustantiva_no_lleva_rotulo_y_la_frontera_la_marca_el_articulo():
+    """La parte sustantiva no lleva rótulo, y lo que separa las dos series de artículos es la mención (2026-12-02).
+
+    En el PDF del PL-2026-010 se pasaba del «Artículo III.- Interpretación más favorable» al «Artículo 1.- Objeto de
+    la ley» sin nada en medio, y se leyó como un error de numeración. La numeración era correcta: son dos series en
+    dos partes. Lo que faltaba era la marca, y la fuente dice cuál:
+
+    - rótulo de la parte sustantiva, NINGUNO. La guía vigente (octubre de 2026, §5 «Estructura») nombra las tres
+      partes del texto dispositivo, pero solo da forma impresa al título de la ley y a las disposiciones
+      complementarias; el Manual (cap. IV, pp. 44-45) solo describe la forma de los artículos de la sustantiva; y el
+      Modelo oficial de presentación (calibre-id 10361) pasa del título a «Artículo 1.- Objeto de la ley» sin nada.
+      Inventar un «PARTE SUSTANTIVA» sería agregar una división que la fuente no tiene.
+    - la frontera la marcan el cambio de serie (romanos a arábigos) y el SUBRAYADO de la mención, que la guía pide
+      para el articulado (§6) y el Manual no pide para el preliminar (cap. IV, p. 44).
+    """
+    tex = pl.parte_a_latex("sustantiva", "Parte sustantiva", [h("Artículo 1. Objeto de la ley"), p("x")])
+    assert tex.startswith("\\articulo{1}{Objeto de la ley}")
+    for rotulo in ("divisionlegislativa", "PARTE SUSTANTIVA", "SUSTANTIVA", "TÍTULO I"):
+        assert rotulo not in tex, rotulo
+    # Las dos macros son distintas, y el marco es el que pone (o no) el subrayado.
+    assert "\\articulopreliminar{III}{Interpretación}" in pl.parte_a_latex(
+        "preliminar", "Título preliminar", [h("Artículo III. Interpretación"), p("x")])
+    # La mención fija no se come el título siguiente como si fuera su denominación (no la tiene).
+    tex = pl.parte_a_latex("preliminar", "Título preliminar", [h("Algún rótulo suelto"), p("x")])
+    assert "\\divisionlegislativa{TÍTULO PRELIMINAR}{}" in tex and "\\apartadolegislativo{Algún rótulo suelto}" in tex
+    # Y la unión de la denominación sigue funcionando donde debe: «TÍTULO I» + «DISPOSICIONES GENERALES».
+    tex = pl.parte_a_latex("sustantiva", "Parte sustantiva", [h("TÍTULO I"), h("DISPOSICIONES GENERALES"), h("Artículo 1. Objeto")])
+    assert "\\divisionlegislativa{TÍTULO I}{DISPOSICIONES GENERALES}" in tex
+
+
+# --- La parte de la fórmula sin cabeceras de artículo (paso 5 del PL-2026-010, 2026-12-01) --------
+
+def _parte(clave, nodos):
+    return {"clave": clave, "titulo": clave.upper(), "grupo": "formula",
+            "contenido": {"type": "doc", "content": nodos}}
+
+
+_H3 = {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "Artículo 1.-"}]}
+_P = {"type": "paragraph", "content": [{"type": "text", "text": "Artículo 1.- El objeto de la ley."}]}
+
+
+def test_una_parte_con_sus_cabeceras_no_avisa():
+    assert pl.partes_sin_cabecera([_parte("sustantiva", [_H3, _P])]) == []
+
+
+def test_una_parte_cuyo_articulo_es_un_parrafo_se_avisa():
+    # Es lo que pasa al entrar por la API, por un pegado o por la importación de Word: el texto se ve
+    # igual en el editor y sale como cuerpo en el .tex.
+    assert pl.partes_sin_cabecera([_parte("sustantiva", [_P])]) == ["SUSTANTIVA"]
+
+
+def test_una_parte_vacia_no_avisa():
+    assert pl.partes_sin_cabecera([_parte("sustantiva", [])]) == []
+
+
+def test_el_titulo_de_la_ley_no_lleva_cabecera():
+    assert pl.partes_sin_cabecera([_parte("titulo", [_P])]) == []
+
+
+def test_avisa_de_todas_las_partes_de_la_formula():
+    partes = [_parte("preliminar", [_P]), _parte("sustantiva", [_H3]), _parte("dct", [_P])]
+    assert pl.partes_sin_cabecera(partes) == ["PRELIMINAR", "DCT"]
+
+
+# --- Las tres de la Sentencia 158/2026 van juntas (paso 4 del PL-2026-010, 2026-12-01) -----------
+
+def test_sin_ninguna_de_las_tres_no_se_dice_nada():
+    # Puede ser un proyecto sin gasto, y eso no se adivina desde el generador.
+    assert pl.faltan_de_la_sentencia(set()) == []
+    assert pl.faltan_de_la_sentencia({"sustantiva", "fundamentos"}) == []
+
+
+def test_con_una_sola_se_piden_las_otras_dos():
+    faltan = pl.faltan_de_la_sentencia({"financiamiento"})
+    assert faltan == ["los derechos económicos, sociales y culturales a garantizar",
+                      "las necesidades sociales básicas que se atienden"]
+
+
+def test_con_las_tres_no_falta_ninguna():
+    assert pl.faltan_de_la_sentencia({"desc", "financiamiento", "necesidades"}) == []
+
+
+def test_con_dos_se_pide_la_tercera():
+    assert pl.faltan_de_la_sentencia({"desc", "necesidades"}) == [
+        "la identificación expresa de la fuente de financiamiento"]
+
+
+# --- Partes apagadas (2026-12-02, Edison: «ocultar esta sección en PDF u otros») -----------------
+
+
+def _apagada(s):
+    return {**s, "apagada": True}
+
+
+def test_una_parte_apagada_no_se_compone_y_el_aviso_la_nombra():
+    """Apagar conserva el texto y la historia, pero el PDF no la lleva: el aviso es lo único que lo
+    dice el día que se presenta el proyecto."""
+    proyecto = {"codigo": "PL-2026-010", "titulo": "Ley que prueba", "datos": {}}
+    partes = [
+        sec("titulo", "Título", [p("Ley que prueba")]),
+        sec("sustantiva", "Parte sustantiva", [h("Artículo 1.- Objeto"), p("x")]),
+        sec("fundamentos", "Fundamentos", [p("f")]),
+        sec("antecedentes", "Antecedentes", [p("a")]),
+        sec("efecto", "Efecto", [p("Deroga el artículo 3 de la Ley 30512.")]),
+        sec("costo-beneficio", "Costo", [p("c")]),
+        sec("anexos", "Anexos", [p("Padrón de beneficiarios.")], obligatoria=False),
+    ]
+    tex, avisos = pl.maestro(proyecto, partes)
+    assert "Padrón de beneficiarios" in tex and "Anexos" in tex
+
+    tex, avisos = pl.maestro(proyecto, partes[:-1] + [_apagada(partes[-1])])
+    assert "Padrón de beneficiarios" not in tex
+    apagadas = [a for a in avisos if a.startswith("No salen en el PDF")]
+    assert apagadas == ["No salen en el PDF, por estar apagadas: «Anexos»."]
+    # Un anexo no lo pide el artículo 106: el aviso no lo invoca en vano.
+    assert "artículo 106" not in apagadas[0]
+
+
+def test_apagar_una_seccion_del_articulo_106_se_avisa_con_esas_palabras():
+    proyecto = {"codigo": "PL-2026-010", "titulo": "Ley que prueba", "datos": {}}
+    partes = [
+        sec("titulo", "Título", [p("Ley que prueba")]),
+        sec("sustantiva", "Parte sustantiva", [h("Artículo 1.- Objeto"), p("x")]),
+        sec("fundamentos", "Fundamentos", [p("f")]),
+        sec("antecedentes", "Antecedentes", [p("a")]),
+        _apagada(sec("efecto", "Normas que se modifican o derogan", [p("e")])),
+        _apagada(sec("costo-beneficio", "Análisis costo-beneficio", [p("c")])),
+        _apagada(sec("anexos", "Anexos", [p("x")], obligatoria=False)),
+    ]
+    tex, avisos = pl.maestro(proyecto, partes)
+    aviso = next(a for a in avisos if a.startswith("No salen en el PDF"))
+    assert aviso == ("No salen en el PDF, por estar apagadas: «Normas que se modifican o derogan», "
+                     "«Análisis costo-beneficio», «Anexos». El artículo 106 del Reglamento de la Cámara "
+                     "de Diputados exige «Normas que se modifican o derogan», «Análisis costo-beneficio».")
+    # Faltando dos partes que el esquema del marco exige, el proyecto se declara «en avance»: el
+    # marco solo admite sus marcadores hacia adelante y, sin esto, se detendría al compilar.
+    assert "\\proyectoenavance" in tex
+    assert "\\componente{efecto}" not in tex and "\\componente{costo-beneficio}" not in tex
+
+
+def test_lo_apagado_no_cuenta_como_escrito_en_los_demas_avisos():
+    """Al sacarlas antes que nada, el resto de avisos habla del PDF que de verdad va a salir: una
+    parte de la Sentencia 158/2026 apagada es una parte que falta, y sus corchetes no se reclaman."""
+    proyecto = {"codigo": "PL-2026-010", "titulo": "Ley que prueba", "datos": {}}
+    base = [
+        sec("titulo", "Título", [p("Ley que prueba")]),
+        sec("sustantiva", "Parte sustantiva", [h("Artículo 1.- Objeto"), p("x")]),
+        sec("desc", "Derechos a garantizar", [p("d")], obligatoria=False),
+        sec("financiamiento", "Fuente de financiamiento", [p("[completar]")], obligatoria=False),
+        sec("necesidades", "Necesidades sociales básicas", [p("n")], obligatoria=False),
+    ]
+    _, avisos = pl.maestro(proyecto, base)
+    assert not any("Sentencia 158/2026" in a for a in avisos)
+    assert any("Fuente de financiamiento" in a and "completar" in a for a in avisos)
+
+    _, avisos = pl.maestro(proyecto, base[:3] + [_apagada(base[3])] + base[4:])
+    assert any("Sentencia 158/2026" in a and "fuente de financiamiento" in a for a in avisos)
+    assert not any("por completar" in a for a in avisos)
+
+
+def test_las_fotografias_de_una_parte_apagada_no_se_copian():
+    foto = {"type": "fotografia", "attrs": {"archivo": "grafico.png"}}
+    partes = [sec("fundamentos", "Fundamentos", [foto]), _apagada(sec("efecto", "Efecto", [foto]))]
+    assert pl.fotografias(partes) == {"grafico.png"}
+    assert pl.fotografias([_apagada(sec("efecto", "Efecto", [foto]))]) == set()
+
+
+def test_apagar_una_seccion_numerada_deja_un_hueco_y_se_avisa():
+    """Compilando el PL-2026-010 sin el análisis costo-beneficio: el esquema no se rompe (28 páginas
+    pasan a 21, sin error), pero la exposición salta de VII a IX, porque el número de cada sección
+    sale de los apartados que el autor escribió. Renumerar contradiría el texto: se avisa."""
+    proyecto = {"codigo": "PL-2026-010", "titulo": "Ley que prueba", "datos": {}}
+    numerada = lambda clave, titulo, n: sec(clave, titulo, [h(f"{n}.1. Detalle"), p("x")], obligatoria=False)  # noqa: E731
+    partes = [
+        sec("titulo", "Título", [p("Ley que prueba")]),
+        sec("sustantiva", "Parte sustantiva", [h("Artículo 1.- Objeto"), p("x")]),
+        numerada("efecto", "Normas que se modifican o derogan", "VII"),
+        numerada("costo-beneficio", "Análisis costo-beneficio", "VIII"),
+        numerada("desc", "Derechos a garantizar", "IX"),
+    ]
+    _, avisos = pl.maestro(proyecto, partes)
+    assert not any("numeración" in a for a in avisos)
+
+    _, avisos = pl.maestro(proyecto, partes[:3] + [_apagada(partes[3])] + partes[4:])
+    assert any(a.startswith("La numeración de la exposición de motivos queda con un hueco donde iba VIII:")
+               for a in avisos)
+    # Apagar la ÚLTIMA no deja hueco: la exposición simplemente termina antes.
+    _, avisos = pl.maestro(proyecto, partes[:4] + [_apagada(partes[4])])
+    assert not any("hueco" in a for a in avisos)
+    # Una parte que vivía DENTRO de una sección que sí sale tampoco lo deja.
+    dentro = {**sec("sectores", "Sectores", [h("VII.4. Sectores"), p("x")], obligatoria=False), "apagada": True}
+    _, avisos = pl.maestro(proyecto, partes[:3] + [dentro] + partes[3:])
+    assert not any("hueco" in a for a in avisos)

@@ -1,10 +1,10 @@
-// Visor del documento y de TODO lo que lo acompaña, en CINCO pestañas fijas
+// Visor del documento y de TODO lo que lo acompaña, en SEIS pestañas fijas
 // ordenadas como el trámite (Edison 2026-10-01, segunda vuelta: «ver cada
 // adjunto por separado, otra pestaña para el documento de referencia, la de
 // expediente y la de cargos; el orden más adecuado y la agrupación más
 // intuitiva»):
 //
-//   [Documento] [Adjuntos 5] [Referencia 1] [Cargos] [Expediente]      ⧉ ⬇
+//   [Documento] [Adjuntos 5] [Referencia 1] [Cargos] [Respuesta] [Expediente]      ⧉ ⬇
 //    └─ fichas de la pestaña, una por pieza:
 //       Documento:  (Vista previa) (Firmado ✓)
 //       Adjuntos:   (1 · Oficio N° 108…) (2 · Oficio múltiple…) …
@@ -13,7 +13,7 @@
 // Por qué así: lo que el despacho ESCRIBE (el documento, en borrador y
 // firmado), lo que lo ACOMPAÑA (adjuntos, en el orden de la línea «Adj.»), lo
 // que CITA o responde (referencia y documentos relacionados), la prueba de
-// que LLEGÓ (cargos) y el PAQUETE final (expediente). Las cinco están
+// que LLEGÓ (cargos), lo que la entidad CONTESTÓ (respuesta, 2026-10-26) y el PAQUETE final (expediente). Las seis están
 // siempre, en el mismo sitio: una vacía se ve atenuada y, al abrirla, dice
 // qué falta y cómo resolverlo. Un adjunto registrado solo por su nombre
 // también tiene su ficha: muestra que no tiene archivo y permite cargarlo
@@ -38,9 +38,14 @@ import {
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogTitle from '@mui/material/DialogTitle'
 import IconButton from '@mui/material/IconButton'
 import Tab from '@mui/material/Tab'
 import Tabs from '@mui/material/Tabs'
+import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import DownloadIcon from '@mui/icons-material/Download'
@@ -52,16 +57,20 @@ import LinkOffIcon from '@mui/icons-material/LinkOff'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import OpenInFullIcon from '@mui/icons-material/OpenInFull'
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined'
+import { useNavigate } from 'react-router'
 
 import { adjuntarArchivo, excedeLimite, type RespuestaVigencia } from './Adjuntos'
 import { textoAnulacion } from '../vigencia'
 import BotonCopiar from './BotonCopiar'
 import { avisoDesactualizado, resumenExpediente, useExpediente } from './Expediente'
-import { EstadoVacio, PALETA, api, descargarArchivo } from '@qillqa/tiqsi'
+import { EstadoVacio, PALETA, api, descargarArchivo, subirArchivo } from '@qillqa/tiqsi'
+import { EVENTO_RELACIONES } from './RelacionesDocumento'
 import type { ArchivoVisor } from '@qillqa/tiqsi'
 import { pdfEnLinea } from '@qillqa/tiqsi/estilo'
 import { apiPdf, avisoSiCorresponde } from './qillqasqa/apoyo'
 import { BotonAgendaDocumento, VisorAvanzado } from './qillqasqa/piezas'
+import type { CargosDeCopias } from './GestionEntrega'
 
 export interface AdjVista {
   id: number
@@ -69,6 +78,8 @@ export interface AdjVista {
   categoria: string
   etiqueta: string
 }
+/** Pide al visor del documento que muestre un archivo: `new CustomEvent(EVENTO_VER_ARCHIVO, { detail: { id } })`. */
+export const EVENTO_VER_ARCHIVO = 'qillqa:ver-archivo'
 /** Qué mostrar desde fuera: el documento, el expediente o un archivo por id. */
 export type Seleccion = 'documento' | 'expediente' | number
 
@@ -81,17 +92,26 @@ export interface VisorDocumentoHandle {
 
 interface Relacion {
   relacion_id: number
+  tipo: string
   externo: boolean
   etiqueta: string
   archivos?: { id: number; nombre: string }[]
   documento: { id: number | null; numero_completo: string; tipo_nombre: string; asunto?: string }
 }
 
-type Pestana = 'documento' | 'adjuntos' | 'referencia' | 'cargos' | 'expediente'
+/** Un documento recibido por Mesa de Partes que contesta este oficio (GET /api/entradas?responde_a=). */
+interface RecibidoRespuesta {
+  id: number
+  documento: string
+  remitente: string
+  fecha_recepcion: string
+}
+
+type Pestana = 'documento' | 'adjuntos' | 'referencia' | 'cargos' | 'respuesta' | 'expediente'
 
 /** Una pieza (ficha) de una pestaña. `vista` es su clave de selección:
  *  doc · exp · a:<id> archivo de este documento · d:<id> PDF de otro documento
- *  de la entidad · m:<n> adjunto sin archivo · s:<n> referencia sin archivo. */
+ *  de la entidad · e:<id> recibido de Mesa de Partes · m:<n> adjunto sin archivo · s:<n> referencia sin archivo. */
 interface Pieza {
   vista: string
   rotulo: string
@@ -145,6 +165,8 @@ const VisorDocumento = forwardRef<
 ) {
   const [archivos, setArchivos] = useState<AdjVista[]>([])
   const [relaciones, setRelaciones] = useState<Relacion[]>([])
+  const [recibidos, setRecibidos] = useState<RecibidoRespuesta[]>([])
+  const [subirRespuesta, setSubirRespuesta] = useState(false)
   const [vista, setVista] = useState('doc')
   const [urlVista, setUrlVista] = useState('')
   const [subiendo, setSubiendo] = useState(false)
@@ -152,6 +174,19 @@ const VisorDocumento = forwardRef<
   // Visor completo (fase 5, 2026-10-08): el mismo archivo que se ve aquí.
   const [completo, setCompleto] = useState(false)
   const expediente = useExpediente(documentoId, alAvisar)
+  const navegar = useNavigate()
+  // El caso completo de Mesa de Partes desde un oficio nuestro (2026-11-14, C3 de propuesta-compartir-respuestas.md): el
+  // pedido, nuestros oficios, lo que respondieron y «Compartir». Se abre en la ficha del recibido, pestaña «Caso completo».
+  const abrirCaso = () => {
+    api<{ entrada_id: number }>(`/api/entradas/hilo/documento/${documentoId}`)
+      .then((h) => navegar(`/recibidos?ver=${h.entrada_id}&pestana=caso`))
+      .catch((e) => alAvisar?.('info', e instanceof Error && e.message ? e.message : 'Ningún recibido de la Mesa de Partes está ligado a este documento.'))
+  }
+  // Quién respondió y quién falta (2026-10-28; Mesa de Partes, `GET /api/entradas/control/{id}`): con varios destinatarios
+  // (el oficio múltiple), la pestaña «Respuesta» dice cuántos respondieron y quiénes faltan.
+  // Las copias (c.c.) con su cargo de recepción (2026-11-08): las que devuelven cargo y aún no lo tienen se ven aquí.
+  const [cc, setCc] = useState<CargosDeCopias | null>(null)
+  const [control, setControl] = useState<{ destinatarios: { nombre: string; linea: string; respuestas: unknown[] }[]; respondieron: number; faltan: number } | null>(null)
 
   const cargar = useCallback(() => {
     api<AdjVista[]>(`/api/documentos/${documentoId}/adjuntos`)
@@ -160,12 +195,42 @@ const VisorDocumento = forwardRef<
     api<Relacion[]>(`/api/documentos/${documentoId}/relaciones`)
       .then((l) => setRelaciones(l || []))
       .catch(() => setRelaciones([]))
+    // Lo que llegó por Mesa de Partes contestando este oficio (sin Punku montado, nada).
+    api<{ items: RecibidoRespuesta[] }>(`/api/entradas?responde_a=${documentoId}&limite=50`)
+      .then((r) => setRecibidos(r?.items || []))
+      .catch(() => setRecibidos([]))
+    api<CargosDeCopias>(`/api/documentos/${documentoId}/copias/cargos`)
+      .then(setCc)
+      .catch(() => setCc(null))
+    api<NonNullable<typeof control>>(`/api/entradas/control/${documentoId}`)
+      .then(setControl)
+      .catch(() => setControl(null))
   }, [documentoId])
   useEffect(cargar, [cargar])
   useEffect(() => {
     window.addEventListener('qillqa:adjuntos', cargar)
-    return () => window.removeEventListener('qillqa:adjuntos', cargar)
-  }, [cargar])
+    window.addEventListener(EVENTO_RELACIONES, cargar)
+    // «Ver» desde una parte del formulario que no tiene el visor a mano (la referencia de 1.4, 2026-10-26), o desde el
+    // mapa de relaciones por la ruta del archivo (`ruta`): si es de ESTE documento, se muestra aquí y se cancela el
+    // evento para que quien lo pidió no abra otra ventana (Edison 2026-10-26: «debe abrir en nuestro visor»).
+    const ver = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: number; ruta?: string }>).detail ?? {}
+      const base = `/api/documentos/${documentoId}`
+      const adj = d.ruta?.startsWith(`${base}/adjuntos/`) ? Number(d.ruta.slice(base.length + 10)) : NaN
+      const vista = d.id ? `a:${d.id}` : Number.isInteger(adj) && adj > 0 ? `a:${adj}`
+        : d.ruta === `${base}/pdf` ? 'doc' : d.ruta === `${base}/expediente` ? 'exp' : ''
+      if (!vista) return
+      e.preventDefault()
+      cargar()
+      setVista(vista)
+    }
+    window.addEventListener(EVENTO_VER_ARCHIVO, ver)
+    return () => {
+      window.removeEventListener('qillqa:adjuntos', cargar)
+      window.removeEventListener(EVENTO_RELACIONES, cargar)
+      window.removeEventListener(EVENTO_VER_ARCHIVO, ver)
+    }
+  }, [cargar, documentoId])
   // La descarga se define más abajo (depende del archivo activo): se llama por ref.
   const descargarRef = useRef<() => Promise<void>>(async () => undefined)
   useImperativeHandle(
@@ -205,7 +270,22 @@ const VisorDocumento = forwardRef<
   // las referencias escritas que todavía no tienen documento ni archivo.
   const referencia: Pieza[] = []
   const citados: string[] = []
-  for (const r of relaciones) {
+  // La RESPUESTA de la entidad tiene su propia pestaña, junto a los cargos (2026-10-26, la secretaria: «poder
+  // enlazar el documento de respuesta a cada documento enviado y que esté en el visor al lado del cargo»): lo
+  // registrado como «Respondido por» en Gestión documental y lo que llegó por Mesa de Partes contestándolo.
+  const esRespuesta = (r: Relacion) => r.externo && r.tipo === 'respondido'
+  const respuesta: Pieza[] = []
+  for (const r of relaciones.filter(esRespuesta)) {
+    const num = r.documento.numero_completo
+    citados.push(clave(num))
+    if (r.archivos?.length) r.archivos.forEach((f) => respuesta.push({ vista: `a:${f.id}`, rotulo: num, titulo: `Respuesta: ${f.nombre}` }))
+    else respuesta.push({ vista: `s:r${r.relacion_id}`, rotulo: num, titulo: `Respuesta: ${num} (sin archivo)`, sinArchivo: true })
+  }
+  for (const e of recibidos) {
+    const rotulo = e.documento || e.remitente || `Recibido ${e.id}`
+    respuesta.push({ vista: `e:${e.id}`, rotulo, titulo: `Recibido por Mesa de Partes${e.fecha_recepcion ? ` el ${e.fecha_recepcion}` : ''}: ${rotulo}` })
+  }
+  for (const r of relaciones.filter((x) => !esRespuesta(x))) {
     const num = r.documento.numero_completo
     citados.push(clave(num))
     if (!r.externo && r.documento.id) {
@@ -218,7 +298,7 @@ const VisorDocumento = forwardRef<
   }
   const enRelacion = new Set(relaciones.flatMap((r) => (r.archivos ?? []).map((f) => f.id)))
   for (const a of archivos.filter((x) => x.categoria === 'respuesta' && !enRelacion.has(x.id))) {
-    referencia.push({ vista: `a:${a.id}`, rotulo: a.etiqueta || sinExtension(a.nombre), titulo: a.nombre })
+    respuesta.push({ vista: `a:${a.id}`, rotulo: a.etiqueta || sinExtension(a.nombre), titulo: a.nombre })
   }
   referencias.forEach((t, i) => {
     const k = clave(t)
@@ -233,6 +313,14 @@ const VisorDocumento = forwardRef<
     ...archivos
       .filter((a) => a.categoria === 'recepcion')
       .map((a) => ({ vista: `a:${a.id}`, rotulo: a.etiqueta || sinExtension(a.nombre), titulo: a.nombre })),
+    // Los de las personas con copia (2026-11-08) y, de las que devuelven cargo, las que aún no lo devolvieron.
+    ...archivos
+      .filter((a) => a.categoria === 'recepcion_copia')
+      .map((a) => ({ vista: `a:${a.id}`, rotulo: `c.c. ${a.etiqueta || sinExtension(a.nombre)}`, titulo: `Cargo de la copia: ${a.nombre}` })),
+    ...(cc?.copias ?? [])
+      .map((c, i) => ({ c, i }))
+      .filter(({ c }) => c.pendiente)
+      .map(({ c, i }) => ({ vista: `cc:${i}`, rotulo: `c.c. ${c.clave} · pendiente`, titulo: `La copia a ${c.clave} aún no devuelve su cargo`, sinArchivo: true })),
     // Cargos de una versión cuya firma se anuló (servicios/vigencia.py): se
     // conservan como historia, pero ya no cuentan para el seguimiento.
     ...archivos
@@ -244,7 +332,7 @@ const VisorDocumento = forwardRef<
         sinArchivo: false,
       })),
   ]
-  const cargosVigentes = archivos.filter((a) => a.categoria === 'recepcion').length
+  const cargosVigentes = archivos.filter((a) => a.categoria === 'recepcion' || a.categoria === 'recepcion_copia').length
   const exp = expediente.estado
 
   const piezas: Record<Pestana, Pieza[]> = {
@@ -252,6 +340,7 @@ const VisorDocumento = forwardRef<
     adjuntos,
     referencia,
     cargos,
+    respuesta,
     expediente: [{ vista: 'exp', rotulo: 'Expediente', titulo: 'Documento + adjuntos en un PDF' }],
   }
   // La pestaña la decide la última que se eligió cuando una pieza está en dos
@@ -279,7 +368,7 @@ const VisorDocumento = forwardRef<
     const lista = piezas[p]
     const primera = lista.find((x) => !x.sinArchivo) ?? lista[0]
     if (primera) setVista(primera.vista)
-    else setVista(p === 'cargos' ? 'vacio:cargos' : p === 'referencia' ? 'vacio:referencia' : 'vacio:adjuntos')
+    else setVista(p === 'cargos' ? 'vacio:cargos' : p === 'referencia' ? 'vacio:referencia' : p === 'respuesta' ? 'vacio:respuesta' : 'vacio:adjuntos')
   }
   const pestanaVisible: Pestana = vista.startsWith('vacio:') ? (vista.slice(6) as Pestana) : pestana
 
@@ -293,6 +382,7 @@ const VisorDocumento = forwardRef<
     if (vista === 'exp') return exp.existe ? `/api/documentos/${documentoId}/expediente` : null
     if (archivoId !== null) return `/api/documentos/${documentoId}/adjuntos/${archivoId}`
     if (vista.startsWith('d:')) return `/api/documentos/${vista.slice(2)}/pdf`
+    if (vista.startsWith('e:')) return `/api/entradas/${vista.slice(2)}/pdf`
     return null
   }
   const ruta = rutaActual()
@@ -385,13 +475,20 @@ const VisorDocumento = forwardRef<
     contenido = marco(
       <EstadoVacio
         icono={<DescriptionOutlinedIcon />}
-        titulo={p === 'cargos' ? 'Todavía no hay cargos de recepción' : p === 'referencia' ? 'Sin documento de referencia' : 'Sin adjuntos'}
+        titulo={p === 'cargos' ? 'Todavía no hay cargos de recepción' : p === 'referencia' ? 'Sin documento de referencia' : p === 'respuesta' ? 'Todavía no hay respuesta' : 'Sin adjuntos'}
         texto={
-          p === 'cargos'
+          p === 'respuesta'
+            ? 'Cuando la entidad conteste, suba aquí su documento: el oficio quedará «Respondido».'
+            : p === 'cargos'
             ? 'El cargo sellado que devuelve la entidad se sube en «Archivos del trámite › Cargos de recepción».'
             : p === 'referencia'
               ? 'Las referencias se escriben en el formulario (Referencia) y se vinculan en «Archivos del trámite › Documentos recibidos y relacionados» para verlas aquí.'
               : 'Los adjuntos se agregan en la sección Anexos del formulario.'
+        }
+        accion={
+          p === 'respuesta' ? (
+            <Button size="small" variant="outlined" startIcon={<UploadFileIcon />} onClick={() => setSubirRespuesta(true)}>Subir la respuesta</Button>
+          ) : undefined
         }
       />,
     )
@@ -418,6 +515,15 @@ const VisorDocumento = forwardRef<
             </Button>
           ) : undefined
         }
+      />,
+    )
+  } else if (vista.startsWith('cc:')) {
+    const copia = cc?.copias[Number(vista.slice(3))]
+    contenido = marco(
+      <EstadoVacio
+        icono={<DescriptionOutlinedIcon />}
+        titulo="Cargo de la copia pendiente"
+        texto={`La copia a ${copia?.clave ?? 'esta persona'} aún no devuelve su cargo. Súbalo en «Archivos del trámite › Cargo de recepción», en «Con copia (c.c.)».`}
       />,
     )
   } else if (vista.startsWith('s:t')) {
@@ -487,7 +593,7 @@ const VisorDocumento = forwardRef<
     ) : url ? (
       // En pantallas angostas la página se desplaza entera (no hay alto fijo
       // que reparta flex): el visor necesita alto propio.
-      <Box component="object" data={`${url}#toolbar=0&navpanes=0`} type="application/pdf" sx={{ flex: 1, width: '100%', minHeight: { xs: '75dvh', md: 0 }, border: 'none', borderRadius: 1, bgcolor: PALETA.superficieMedia }} />
+      <Box component="object" data={`${url}#toolbar=0&navpanes=0&pagemode=none`} type="application/pdf" sx={{ flex: 1, width: '100%', minHeight: { xs: '75dvh', md: 0 }, border: 'none', borderRadius: 1, bgcolor: PALETA.superficieMedia }} />
     ) : falloCarga ? (
       marco(<Box sx={{ m: 'auto', color: 'text.secondary', fontSize: 14 }}>No se pudo abrir este archivo (¿se eliminó?).</Box>)
     ) : vista === 'doc' ? (
@@ -516,10 +622,11 @@ const VisorDocumento = forwardRef<
     if (v === 'exp') return exp.existe ? `/api/documentos/${documentoId}/expediente` : null
     if (v.startsWith('a:')) return `/api/documentos/${documentoId}/adjuntos/${v.slice(2)}`
     if (v.startsWith('d:')) return `/api/documentos/${v.slice(2)}/pdf`
+    if (v.startsWith('e:')) return `/api/entradas/${v.slice(2)}/pdf`
     return null
   }
   const GRUPOS: Record<Pestana, string> = {
-    documento: 'Documento', adjuntos: 'Adjuntos', referencia: 'Referencia', cargos: 'Cargos de recepción', expediente: 'Expediente',
+    documento: 'Documento', adjuntos: 'Adjuntos', referencia: 'Referencia', cargos: 'Cargos de recepción', respuesta: 'Respuesta', expediente: 'Expediente',
   }
   const vistos = new Set<string>()
   const archivosVisor: ArchivoVisor[] = (Object.keys(piezas) as Pestana[]).flatMap((p) =>
@@ -556,6 +663,7 @@ const VisorDocumento = forwardRef<
           <Tab value="adjuntos" label={<Rotulo texto="Adjuntos" n={adjuntos.length} hecho={adjuntos.length > 0 && adjuntos.every((x) => !x.sinArchivo)} apagado={!adjuntos.length} />} sx={pestanaSx} title="Cada documento adjunto, en el orden de la línea «Adj.»" />
           <Tab value="referencia" label={<Rotulo texto="Referencia" n={referencia.length} hecho={referencia.length > 0 && referencia.every((x) => !x.sinArchivo)} apagado={!referencia.length} />} sx={pestanaSx} title="Documentos citados, respondidos o relacionados" />
           <Tab value="cargos" label={<Rotulo texto="Cargos" n={cargosVigentes} apagado={!cargosVigentes} />} sx={pestanaSx} title="Cargos (constancias) de recepción" />
+          <Tab value="respuesta" label={<Rotulo texto="Respuesta" n={respuesta.length} hecho={respuesta.some((x) => !x.sinArchivo)} apagado={!respuesta.length} />} sx={pestanaSx} title="El documento con que la entidad contestó (subido aquí o recibido por Mesa de Partes)" />
           <Tab
             value="expediente"
             label={<Rotulo texto="Expediente" hecho={exp.existe && exp.con_firma && !exp.desactualizado} apagado={!exp.existe} />}
@@ -563,7 +671,7 @@ const VisorDocumento = forwardRef<
             title={exp.existe ? `Expediente: ${resumenExpediente(exp)}` : 'Documento + adjuntos en un solo PDF (aún no armado)'}
           />
         </Tabs>
-        {puedeDescargar && !noVisualizable && (
+        {puedeDescargar && !noVisualizable && !vista.startsWith('e:') && (
           <BotonCopiar
             documentoId={vista.startsWith('d:') ? vista.slice(2) : documentoId}
             archivo={vista === 'exp' ? 'expediente' : archivoId !== null ? String(archivoId) : 'documento'}
@@ -590,21 +698,32 @@ const VisorDocumento = forwardRef<
         )}
       </Box>
 
-      {(fichas.length > 1 || (fichas.length === 1 && pestanaVisible !== 'documento') || (vista === 'exp' && exp.existe)) && (
+      {(fichas.length > 1 || (fichas.length === 1 && pestanaVisible !== 'documento') || (vista === 'exp' && exp.existe) || (pestanaVisible === 'respuesta' && fichas.length > 0)) && (
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, mb: 0.75 }}>
           {fichas.map((p, i) => (
             <Chip
               key={p.vista}
               size="small"
               label={`${numerar ? `${i + 1} · ` : ''}${recortar(p.rotulo)}`}
-              variant={p.vista === vista ? 'filled' : 'outlined'}
-              color={p.vista === vista ? 'primary' : 'default'}
+              // Lo elegido, con el gris de selección y en 600, no relleno de tinta (2026-11-14): el relleno de tinta es
+              // de la acción principal de la pantalla («Registrar en el STD»…), y este es un selector, no una acción.
+              variant="outlined"
+              aria-pressed={p.vista === vista}
               icon={p.sinArchivo ? <LinkOffIcon sx={{ fontSize: '14px !important' }} /> : p.firmado ? <CheckCircleIcon sx={{ fontSize: '14px !important' }} /> : undefined}
               onClick={() => setVista(p.vista)}
               title={p.sinArchivo ? `${p.titulo} — sin archivo` : p.titulo}
-              sx={{ maxWidth: 260, height: 24, fontSize: 12, opacity: p.sinArchivo && p.vista !== vista ? 0.75 : 1 }}
+              sx={{ maxWidth: 260, height: 24, fontSize: 12, opacity: p.sinArchivo && p.vista !== vista ? 0.75 : 1,
+                ...(p.vista === vista ? { bgcolor: 'action.selected', borderColor: 'transparent', color: 'text.primary', fontWeight: 600 } : {}) }}
             />
           ))}
+          {pestanaVisible === 'respuesta' && (
+            <Chip size="small" variant="outlined" icon={<UploadFileIcon sx={{ fontSize: '14px !important' }} />} label="Subir otra"
+              onClick={() => setSubirRespuesta(true)} sx={{ height: 24, fontSize: 12 }} />
+          )}
+          {pestanaVisible === 'respuesta' && respuesta.some((x) => x.vista.startsWith('e:')) && (
+            <Chip size="small" variant="outlined" icon={<AccountTreeOutlinedIcon sx={{ fontSize: '14px !important' }} />} label="Caso completo"
+              onClick={abrirCaso} title="El pedido, nuestros oficios, lo que respondieron y compartir la respuesta" sx={{ height: 24, fontSize: 12 }} />
+          )}
           {vista === 'exp' && exp.existe && (
             <>
               <Typography variant="caption" color="text.secondary">{resumenExpediente(exp)}</Typography>
@@ -619,7 +738,29 @@ const VisorDocumento = forwardRef<
           )}
         </Box>
       )}
+      {pestanaVisible === 'respuesta' && control && control.destinatarios.length > 1 && (() => {
+        const faltan = control.destinatarios.filter((d) => !d.respuestas.length).map((d) => d.nombre || d.linea)
+        const texto = `Respondieron ${control.respondieron} de ${control.destinatarios.length}${faltan.length ? ` · faltan: ${faltan.join(', ')}` : ''}`
+        return (
+          <Typography variant="caption" color={faltan.length ? 'text.secondary' : 'success.main'} title={texto} noWrap component="div" sx={{ mb: 0.75 }}>
+            {texto}
+          </Typography>
+        )
+      })()}
       {contenido}
+      <DialogoSubirRespuesta
+        documentoId={documentoId}
+        abierto={subirRespuesta}
+        alCerrar={() => setSubirRespuesta(false)}
+        alSubir={(n) => {
+          setSubirRespuesta(false)
+          cargar()
+          window.dispatchEvent(new Event(EVENTO_RELACIONES))
+          setPreferida('respuesta')
+          alAvisar?.('success', `Respuesta registrada (${n} archivo${n === 1 ? '' : 's'}): el oficio queda respondido.`)
+        }}
+        alAvisar={alAvisar}
+      />
       {urlMostrada && (
         <VisorAvanzado
           url={urlMostrada}
@@ -634,5 +775,80 @@ const VisorDocumento = forwardRef<
     </Box>
   )
 })
+
+/** «Subir la respuesta» (2026-10-26, la secretaria): el documento con que la entidad contestó este oficio, con su
+ *  número y fecha. Va por la API de siempre (`/relaciones-externas`, «Respondido por»): el oficio
+ *  queda respondido. Lo mismo que «Archivos del trámite › Documentos recibidos y relacionados», a mano. */
+function DialogoSubirRespuesta({ documentoId, abierto, alCerrar, alSubir, alAvisar }: {
+  documentoId: string
+  abierto: boolean
+  alCerrar: () => void
+  alSubir: (archivos: number) => void
+  alAvisar?: (tipo: 'success' | 'error' | 'info' | 'warning', texto: string) => void
+}) {
+  const [archivos, setArchivos] = useState<File[]>([])
+  const [numero, setNumero] = useState('')
+  const [institucion, setInstitucion] = useState('')
+  const [fecha, setFecha] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  useEffect(() => {
+    if (!abierto) return
+    setArchivos([])
+    setNumero('')
+    setInstitucion('')
+    setFecha('')
+  }, [abierto])
+  const listo = archivos.length > 0 && numero.trim() !== '' && fecha !== ''
+  const guardar = async () => {
+    const exceso = archivos.map(excedeLimite).find(Boolean)
+    if (exceso) {
+      alAvisar?.('error', exceso)
+      return
+    }
+    setGuardando(true)
+    try {
+      const fd = new FormData()
+      fd.append('tipo', 'respondido')
+      fd.append('numero', numero.trim())
+      fd.append('doc_tipo', /^\s*carta/i.test(numero) ? 'Carta' : /^\s*oficio/i.test(numero) ? 'Oficio' : '')
+      fd.append('institucion', institucion.trim())
+      fd.append('fecha', fecha)
+      archivos.forEach((f) => fd.append('archivos', f))
+      await subirArchivo(`/api/documentos/${documentoId}/relaciones-externas`, fd)
+      alSubir(archivos.length)
+    } catch (e) {
+      alAvisar?.('error', e instanceof Error ? e.message : 'No se pudo registrar la respuesta.')
+    } finally {
+      setGuardando(false)
+    }
+  }
+  return (
+    <Dialog open={abierto} onClose={guardando ? undefined : alCerrar} fullWidth maxWidth="xs">
+      <DialogTitle sx={{ pb: 0.5 }}>Subir la respuesta</DialogTitle>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }}>
+        <Typography variant="body2" color="text.secondary">
+          El documento con que la entidad contestó este oficio. Al guardarlo, el oficio queda respondido.
+        </Typography>
+        <Button component="label" variant="outlined" startIcon={<UploadFileIcon />} sx={{ justifyContent: 'flex-start', textTransform: 'none' }}>
+          {archivos.length ? archivos.map((f) => f.name).join(', ') : 'Elegir el PDF de la respuesta'}
+          <input type="file" hidden multiple accept=".pdf,.jpg,.jpeg,.png,.docx,.xlsx"
+            onChange={(e) => setArchivos(Array.from(e.target.files ?? []))} />
+        </Button>
+        <TextField size="small" label="Documento" placeholder="Oficio N.° 0456-2026-MINEDU/DM" value={numero}
+          onChange={(e) => setNumero(e.target.value)} required helperText="Su número, como figura en el documento." />
+        <TextField size="small" label="Entidad" placeholder="Ministerio de Educación" value={institucion}
+          onChange={(e) => setInstitucion(e.target.value)} />
+        <TextField size="small" type="date" label="Fecha del documento" value={fecha} onChange={(e) => setFecha(e.target.value)}
+          required InputLabelProps={{ shrink: true }} helperText="La que lleva la respuesta (no la de hoy, salvo que sea de hoy)." />
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={alCerrar} disabled={guardando}>Cancelar</Button>
+        <Button variant="contained" onClick={() => void guardar()} disabled={!listo || guardando}>
+          {guardando ? 'Guardando…' : 'Guardar la respuesta'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
 
 export default VisorDocumento

@@ -15,15 +15,17 @@ from pathlib import Path
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from tiqsi.modulo import opcional
+from qillqasqa.servicios.personal import opcional
 
 from qillqasqa.modelos import Documento, PedidoSR, Proyecto, ProyectoFuente, Relacion, SemanaSR
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios import referencias as ref
 from qillqasqa.servicios.numeracion import numero_mostrado
 # Crear una relación es de la plataforma, dueña de la tabla («relaciones.v1»); se reexporta para quien la llama de aquí.
+from qillqasqa.servicios import relaciones_contrato
 from qillqasqa.servicios.relaciones_contrato import registrar  # noqa: F401
 from qillqasqa.tipos import asunto_de, tipo_config
+from qillqasqa.servicios import visibilidad as svc_vis
 
 log = logging.getLogger("qillqa.relaciones")
 
@@ -107,6 +109,114 @@ async def fuentes_del_proyecto(sesion: AsyncSession, pid: int, usuario_id: int, 
     return cambios
 
 
+# --- la fuente que sustenta un artículo (2026-12-02) ------------------------------------------------------------------
+# `../qillqa/docs/plataforma/propuesta-taller-de-produccion.md` §9.7.C. Una fuente se pegaba a una PARTE del proyecto
+# (`ProyectoFuente.seccion`) y nunca al artículo que sostiene, de modo que la matriz de trazabilidad decía qué artículo
+# realiza cada objetivo pero nada decía qué libro o qué glosa lo sustenta. Se resuelve con la tabla `relaciones`, sin
+# columna nueva ni migración, y con tres propiedades que ya están en el modelo: su clave única hace la operación
+# idempotente, `fuente='manual'` nunca la toca la sincronización de las citas del texto (un enganche hecho a mano tiene
+# que sobrevivir a cada guardado), y el Mapa de relaciones la dibuja sin una línea de código más.
+TIPO_SUSTENTA = "sustenta"
+#: El `contexto` de una relación de sustento: la clave de la unidad del articulado que `ley_taller.articulos` calcula
+#: («7», «15-A», «II», «dcf:PRIMERA»), no un número suelto, para que una final PRIMERA y una transitoria PRIMERA no se
+#: confundan.
+CONTEXTO_ARTICULO = "articulo:"
+LARGO_UNIDAD = 60
+
+
+def destino_de_fuente(f: ProyectoFuente) -> str:
+    """A qué apunta el sustento: la EVIDENCIA, no la fila. Su clave estable si la tiene (`calibre:10517`,
+    `lectura:glosa:…`), y si no, la fila misma (`pf:<id>`), que es lo único estable que le queda. Así dos filas con la
+    misma clave comparten el sustento, que es lo correcto: lo que sostiene el artículo es la obra, no el renglón."""
+    return (f.clave_externa or "").strip() or f"pf:{f.id}"
+
+
+def unidad_de_contexto(contexto: str) -> str:
+    """«articulo:dcf:PRIMERA» → «dcf:PRIMERA»; '' si ese contexto no es de un sustento. Pura."""
+    c = (contexto or "").strip()
+    return c[len(CONTEXTO_ARTICULO):] if c.startswith(CONTEXTO_ARTICULO) else ""
+
+
+def limpiar_unidad(unidad: str) -> str:
+    """La clave de unidad como se guarda: sin espacios de más y acotada. '' si no dice nada. Pura."""
+    return " ".join(str(unidad or "").split())[:LARGO_UNIDAD]
+
+
+async def sustentos(sesion: AsyncSession, pid: int) -> dict[str, list[str]]:
+    """{clave de la unidad: [destinos que la sustentan]} de un proyecto, en el orden en que se engancharon."""
+    filas = (await sesion.execute(
+        select(Relacion).where(Relacion.origen == f"pl:{pid}", Relacion.tipo == TIPO_SUSTENTA,
+                               Relacion.contexto.like(f"{CONTEXTO_ARTICULO}%")).order_by(Relacion.id)
+    )).scalars().all()
+    salida: dict[str, list[str]] = {}
+    for r in filas:
+        unidad = unidad_de_contexto(r.contexto)
+        if unidad and r.destino not in salida.setdefault(unidad, []):
+            salida[unidad].append(r.destino)
+    return salida
+
+
+async def sustentos_por_fuente(sesion: AsyncSession, fuentes) -> dict[int, list[str]]:
+    """{id de la fuente: [claves de unidad que sustenta]}, para la pantalla del proyecto. Dos filas con la misma clave
+    comparten sus sustentos, como dice `destino_de_fuente`."""
+    fuentes = list(fuentes or ())
+    if not fuentes:
+        return {}
+    pid = fuentes[0].proyecto_id
+    por_unidad = await sustentos(sesion, pid)
+    por_destino: dict[str, list[str]] = {}
+    for unidad, destinos in por_unidad.items():
+        for d in destinos:
+            por_destino.setdefault(d, []).append(unidad)
+    return {f.id: list(por_destino.get(destino_de_fuente(f), ())) for f in fuentes}
+
+
+async def sustentar(sesion: AsyncSession, pid: int, f: ProyectoFuente, unidad: str, usuario_id: int | None) -> bool:
+    """Deja dicho que esta fuente sustenta esa unidad del articulado. Idempotente (la clave única de `relaciones`):
+    → si era nueva. No hace commit.
+
+    `datos` guarda lo que la pantalla y el Mapa muestran sin volver a buscar, y de qué fecha es lo que se enganchó:
+    un escenario de costo no tiene versión y su modelo se recalcula, así que sin esto no habría forma de saber que la
+    pieza se quedó con una cifra vieja (§9.7.B)."""
+    from datetime import datetime, timezone
+
+    unidad = limpiar_unidad(unidad)
+    if not unidad:
+        raise ValueError("Hay que decir qué artículo o disposición sustenta.")
+    existia = await relaciones_contrato.existe_en(
+        sesion, f"pl:{pid}", destino_de_fuente(f), TIPO_SUSTENTA, f"{CONTEXTO_ARTICULO}{unidad}", "manual")
+    await registrar(sesion, origen=f"pl:{pid}", destino=destino_de_fuente(f), tipo=TIPO_SUSTENTA,
+                    contexto=f"{CONTEXTO_ARTICULO}{unidad}", fuente="manual", texto=f.referencia or "",
+                    datos={"enganchada_en": datetime.now(timezone.utc).date().isoformat()}, usuario_id=usuario_id)
+    return not existia
+
+
+async def quitar_sustento(sesion: AsyncSession, pid: int, f: ProyectoFuente, unidad: str) -> int:
+    """Deshace ese sustento; → cuántas relaciones quitó. No hace commit."""
+    unidad = limpiar_unidad(unidad)
+    n = (await sesion.execute(delete(Relacion).where(
+        Relacion.origen == f"pl:{pid}", Relacion.destino == destino_de_fuente(f), Relacion.tipo == TIPO_SUSTENTA,
+        Relacion.contexto == f"{CONTEXTO_ARTICULO}{unidad}", Relacion.fuente == "manual"))).rowcount or 0
+    return n
+
+
+async def olvidar_sustentos(sesion: AsyncSession, pid: int, f: ProyectoFuente) -> int:
+    """Al quitar una fuente, sus sustentos se van con ella; → cuántos. `relaciones` no tiene clave foránea hacia
+    `proyecto_fuentes`, así que sin esto quedarían huérfanos y el Mapa dibujaría una evidencia que ya no está.
+
+    Si otra fila del proyecto lleva la MISMA clave, los sustentos se quedan: apuntan a la evidencia, no a la fila."""
+    destino = destino_de_fuente(f)
+    if f.clave_externa:
+        otra = (await sesion.execute(select(ProyectoFuente.id).where(
+            ProyectoFuente.proyecto_id == pid, ProyectoFuente.clave_externa == f.clave_externa,
+            ProyectoFuente.id != f.id).limit(1))).first()
+        if otra is not None:
+            return 0
+    n = (await sesion.execute(delete(Relacion).where(
+        Relacion.origen == f"pl:{pid}", Relacion.destino == destino, Relacion.tipo == TIPO_SUSTENTA))).rowcount or 0
+    return n
+
+
 async def depurar_textos(sesion: AsyncSession, origen: str, texto: str) -> int:
     """Relaciones insertadas en un texto plano (`fuente='texto'`, p. ej. los textos del
     informe SR): se quitan las cuyo texto ya no aparece. No hace commit."""
@@ -164,7 +274,8 @@ async def _obras_zotero(q: str, limite: int) -> list[dict]:
         return []
 
 
-async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: bool = False, por_grupo: int = 6) -> list[dict]:
+async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: bool = False, por_grupo: int = 6,
+                 usuario=None) -> list[dict]:
     """Lo citable que coincide con `q`, en grupos (normas, documentos, proyectos…). Cada
     resultado: {tipo, id, texto (lo que se inserta), etiqueta, detalle, grupo, puntaje,
     nota (referencia de Zotero que va en nota al pie), url}. `contexto` ('documento', 'parte', 'informe') solo
@@ -210,6 +321,9 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
         docs = (await sesion.execute(select(Documento).order_by(Documento.id.desc()).limit(3000))).scalars().all()
         for d in docs:
             if d.oculto and not ver_ocultos:
+                continue
+            # Un borrador privado solo lo encuentra su autor (2026-10-29, servicios/visibilidad.py).
+            if svc_vis.es_privado(d) and not svc_vis.es_suyo(d, usuario):
                 continue
             numero = numero_mostrado(d) if d.numero is not None or d.origen != "qillqa" else f"{tipo_config(d.tipo)['nombre']} (borrador)"
             asunto = asunto_de(d.tipo, d.campos) or ""
@@ -275,7 +389,13 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
             insts.update(await puertos.instituciones_por_id(faltan))
         for p in personas:
             inst = insts.get(p.institucion_id) if p.institucion_id else None
-            detalle = ", ".join(x for x in (p.cargo, inst.siglas or inst.nombre if inst else "") if x)
+            # El cargo en la institución o, sin él, el de la organización con su sigla (Qillqa, 2026-10-27: dos cargos).
+            org_cargo = getattr(p, "organizacion_cargo", "") or ""
+            org = getattr(p, "organizacion_siglas", "") or getattr(p, "organizacion", "") or ""
+            if p.cargo or not org_cargo:
+                detalle = ", ".join(x for x in (p.cargo, inst.siglas or inst.nombre if inst else "") if x)
+            else:
+                detalle = ", ".join(x for x in (org_cargo, org) if x)
             poner("persona", p.id, p.nombre, p.nombre, detalle, ref.puntuar(filtrar, p.nombre, detalle))
 
     # Obras de Zotero: se inserta SU cita en el texto («(Cotler, 1978)») y su referencia va en

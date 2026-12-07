@@ -53,6 +53,9 @@ def _orden(raiz: Path, argumentos: list[str]) -> list[str]:
 
 
 async def _ejecutar(orden: list[str], raiz: Path, espera: int = ESPERA) -> tuple[int, str]:
+    # Sin la carpeta, el sistema responde igual que sin intérprete (FileNotFoundError): se dice cuál falta (2026-10-22).
+    if not raiz.is_dir():
+        raise ErrorGenerador(f"No existe la carpeta de los informes de la semana «{raiz}» (ISR_RAIZ).")
     entorno = dict(os.environ, MDD_RUTA=config.mdd_ruta, ISR_RAIZ=str(raiz), PYTHONUNBUFFERED="1")
     carpeta_python = str(Path(_interprete()).parent)
     if Path(carpeta_python).is_dir():

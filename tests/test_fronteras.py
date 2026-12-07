@@ -7,7 +7,8 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 PAQUETE = RAIZ / "qillqasqa"
-TERCEROS = {"fastapi", "sqlalchemy", "pydantic", "pydantic_settings", "starlette", "tiqsi", "docx", "yaml", "multipart"}
+TERCEROS = {"fastapi", "sqlalchemy", "pydantic", "pydantic_settings", "starlette", "tiqsi", "docx", "yaml", "multipart",
+            "PIL"}  # Pillow: las piezas gráficas de los emisores (pyproject.toml)
 
 
 def _importados(archivo: Path) -> set[str]:

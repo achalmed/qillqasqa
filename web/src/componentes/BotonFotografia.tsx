@@ -7,8 +7,16 @@
 // «Elegir de la Fototeca» (2026-10-06): la foto se exporta con sus ajustes (tamaño
 // «documento», JPG) y entra por el MISMO camino de subida, así que el nodo y el PDF
 // no distinguen su origen; la Fototeca anota que se usó en este proyecto.
+//
+// Título y fuente en un solo diálogo (2026-11-16): la fuente con el campo común de Tiqsi (CampoFuente), que guía a APA 7
+// con el ejemplo y avisa, tenue y sin impedir guardar, si no tiene la forma (Edison: «estrictamente en sistema APA»).
 import { useRef, useState } from 'react'
 import Button from '@mui/material/Button'
+import Dialog from '@mui/material/Dialog'
+import DialogActions from '@mui/material/DialogActions'
+import DialogContent from '@mui/material/DialogContent'
+import DialogTitle from '@mui/material/DialogTitle'
+import TextField from '@mui/material/TextField'
 import IconButton from '@mui/material/IconButton'
 import Tooltip from '@mui/material/Tooltip'
 import Menu from '@mui/material/Menu'
@@ -19,7 +27,8 @@ import UploadIcon from '@mui/icons-material/Upload'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
 import { NodeSelection } from '@tiptap/pm/state'
 import type { Editor } from '@tiptap/react'
-import { api, descargarBlob, subirArchivo, pedirTexto } from '@qillqa/tiqsi'
+import { api, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
+import { CampoFuente } from '@qillqa/tiqsi/editor/CampoFuente.tsx'
 import { Selector } from './qillqasqa/piezas'
 import type { FotoElegida as Foto } from './qillqasqa/apoyo'
 
@@ -37,12 +46,18 @@ export default function BotonFotografia({ editor, pid, alAvisar, soloIcono = fal
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [fototeca, setFototeca] = useState(false)
 
-  async function pedirTextos(titulo: string, fuente: string) {
-    const t = await pedirTexto('Título de la fotografía (va debajo de «FOTOGRAFÍA — N° …»):', { inicial: titulo, etiqueta: 'Título' })
-    if (t === null) return null
-    const f = await pedirTexto('Fuente de la fotografía (va en nota al pie; puede quedar vacía):', { inicial: fuente, etiqueta: 'Fuente' })
-    if (f === null) return null
-    return { titulo: t.trim(), fuente: f.trim() }
+  type Textos = { titulo: string; fuente: string }
+  const [pedido, setPedido] = useState<Textos | null>(null)
+  const responder = useRef<((t: Textos | null) => void) | null>(null)
+
+  function pedirTextos(titulo: string, fuente: string): Promise<Textos | null> {
+    setPedido({ titulo, fuente })
+    return new Promise((resolver) => { responder.current = resolver })
+  }
+  function cerrarTextos(t: Textos | null) {
+    setPedido(null)
+    responder.current?.(t ? { titulo: t.titulo.trim(), fuente: t.fuente.trim() } : null)
+    responder.current = null
   }
 
   async function alPulsar(e: React.MouseEvent<HTMLElement>) {
@@ -127,6 +142,18 @@ export default function BotonFotografia({ editor, pid, alAvisar, soloIcono = fal
         </MenuItem>
       </Menu>
       <Selector abierto={fototeca} accion="Insertar" alCerrar={() => setFototeca(false)} alElegir={desdeFototeca} />
+      <Dialog open={Boolean(pedido)} onClose={() => cerrarTextos(null)} fullWidth maxWidth="sm">
+        <DialogTitle>Título y fuente de la fotografía</DialogTitle>
+        <DialogContent>
+          <TextField autoFocus fullWidth label="Título" helperText="Va debajo de «FOTOGRAFÍA — N° …»." value={pedido?.titulo ?? ''}
+            onChange={(e) => pedido && setPedido({ ...pedido, titulo: e.target.value })} sx={{ mt: 1, mb: 2 }} />
+          <CampoFuente clase="fotografia" valor={pedido?.fuente ?? ''} alCambiar={(fuente) => pedido && setPedido({ ...pedido, fuente })} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => cerrarTextos(null)}>Cancelar</Button>
+          <Button variant="contained" onClick={() => cerrarTextos(pedido)}>Aceptar</Button>
+        </DialogActions>
+      </Dialog>
     </>
   )
 }

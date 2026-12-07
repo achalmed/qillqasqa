@@ -101,3 +101,111 @@ def aniversarios(distritos: list[dict], hoy: date, dias: int) -> list[dict]:
             anios = f.year - d["anio"] if d.get("anio") else None
             salida.append({**d, "fecha_aniversario": f.isoformat(), "faltan": faltan, "anios": anios})
     return sorted(salida, key=lambda x: (x["faltan"], x["provincia"], x["distrito"]))
+
+
+# --------------------------------------------------------------------------
+# FECHA DE CELEBRACIÓN ACORDADA (2026-11-25, Edison: «¿por qué no puedo
+# actualizar o editar las fechas aquí? Dame la opción de editar; quiero poner
+# la de Huanta para enviar una moción de saludo»).
+#
+# El CSV guarda la fecha JURÍDICA del INEI y NO se toca: su procedencia queda
+# en git. La corrección vive en la BD (`qillqasqa_ajustes`, clave
+# `territorio_fechas`), con el motivo y quién la puso; manda sobre la jurídica
+# para los avisos y las mociones de saludo, y se quita para volver al catálogo.
+# Así los distritos de la «Época de la Independencia» (Huanta, Huamanguilla,
+# Luricocha) y los que celebran otro día (fiesta patronal, acuerdo municipal)
+# tienen aniversario sin perder la fuente ni inventarle una ley.
+# --------------------------------------------------------------------------
+AJUSTE_FECHAS = "territorio_fechas"
+
+
+def clave_distrito(d: dict) -> str:
+    """«Ayacucho|Huanta|Huanta (capital)»: la clave de su fecha acordada.
+
+    Va por nombre y no por `id`, porque el id es el número de fila del CSV y se
+    corre al agregar un distrito."""
+    return f"{d['departamento']}|{d['provincia']}|{d['distrito']}"
+
+
+def normalizar_celebracion(valor: dict) -> dict:
+    """La fecha acordada lista para guardar; `ValueError` si no se sostiene.
+
+    `anio` es el de la creación: opcional, porque sin él no se cuentan los años
+    (los distritos sin fecha jurídica no lo tienen)."""
+    try:
+        dia, mes = int(valor.get("dia") or 0), int(valor.get("mes") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("El día y el mes deben ser números.")
+    try:
+        date(2000, mes, dia)  # año bisiesto: admite el 29 de febrero
+    except ValueError:
+        raise ValueError("Esa fecha no existe; revise el día y el mes.")
+    motivo = " ".join(str(valor.get("motivo") or "").split())
+    if len(motivo) < 4:
+        raise ValueError("Escriba de dónde sale la fecha (acuerdo municipal, costumbre, norma…).")
+    anio = valor.get("anio")
+    if anio not in (None, ""):
+        try:
+            anio = int(anio)
+        except (TypeError, ValueError):
+            raise ValueError("El año de creación debe ser un número.")
+        if not 1500 <= anio <= date.today().year:
+            raise ValueError(f"El año de creación debe estar entre 1500 y {date.today().year}.")
+    else:
+        anio = None
+    salida = {"dia": dia, "mes": mes, "anio": anio, "motivo": motivo[:300]}
+    for k in ("quien", "cuando"):
+        if valor.get(k):
+            salida[k] = str(valor[k])[:120]
+    return salida
+
+
+def aplicar_celebraciones(distritos_: list[dict], acordadas: dict) -> list[dict]:
+    """Copia de los distritos con la fecha acordada encima de la jurídica. Pura.
+
+    El catálogo sigue intacto en `norma` y `creacion` (la pantalla los muestra);
+    `celebracion` dice que esta fecha la puso el despacho y por qué."""
+    salida = []
+    for d in distritos_:
+        c = acordadas.get(clave_distrito(d))
+        if not c:
+            salida.append(d)
+            continue
+        nuevo = {**d, "mes": c.get("mes"), "dia": c.get("dia"), "celebracion": c}
+        if c.get("anio"):
+            nuevo["anio"] = c["anio"]
+        salida.append(nuevo)
+    return salida
+
+
+async def celebraciones(sesion) -> dict:
+    """Las fechas acordadas guardadas (clave de distrito → fecha); {} si no hay ninguna."""
+    from qillqasqa.modelos import AjusteQillqasqa
+
+    fila = await sesion.get(AjusteQillqasqa, AJUSTE_FECHAS)
+    return dict(fila.valor or {}) if fila else {}
+
+
+async def con_celebraciones(sesion) -> list[dict]:
+    """Los distritos del catálogo con las fechas acordadas aplicadas."""
+    return aplicar_celebraciones(distritos(), await celebraciones(sesion))
+
+
+async def guardar_celebracion(sesion, d: dict, valor: dict | None) -> dict:
+    """Pone (o quita, con `valor` None) la fecha acordada de un distrito. Sin commit.
+
+    Devuelve todas las acordadas ya guardadas."""
+    from qillqasqa.modelos import AjusteQillqasqa
+
+    todas = await celebraciones(sesion)
+    k = clave_distrito(d)
+    if valor is None:
+        todas.pop(k, None)
+    else:
+        todas[k] = normalizar_celebracion(valor)
+    fila = await sesion.get(AjusteQillqasqa, AJUSTE_FECHAS)
+    if fila is None:
+        sesion.add(AjusteQillqasqa(clave=AJUSTE_FECHAS, valor=todas))
+    else:
+        fila.valor = todas
+    return todas

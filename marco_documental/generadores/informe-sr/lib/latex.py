@@ -84,37 +84,105 @@ def escapar(texto) -> str:
 
 
 def _inline(s: str) -> str:
+    # ~~tachado~~ (2026-10-22): llega ya escapado, cada «~» como \textasciitilde{}.
+    s = re.sub(r"\\textasciitilde\{\}\\textasciitilde\{\}(.+?)\\textasciitilde\{\}\\textasciitilde\{\}", r"\\sout{\1}", s)
     s = re.sub(r"\*\*(.+?)\*\*", r"\\textbf{\1}", s)
     s = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"\\emph{\1}", s)
     return s
 
 
+_FILA_TABLA = re.compile(r"^\s*\|.*\|\s*$")
+_SEPARADOR_TABLA = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _celdas_md(linea: str) -> list[str]:
+    """Las celdas de una fila «| a | b |» (un «\\|» es una barra dentro de la celda)."""
+    cuerpo = linea.strip()[1:-1]
+    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", cuerpo)]
+
+
+def _tabla_md(lineas: list[str]) -> str:
+    """Una tabla Markdown (2026-11-12, el editor del informe la arma con las mismas herramientas que Gestión documental)
+    → longtable con las líneas del marco: encabezado en seminegrita si la segunda línea es «|---|», columnas iguales a
+    todo el ancho, cifras a la derecha."""
+    filas = [ln for ln in lineas if not _SEPARADOR_TABLA.match(ln)]
+    con_encabezado = len(lineas) > 1 and bool(_SEPARADOR_TABLA.match(lineas[1]))
+    celdas = [_celdas_md(f) for f in filas]
+    ncols = max((len(c) for c in celdas), default=1) or 1
+    cifra = re.compile(r"^(S/\.?\s*)?-?[\d.,\s]+%?$")
+    derecha = [all(cifra.match(c[j]) for c in celdas[1 if con_encabezado else 0:] if j < len(c) and c[j]) and any(
+        j < len(c) and c[j] for c in celdas[1 if con_encabezado else 0:]) for j in range(ncols)]
+
+    def fila(cs: list[str], negrita: bool) -> str:
+        partes = []
+        for j in range(ncols):
+            t = _inline(escapar(cs[j])) if j < len(cs) else ""
+            if negrita and t:
+                t = rf"{{\fuentedatossemi {t}}}"
+            if t and derecha[j] and not negrita:
+                t = rf"{{\raggedleft {t}\par}}"
+            partes.append("{}" + t if t.startswith("[") else t)
+        return " & ".join(partes) + r" \\"
+
+    col = rf"p{{\dimexpr\linewidth/{ncols} - 2\tabcolsep\relax}}"
+    out = [r"{\small", rf"\begin{{longtable}}{{@{{}} {' '.join([col] * ncols)} @{{}}}}", r"\toprule"]
+    if con_encabezado:
+        out += [fila(celdas[0], True), r"\midrule", r"\endhead"]
+        celdas = celdas[1:]
+    out += [fila(c, False) for c in celdas]
+    out += [r"\bottomrule", r"\end{longtable}}"]
+    return "\n".join(out)
+
+
 def md_a_tex(texto) -> str:
     """Markdown mínimo → LaTeX. Se escapa ANTES de interpretar las marcas.
 
-    Soporta: párrafos (línea en blanco), **negrita**, *cursiva*, listas con «- ».
-    Pensado para los textos narrativos de informe.yaml (presentación,
-    metodología, conclusiones)."""
+    Soporta: párrafos (línea en blanco), **negrita**, *cursiva*, ~~tachado~~, listas con «- » y tablas «| a | b |»
+    (2026-11-12). Pensado para los textos narrativos de informe.yaml (presentación, metodología, conclusiones)."""
     if not texto:
         return ""
-    bloques, lista, salida = [], [], []
-    for linea in escapar(texto).splitlines():
-        if linea.strip().startswith("- "):
-            lista.append(linea.strip()[2:].strip())
-            continue
+    bloques, lista, tabla, salida = [], [], [], []
+
+    def cerrar_parrafo() -> None:
+        nonlocal bloques
+        if bloques:
+            salida.append(_inline(" ".join(bloques)))
+            bloques = []
+
+    def cerrar_lista() -> None:
+        nonlocal lista
         if lista:
             salida.append("\\begin{itemize}\n" + "\n".join(f"  \\item {_inline(i)}" for i in lista) + "\n\\end{itemize}")
             lista = []
+
+    def cerrar_tabla() -> None:
+        nonlocal tabla
+        if tabla:
+            salida.append(_tabla_md(tabla))
+            tabla = []
+
+    for cruda in str(texto).splitlines():
+        # Las tablas se leen ANTES de escapar (sus «|» separan celdas); cada celda se escapa por su cuenta.
+        if _FILA_TABLA.match(cruda) or (tabla and _SEPARADOR_TABLA.match(cruda)):
+            cerrar_parrafo()
+            cerrar_lista()
+            tabla.append(cruda)
+            continue
+        cerrar_tabla()
+        linea = escapar(cruda)
+        if linea.strip().startswith("- "):
+            # El párrafo que la precede sin línea en blanco va ANTES de la lista (2026-11-11: salía después).
+            cerrar_parrafo()
+            lista.append(linea.strip()[2:].strip())
+            continue
+        cerrar_lista()
         if linea.strip() == "":
-            if bloques:
-                salida.append(_inline(" ".join(bloques)))
-                bloques = []
+            cerrar_parrafo()
         else:
             bloques.append(linea.strip())
-    if lista:
-        salida.append("\\begin{itemize}\n" + "\n".join(f"  \\item {_inline(i)}" for i in lista) + "\n\\end{itemize}")
-    if bloques:
-        salida.append(_inline(" ".join(bloques)))
+    cerrar_tabla()
+    cerrar_lista()
+    cerrar_parrafo()
     return "\n\n".join(salida)
 
 

@@ -133,6 +133,30 @@ def _linea_titulo(linea: str) -> str:
     return caja_titulo(linea)
 
 
+def linea_por_elemento(valor):
+    """Una lista (o tupla) como la guarda la web: una línea por elemento, sin
+    `None` ni vacíos (las anidadas se aplanan). Lo demás pasa tal cual."""
+    if not isinstance(valor, (list, tuple)):
+        return valor
+    lineas = []
+    for elemento in valor:
+        texto = linea_por_elemento(elemento)
+        if texto is None:
+            continue
+        texto = str(texto).strip()
+        if texto:
+            lineas.append(texto)
+    return "\n".join(lineas)
+
+
+def campos_en_texto(campos: dict | None) -> dict:
+    """Los campos con toda lista convertida en texto de una línea por elemento
+    (`linea_por_elemento`). La web siempre manda texto; un script que mandó
+    `destinatario_nombre` y `con_copia` como listas dejó en la base valores que
+    tumbaron la bandeja de todos (incidente del 2026-10-26). No muta la entrada."""
+    return {clave: linea_por_elemento(valor) for clave, valor in (campos or {}).items()}
+
+
 def normalizar_campos(campos: dict) -> dict:
     """Devuelve los campos con la normalización de mayúsculas aplicada.
     No muta el dict de entrada; los valores no-texto pasan tal cual."""

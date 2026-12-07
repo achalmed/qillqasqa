@@ -17,6 +17,7 @@ from __future__ import annotations
 from tiqsi.bandeja_sql import BandejaSQL, guardar
 
 from qillqasqa.modelos import BANDEJA, BaseQillqasqa
+from qillqasqa.servicios import personal
 
 ORIGEN = "qillqasqa"
 
@@ -34,7 +35,9 @@ def _quien(usuario, usuario_id: int | None) -> int | None:
 async def emitir(sesion, nombre: str, entidad: str, datos: dict | None = None, clave: str | None = None,
                  usuario=None, usuario_id: int | None = None) -> None:
     """Un hecho para las reglas de Qillqa y para quien lo escuche en el bus. Sin `clave`, Qillqa pone la de siempre
-    (nombre y entidad): una segunda entrega no hace nada."""
+    (nombre y entidad): una segunda entrega no hace nada. Dentro del espacio personal no sale nada (servicios/personal.py)."""
+    if personal.silencio():
+        return
     await guardar(sesion, BANDEJA, nombre, {**dict(datos or {}), "entidad": entidad or "",
                                             "emitido_por": _quien(usuario, usuario_id), "clave": clave}, origen=ORIGEN)
 
@@ -43,7 +46,7 @@ def avisar(sesion, usuario_id: int | None, texto: str, tipo: str = "", documento
            evitar: int | None = None, proyecto_id: int | None = None, destino: str = "") -> None:
     """Un aviso en la campana de `usuario_id` (los mismos campos que `notificaciones.crear`); nadie se avisa a sí
     mismo (`evitar`)."""
-    if not usuario_id or usuario_id == evitar:
+    if not usuario_id or usuario_id == evitar or personal.silencio():
         return
     sesion.add(SalidaQillqasqa(tipo="aviso.nuevo", origen=ORIGEN, intentos=0, error="", datos={
         "usuario_id": usuario_id, "texto": texto[:500], "tipo": tipo, "documento_id": documento_id,
@@ -52,6 +55,8 @@ def avisar(sesion, usuario_id: int | None, texto: str, tipo: str = "", documento
 
 async def conciliar(sesion, documento: dict, usuario_id: int | None) -> None:
     """«recibidos.conciliar»: la Mesa de Partes pone al día los recibidos que este documento responde."""
+    if personal.silencio():
+        return
     await guardar(sesion, BANDEJA, "recibidos.conciliar", {"documento": documento, "usuario_id": usuario_id}, origen=ORIGEN)
 
 

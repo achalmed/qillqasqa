@@ -33,6 +33,7 @@ async def listar_etapas(_=Depends(usuario_actual)) -> list[dict]:
 @router.get("/{codigo}/siguiente-numero")
 async def siguiente_numero(
     codigo: str,
+    emisor_id: int | None = None,
     _=Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
@@ -44,6 +45,10 @@ async def siguiente_numero(
     if codigo not in TIPOS:
         raise HTTPException(404, f"Tipo de documento desconocido: {codigo}")
     cfg = TIPOS[codigo]
+    # Con otro emisor, su serie (servicios/emisores.py): JPOF lleva su propio correlativo.
+    from qillqasqa.servicios import emisores
+
+    cfg = {**cfg, "serie": emisores.serie_de(cfg["serie"], emisor_id)}
     ultimo = (
         await sesion.execute(
             text(

@@ -54,7 +54,7 @@ def _inline(s: str) -> list[dict]:
     en una lista de nodos de texto TipTap con marcas."""
     nodos: list[dict] = []
     i = 0
-    patron = re.compile(r"\\(textbf|emph|textit|underline|url|href|footnote)\b")
+    patron = re.compile(r"\\(textbf|emph|textit|underline|underLine|url|href|footnote)\b")
     while i < len(s):
         m = patron.search(s, i)
         if not m:
@@ -88,7 +88,8 @@ def _inline(s: str) -> list[dict]:
         else:
             contenido, j = _grupo(s, j)
             marca = {"textbf": "bold", "emph": "italic",
-                     "textit": "italic", "underline": "underline"}[cmd]
+                     "textit": "italic", "underline": "underline",
+                     "underLine": "underline"}[cmd]
             # el contenido puede tener más inline anidado
             for sub in _inline(contenido):
                 sub.setdefault("marks", []).append({"type": marca})
@@ -313,6 +314,8 @@ def extraer_formato(tex: str) -> dict:
         fmt["fmt_folio"] = "no"
     elif "\\confolio" in tex:
         fmt["fmt_folio"] = "si"
+    if re.search(r"\\mostrar\{[^}]*siglas\s*=\s*(true|si)", tex):
+        fmt["fmt_siglas"] = "si"
     # Firma que SIGUE al texto: el generador solo emite «\vfill» antes de
     # \bloquefirma cuando la firma va anclada al pie (desde 2026-09-07 el
     # \selloalfondo va SIEMPRE, así que ya no sirve de señal).

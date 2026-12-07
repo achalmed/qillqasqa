@@ -4,7 +4,7 @@ id: SR-00
 informe: ISR-00
 anio: 2000
 mes: 1
-slug: "«slug»"
+nombre_corto: "«slug»"           # la parte descriptiva del nombre de la carpeta (se llamó «slug» hasta el 2026-10-22)
 tema: "«Tema de la semana»"
 estado: activo
 periodo:

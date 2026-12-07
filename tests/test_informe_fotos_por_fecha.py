@@ -36,3 +36,30 @@ def test_preparar_escribe_nombres_por_fecha(tmp_path, monkeypatch):
     sel = tmp_path / "informe" / fotos.config.SUB_FOTOS / "seleccion"
     assert sorted(p.name for p in sel.glob("*.jpg")) == ["20260824_155127.jpg", "20260824_155127_g.jpg",
                                                          "20260824_155127_h.jpg"]
+
+
+def test_una_portada_sin_original_no_tumba_el_informe(tmp_path, monkeypatch, capsys):
+    # Auditoría SR-06 (2026-11-14): el original de la portada se movió del banco y aún no hay portada hecha.
+    banco = tmp_path / "mediateca"
+    (banco / "2026").mkdir(parents=True)
+    Image.new("RGB", (1800, 1200), "gray").save(banco / "2026" / "20260824_155127.jpg")
+    monkeypatch.setattr(fotos.config, "RAIZ_DESPACHO", tmp_path)
+    datos = {"_meta": {"banco": str(banco)}, "fotos": [
+        {"id": "F-1", "origen": "2026/20260824_155127.jpg", "estado": "publica", "seleccion": True},
+        {"id": "F-2", "origen": "2026/se-movio.jpg", "estado": "publica", "seleccion": True}]}
+    listas = fotos.preparar(tmp_path / "informe", datos, portada_id="F-2")
+    assert "F-1" in listas and "F-2" not in listas and "portada" not in listas
+    assert "foto de portada" in capsys.readouterr().out
+
+
+def test_una_portada_ya_hecha_se_conserva_aunque_falte_su_original(tmp_path, monkeypatch):
+    banco = tmp_path / "mediateca"
+    (banco / "2026").mkdir(parents=True)
+    Image.new("RGB", (1800, 1200), "gray").save(banco / "2026" / "p.jpg")
+    monkeypatch.setattr(fotos.config, "RAIZ_DESPACHO", tmp_path)
+    datos = {"_meta": {"banco": str(banco)}, "fotos": [{"id": "F-9", "origen": "2026/p.jpg", "estado": "publica"}]}
+    carpeta = tmp_path / "informe"
+    assert "portada" in fotos.preparar(carpeta, datos, portada_id="F-9")
+    (banco / "2026" / "p.jpg").unlink()
+    # Ni siquiera regenerando todo («forzar») se pierde la portada que ya estaba hecha con esa foto.
+    assert fotos.preparar(carpeta, datos, forzar=True, portada_id="F-9")["portada"]["archivo"] == "portada.jpg"

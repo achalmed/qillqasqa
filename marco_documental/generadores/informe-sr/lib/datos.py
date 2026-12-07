@@ -213,3 +213,26 @@ def enriquecer(datos: dict, fotos_listas: dict) -> dict:
     datos["stats"] = stats
     datos["pedidos_lista"] = todos_ped
     return stats
+
+
+def portada(inf: dict, hay_foto: bool = False) -> dict | None:
+    """La portada que pide informe.yaml (2026-11-11): None = la sobria de siempre (`actual`, o sin la clave);
+    si no, {estilo, composicion, figura, sinfoto, sinlogo} para el catálogo de escritura.
+
+    `portada: geometrico` vale como `portada: {estilo: geometrico}`. Un estilo que el catálogo no tiene
+    detiene la generación con la lista de los que hay: mejor que un PDF con otra portada."""
+    p = inf.get("portada", config.PORTADA_POR_DEFECTO)
+    if p in (None, "", "actual") or (isinstance(p, dict) and p.get("estilo") in (None, "", "actual")):
+        return None
+    p = {"estilo": p} if isinstance(p, str) else dict(p)
+    validos = config.estilos_de_portada()
+    if validos and p["estilo"] not in validos:
+        raise SystemExit(f"informe.yaml → portada: estilo `{p['estilo']}` desconocido; los del catálogo: "
+                         f"{', '.join(validos)} (o `actual`)")
+    # Con foto de portada y sin composición elegida a mano, la del estilo que la lleva (2026-11-12): antes, los estilos
+    # cuya composición propia no admite foto (Premium, Suizo, Institucional…) la dejaban fuera sin decirlo.
+    composicion = p.get("composicion") or ""
+    if not composicion and hay_foto and not p.get("sinfoto"):
+        composicion = config.composicion_con_foto(p["estilo"])
+    return {"estilo": p["estilo"], "composicion": composicion, "figura": p.get("figura") or "",
+            "sinfoto": bool(p.get("sinfoto")), "sinlogo": bool(p.get("sinlogo"))}

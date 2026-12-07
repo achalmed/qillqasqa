@@ -36,6 +36,13 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import { esAnterior, fechaLarga, hoyIso } from './qillqasqa/apoyo'
 
+/** Una línea del resumen de cómo saldrá el documento (2026-10-26): se lee, no se marca. */
+export interface LineaResumen {
+  etiqueta: string
+  valor: string
+  aviso: boolean
+}
+
 /** Un dato del documento a mirar antes de numerar. */
 export interface PuntoVerificacion {
   id: string
@@ -102,6 +109,7 @@ export default function DialogoVerificacion({
   sugeridas,
   noSeImprimen = false,
   ocupado = false,
+  resumen = [],
   alCancelar,
   alConfirmar,
 }: {
@@ -118,6 +126,8 @@ export default function DialogoVerificacion({
   /** Las que el sistema propone y todavía no están. */
   sugeridas: Copia[]
   ocupado?: boolean
+  /** Cómo saldrá: el número que recibirá, el cargo con su entidad, los adjuntos, el plazo, lo pendiente. */
+  resumen?: LineaResumen[]
   alCancelar: () => void
   /** Devuelve los campos corregidos (incluido `con_copia`), ya confirmados. */
   alConfirmar: (campos: Record<string, string>) => void
@@ -188,6 +198,20 @@ export default function DialogoVerificacion({
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           El número no se puede deshacer. Confirme (o corrija aquí) los datos que obligarían a rehacerlo.
         </Typography>
+
+        {/* --- Cómo saldrá (Edison 2026-10-26: «más información relevante a revisar antes de generar») ----- */}
+        {resumen.length > 0 && (
+          <Box sx={{ mb: 2, p: 1.25, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '170px 1fr' }, columnGap: 1.5, rowGap: 0.5 }}>
+            {resumen.map((l) => (
+              <Box key={l.etiqueta} sx={{ display: 'contents' }}>
+                <Typography variant="caption" color="text.secondary" sx={{ pt: 0.2 }}>{l.etiqueta}</Typography>
+                <Typography variant="body2" sx={{ color: l.aviso ? 'warning.dark' : 'text.primary', fontWeight: l.aviso ? 600 : 400, overflowWrap: 'anywhere', mb: { xs: 0.75, sm: 0 } }}>
+                  {l.valor}
+                </Typography>
+              </Box>
+            ))}
+          </Box>
+        )}
 
         {/* --- Datos del documento -------------------------------------- */}
         {aConfirmar.map((p) => (

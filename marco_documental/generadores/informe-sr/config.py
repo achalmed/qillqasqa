@@ -71,6 +71,102 @@ FOTO_COLUMNA_TRAS = 1           # crónica: la foto de columna va tras este pár
                                 # si informe.yaml no fija dias[].foto_columna_tras
 
 # --- Gráficos (matplotlib → PDF vectorial) ---------------------------------------
+# Portada (2026-11-11): `actual` es la sobria de structures/informe-sr/portada.tex; cualquier otra, un estilo visual
+# del catálogo de escritura (informe.yaml → portada: {estilo, composicion, figura, sinfoto, sinlogo}).
+PORTADA_POR_DEFECTO = "actual"
+
+
+def dir_escritura() -> Path | None:
+    """La carpeta de escritura, POR NOMBRE (WRITING_DIR de core/env.sh), como la busca scripts/lib/env.sh."""
+    if os.environ.get("WRITING_DIR"):
+        return Path(os.environ["WRITING_DIR"])
+    for d in RAIZ_SISTEMA.parents:
+        if (d / "core" / "env.py").is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("env_ecosistema", d / "core" / "env.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return Path(mod.WRITING_DIR)
+    return None
+
+
+def _dir_del_ecosistema(variable: str) -> Path | None:
+    """Una carpeta del ecosistema POR NOMBRE (core/env.py), como dir_escritura."""
+    if os.environ.get(variable):
+        return Path(os.environ[variable])
+    for d in RAIZ_SISTEMA.parents:
+        if (d / "core" / "env.py").is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("env_ecosistema", d / "core" / "env.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return Path(getattr(mod, variable))
+    return None
+
+
+DIR_MINIATURAS_PORTADA = RAIZ_SISTEMA / "portadas"     # una miniatura PNG por portada (miniaturas_portada.py)
+PORTADA_ACTUAL = {"valor": "actual", "etiqueta": "La de siempre", "grupo": "La portada actual del informe",
+                  "descripcion": "Fotografía horizontal a sangre, título grande, número y periodo, ámbito y emblemas.",
+                  "composiciones": []}
+
+
+def catalogo_de_portadas() -> list[dict]:
+    """Las portadas que la Semana ofrece, en el orden y con los grupos del catálogo: la de siempre y cada estilo
+    visual de la capa de estilos (nombre, descripción, grupo, composición y las que admite). La capa se lee por
+    nombre; sin ella, los estilos del espejo de escritura, sin descripción."""
+    out = [dict(PORTADA_ACTUAL)]
+    capa = _dir_del_ecosistema("ESTILOS_VISUALES_DIR")
+    ev = capa / "catalogo" if capa else None
+    if ev and (ev / "_grupos.yml").is_file():
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml:
+            leer = lambda n: yaml.safe_load((ev / n).read_text(encoding="utf-8"))
+            grupos, comps = leer("_grupos.yml"), leer("_composiciones.yml")
+            for g in grupos.values():
+                for eid in g.get("orden", []):
+                    if not (ev / f"{eid}.yml").is_file():
+                        continue
+                    e = leer(f"{eid}.yml")
+                    lista = [{"valor": c, "etiqueta": comps.get(c, {}).get("nombre", c),
+                              "admite_foto": bool(comps.get(c, {}).get("admite_foto"))}
+                             for c in e.get("composiciones", [])]
+                    propia = next((c for c in lista if c["valor"] == e["composicion"]), None)
+                    out.append({"valor": eid, "etiqueta": e["nombre"], "grupo": g["nombre"],
+                                "descripcion": e.get("descripcion", ""), "composicion": e["composicion"],
+                                "composiciones": lista,
+                                # La que lleva la foto de portada (2026-11-12, Edison: «algunas plantillas no reconocen
+                                # la imagen de portada»): la propia si la admite; si no, la primera del estilo que sí.
+                                "composicion_con_foto": e["composicion"] if propia and propia["admite_foto"] else
+                                next((c["valor"] for c in lista if c["admite_foto"]), "")})
+            return out
+    for eid in estilos_de_portada():
+        out.append({"valor": eid, "etiqueta": eid.capitalize(), "grupo": "Estilos visuales", "descripcion": "",
+                    "composiciones": []})
+    return out
+
+
+def composicion_con_foto(estilo: str) -> str:
+    """La composición que hay que pedir para que el estilo lleve la foto de portada: '' si la propia ya la lleva,
+    si ninguna la admite o si no se conoce la capa (entonces todo queda como estaba)."""
+    for p in catalogo_de_portadas():
+        if p["valor"] == estilo:
+            con = p.get("composicion_con_foto", "")
+            return "" if con == p.get("composicion") else con
+    return ""
+
+
+def estilos_de_portada() -> list[str]:
+    """Los estilos visuales que el catálogo de escritura puede componer (su espejo de la capa)."""
+    d = dir_escritura()
+    espejo = d / "core" / "design" / "generado" if d else None
+    if not espejo or not espejo.is_dir():
+        return []
+    return sorted(p.stem.removeprefix("se-estilovisual-") for p in espejo.glob("se-estilovisual-*.tex"))
+
+
 GRAFICO_ANCHO_CM = 17.0
 GRAFICO_FUENTE_TITULOS = "Archivo"
 GRAFICO_FUENTE_DATOS = "Inter"

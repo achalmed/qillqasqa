@@ -33,6 +33,7 @@ from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios import colab as reglas
 from qillqasqa import puertos
 from qillqasqa.servicios import proyectos as reglas_proyecto
+from qillqasqa.servicios import visibilidad as svc_vis
 
 router = APIRouter(prefix="/api/colab", tags=["colab"])
 
@@ -93,14 +94,18 @@ async def acceso(
 ) -> dict:
     """Lo pregunta el servidor de colaboración con la sesión de la persona.
     Invitado: entra, pero solo lee (como en todo el sistema)."""
+    # Un documento oculto o privado de otro no existe para esta cuenta, ni su texto ni su sala, y se dice antes que
+    # cualquier otra cosa: un 409 por generación vieja ya delataba que existe (servicios/visibilidad.py, 2026-10-29).
+    partes = documento.split(":")
+    if (partes[:1] == ["doc"] or partes[:2] == ["sala", "doc"]) and partes[-1 if partes[0] == "sala" else 1].isdigit():
+        doc = await sesion.get(Documento, int(partes[-1] if partes[0] == "sala" else partes[1]))
+        if doc is not None and not svc_vis.visible_para(doc, usuario):
+            raise HTTPException(404, "Documento no encontrado.")
     if reglas.es_sala(documento):
         # Sala de presencia (2026-10-05): solo dice quién está y en qué campo;
         # no guarda nada, así que basta una sesión válida.
         return {"usuario_id": usuario.id, "nombre": usuario.nombre_completo, "lectura": False}
-    texto = await _texto(sesion, documento)
-    # Un documento oculto no existe para quien no administra (como en su GET).
-    if isinstance(texto, Documento) and texto.oculto and usuario.rol != "administrador":
-        raise HTTPException(404, "Documento no encontrado.")
+    await _texto(sesion, documento)
     return {"usuario_id": usuario.id, "nombre": usuario.nombre_completo, "lectura": usuario.rol == "invitado"}
 
 
@@ -151,8 +156,10 @@ async def guardar_estado(datos: EstadoColab, sesion: AsyncSession = Depends(obte
         )
     )
     if datos.contenido is not None and isinstance(s, Documento):
-        # Borrador vivo del documento: cuerpo y datos, sin versión ni bitácora.
-        s.borrador = {"cuerpo": datos.contenido, "campos": datos.campos if datos.campos is not None else (s.campos or {})}
+        # Borrador vivo del documento: el cuerpo, sin versión ni bitácora. Los datos son los GUARDADOS (2026-10-27):
+        # el mapa `campos` de Yjs se arma una vez y ninguna pantalla lo actualiza, así que traía los de entonces y,
+        # puestos encima, devolvían el cargo viejo al volver al Formato Word o al seguir por turnos.
+        s.borrador = {"cuerpo": datos.contenido, "campos": s.campos or {}}
         s.borrador_en = reglas_proyecto.ahora()
         s.borrador_por = autor
     elif datos.contenido is not None:

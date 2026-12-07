@@ -2,7 +2,7 @@
 //   node --test pruebas/*.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { conDocumento, disposicion, editableEnWord, escalaPara, fechaLarga, marcasRegla, margenCm, paginaPx, rotuloSeccion, sinDocumento, tituloSeccion } from '../src/componentes/word/modelo.ts'
+import { conDocumento, disposicion, editableEnWord, etiquetaCorta, escalaPara, fechaLarga, marcasRegla, margenCm, paginaPx, rotuloSeccion, sinDocumento, tituloSeccion } from '../src/componentes/word/modelo.ts'
 
 const ESQUEMA = [
   { clave: 'lugar', etiqueta: 'Lugar', tipo: 'texto' }, { clave: 'fecha', etiqueta: 'Fecha', tipo: 'fecha' },
@@ -45,7 +45,9 @@ test('rótulos, títulos y qué se edita', () => {
   assert.equal(tituloSeccion({ destinatario_nombre: 'Juan' }), 'Juan')
   assert.equal(tituloSeccion({}), 'Sin asunto')
   assert.ok(editableEnWord({ numero: null }))
-  assert.ok(!editableEnWord({ numero: 12 }) && !editableEnWord({ numero: null, origen: 'framework' }) && !editableEnWord({ numero: null, firma_en_curso: true }))
+  // Numerado y sin firmar también se edita (2026-10-27); firmado, enviado o hecho fuera, no.
+  assert.ok(editableEnWord({ numero: 12, estado: 'APROBADO' }))
+  assert.ok(!editableEnWord({ numero: 12, estado: 'ENVIADO' }) && !editableEnWord({ numero: null, origen: 'framework' }) && !editableEnWord({ numero: 3, firma_en_curso: true }))
   assert.equal(fechaLarga('2026-10-18'), '18 de octubre de 2026')
   assert.equal(fechaLarga('hoy'), 'hoy')
 })
@@ -59,4 +61,13 @@ test('el espacio añade sin repetir y quita pasando el activo al vecino', () => 
   assert.deepEqual(sinDocumento({ documentos: [1, 2, 3], activo: 3 }, 3), { documentos: [1, 2], activo: 2 })
   assert.deepEqual(sinDocumento({ documentos: [1, 2], activo: 1 }, 2), { documentos: [1], activo: 1 })
   assert.deepEqual(conDocumento({ documentos: [1, 2], activo: 1 }, 3, 2), { documentos: [2, 3], activo: 3 })
+})
+
+test('la moción: etiquetas cortas y sus acuerdos tras el cuerpo (2026-10-27)', () => {
+  assert.equal(etiquetaCorta('Acuerdos (uno por línea; Qillqa pone «PRIMERO.»…)'), 'Acuerdos')
+  assert.equal(etiquetaCorta('Asunto'), 'Asunto')
+  const d = disposicion([{ clave: 'asunto', etiqueta: 'Sumilla', tipo: 'area' }, { clave: 'autores', etiqueta: 'Autor(es)', tipo: 'diputados' }, { clave: 'acuerdo', etiqueta: 'Acuerdos', tipo: 'area' }, { clave: 'pliego', etiqueta: 'Pliego', tipo: 'area' }] as unknown as Parameters<typeof disposicion>[0])
+  assert.deepEqual(d.trasCuerpo.map((c) => c.clave), ['pliego', 'acuerdo'])
+  assert.deepEqual(d.otros.map((c) => c.clave), ['autores'])
+  assert.equal(etiquetaCorta('Autor(es)'), 'Autor(es)')
 })

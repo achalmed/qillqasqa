@@ -6,8 +6,10 @@
  * menú ⋮ de cada parte (renombrar, subir, bajar, quitar) y el arrastre, todo contra la API
  * (`POST/DELETE /api/proyectos/{pid}/secciones[/{clave}]`, `PUT …/secciones-orden`). Reglas que la
  * API hace cumplir y aquí solo se reflejan: la clave no cambia; el título de la ley no se renombra
- * ni se quita; las obligatorias no se quitan; las partes fijas de la fórmula legal (las de la
- * plantilla) no se mueven; los grupos no se cruzan; quitar una parte con texto pide confirmación.
+ * ni se quita; las obligatorias no se quitan ni se apagan; las partes fijas de la fórmula legal (las
+ * de la plantilla) no se mueven; los grupos no se cruzan; quitar una parte con texto pide confirmación.
+ * APAGAR (2026-12-02) es lo contrario de quitar: la parte conserva su texto, su historia y su sitio,
+ * y solo deja de imprimirse; apagar una de las secciones que el artículo 106 exige se pregunta antes.
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import Button from '@mui/material/Button'
@@ -24,9 +26,11 @@ import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline'
 import RestoreIcon from '@mui/icons-material/Restore'
+import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined'
+import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
 import { MenuAnidado } from './word/BarraWord'
 import { SEPARADOR, type ItemMenu } from './word/menus'
-import { esTitulo, moverA, puedeMover, type ParteBasica } from '../partesProyecto'
+import { esTitulo, laExigeElArticulo106, moverA, puedeMover, seApaga, type ParteBasica } from '../partesProyecto'
 import { api, ErrorApi, confirmar, pedirTexto } from '@qillqa/tiqsi'
 
 export type { ParteBasica }
@@ -82,6 +86,20 @@ export function usePartesProyecto({ pid, partes, recargar, avisar, soloLectura =
     } catch (e) { fallo(e, 'No se pudo renombrar.') }
   }, [pid, recargar, avisar, fallo])
 
+  /** Apaga o enciende la parte: deja de imprimirse (PDF y Word) sin perder nada. */
+  const apagar = useCallback(async (p: ParteBasica, apagada: boolean) => {
+    // Las secciones que el artículo 106 exige se apagan, pero no en silencio: lo decide quien
+    // escribe, sabiendo cuál es. Al generar vuelve a decirse, con las palabras del artículo.
+    if (apagada && laExigeElArticulo106(p) && !(await confirmar(
+      `«${p.titulo}» es una de las secciones que el artículo 106 del Reglamento exige. Apagada no sale en el PDF ni en el Word; su texto y su historia se conservan.`,
+      { aceptar: 'Apagar' }))) return
+    try {
+      await api(`/api/proyectos/${pid}/secciones/${p.clave}`, { method: 'PATCH', body: JSON.stringify({ apagada }) })
+      await recargar()
+      avisar('success', apagada ? `«${p.titulo}» no saldrá en el PDF; su texto queda.` : `«${p.titulo}» vuelve a salir en el PDF.`)
+    } catch (e) { fallo(e, apagada ? 'No se pudo apagar la parte.' : 'No se pudo encender la parte.') }
+  }, [pid, recargar, avisar, fallo])
+
   const quitar = useCallback(async (p: ParteBasica) => {
     const pedir = async (confirmado: boolean): Promise<void> => {
       try {
@@ -121,20 +139,26 @@ export function usePartesProyecto({ pid, partes, recargar, avisar, soloLectura =
     return v && puedeMover(partes, p.clave, v.clave) && !v.fija ? v : undefined
   }, [partes])
 
-  /** Los items del menú ⋮ de una parte. */
-  const menuDe = useCallback((p: ParteBasica): ItemMenu[] => {
+  /** Los items del menú ⋮ de una parte. Con `sinMover`, sin «Subir» ni «Bajar»: mueven el orden de IMPRESIÓN, y quien
+   *  está viendo la lista en orden de escritura no vería moverse nada (2026-12-02, §9.6). */
+  const menuDe = useCallback((p: ParteBasica, opciones?: { sinMover?: boolean }): ItemMenu[] => {
     if (soloLectura) return []
     const arriba = vecino(p, -1)
     const abajo = vecino(p, 1)
     const titulo = esTitulo(p)
     return [
       { texto: 'Renombrar', icono: <DriveFileRenameOutlineIcon fontSize="small" />, deshabilitado: titulo, accion: () => void renombrar(p) },
-      { texto: 'Subir', icono: <ArrowUpwardIcon fontSize="small" />, deshabilitado: !arriba, accion: () => { if (arriba) void ordenar(moverA(partes, p.clave, arriba.clave)) } },
-      { texto: 'Bajar', icono: <ArrowDownwardIcon fontSize="small" />, deshabilitado: !abajo, accion: () => { if (abajo) void ordenar(moverA(partes, p.clave, abajo.clave)) } },
+      ...(opciones?.sinMover ? [] : [
+        { texto: 'Subir', icono: <ArrowUpwardIcon fontSize="small" />, deshabilitado: !arriba, accion: () => { if (arriba) void ordenar(moverA(partes, p.clave, arriba.clave)) } },
+        { texto: 'Bajar', icono: <ArrowDownwardIcon fontSize="small" />, deshabilitado: !abajo, accion: () => { if (abajo) void ordenar(moverA(partes, p.clave, abajo.clave)) } },
+      ]),
       SEPARADOR,
+      p.apagada
+        ? { texto: 'Encender (volver a imprimirla)', icono: <VisibilityOutlinedIcon fontSize="small" />, accion: () => void apagar(p, false) }
+        : { texto: seApaga(p) ? 'Apagar (no imprimirla)' : 'Apagar (es obligatoria)', icono: <VisibilityOffOutlinedIcon fontSize="small" />, deshabilitado: !seApaga(p), accion: () => void apagar(p, true) },
       { texto: p.obligatoria || titulo ? 'Quitar (es obligatoria)' : 'Quitar', icono: <DeleteOutlineIcon fontSize="small" />, deshabilitado: p.obligatoria || titulo, accion: () => void quitar(p) },
     ]
-  }, [soloLectura, vecino, renombrar, ordenar, partes, quitar])
+  }, [soloLectura, vecino, renombrar, ordenar, partes, apagar, quitar])
 
   const itemsAnadir: ItemMenu[] = useMemo(() => {
     const pl = disponibles?.plantilla ?? []
@@ -157,7 +181,7 @@ export function usePartesProyecto({ pid, partes, recargar, avisar, soloLectura =
           <TextField select size="small" label="Dónde va" value={nueva?.grupo ?? 'exposicion'} onChange={(e) => setNueva((n) => (n ? { ...n, grupo: e.target.value } : n))}>
             {grupos.map((g) => <MenuItem key={g.clave} value={g.clave}>{g.nombre}</MenuItem>)}
           </TextField>
-          <Typography variant="caption" color="text.secondary">Nace vacía, al final de su grupo; luego se arrastra o se sube y baja desde ⋮. En la fórmula legal lleva artículos; en la exposición, su número de sección.</Typography>
+          <Typography variant="caption" color="text.secondary" title="En la fórmula legal lleva artículos; en la exposición, su número de sección.">Nace vacía al final de su grupo; luego se mueve arrastrándola o desde ⋮.</Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setNueva(null)}>Cancelar</Button>

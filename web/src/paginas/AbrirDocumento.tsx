@@ -6,6 +6,7 @@ import ElegirModalidad from '../componentes/ElegirModalidad'
 import { editableEnWord } from '../componentes/word/modelo'
 import EditorDocumento from './EditorDocumento'
 import VistaHeredada from './VistaHeredada'
+import CambiarDocumento from '../componentes/CambiarDocumento'
 import { api, Marco } from '@qillqa/tiqsi'
 import { guardarPreferencia, leerPreferencias, modalidadAlAbrir } from '../componentes/qillqasqa/apoyo'
 import type { Modalidad } from '../componentes/qillqasqa/apoyo'
@@ -34,7 +35,9 @@ export default function AbrirDocumento() {
     ]).then(([d, pr]) => {
       if (!vivo) return
       setDoc(d)
-      const enWord = (d.origen ?? 'qillqa') === 'qillqa' && editableEnWord(d)
+      // La preferencia «abrir en Word» lleva allí los borradores; lo numerado abre en el formulario (trámite, firma)
+      // y pasa a Word con su botón.
+      const enWord = d.numero == null && editableEnWord(d)
       setModalidad(enWord ? modalidadAlAbrir(pr.modalidad_documentos, new URLSearchParams(window.location.search)) : 'formulario')
     })
     return () => { vivo = false }
@@ -47,7 +50,8 @@ export default function AbrirDocumento() {
     // Con la carcasa ya puesta: el editor o la vista heredada entran sin que
     // la barra parpadee.
     return (
-      <Marco modulo="documentos" volver="/documentos" sinBarraInferior>
+      // Con ‹ › ya puestos: Alt+↓ seguido pasa de documento sin esperar a que cargue cada uno.
+      <Marco modulo="documentos" volver="/documentos" sinBarraInferior trasTitulo={<CambiarDocumento id={Number(id)} />}>
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}>
           <CircularProgress />
         </Box>

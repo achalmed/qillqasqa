@@ -12,6 +12,7 @@
  *   - Por institución: a quién se escribe y en qué va cada cosa.
  *   - Cronología: por mes y semana de su fecha oficial.
  */
+import CeldaPlazo, { type PlazoDoc } from './CeldaPlazo'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Typography from '@mui/material/Typography'
@@ -24,7 +25,7 @@ import { COLOR_ESTADO, ESTADOS, ETIQUETA_ESTADO } from '../estados'
 import type { Tramite } from './PanelSeguimiento'
 import { abreVisorRapido } from '../visorRapido'
 import { pulsacionLarga, SX_SIN_SELECCION } from '../pulsacionLarga'
-import { PALETA, api } from '@qillqa/tiqsi'
+import { Desplazable, PALETA, api, TablaDesplazable } from '@qillqa/tiqsi'
 
 export type VistaBandeja = 'lista' | 'etapas' | 'seguimiento' | 'instituciones' | 'cronologia'
 
@@ -44,6 +45,8 @@ export interface DocVista {
   tramite?: Tramite | null
   responsable?: string
   comentarios_pendientes?: number
+  procesado_por?: string
+  plazo?: PlazoDoc | null
 }
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
@@ -126,18 +129,22 @@ function Ficha({ d, alAbrir, alAbrirCompleto, sigla, extra }: { d: DocVista; alA
       sx={{
         ...SX_SIN_SELECCION,
         display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', textAlign: 'left', gap: 0.5,
-        p: 1.25, pl: 1.5, borderRadius: 2, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider',
+        // Como las tarjetas del tablero de Tareas (2026-10-22, Edison: «como Canva, sin su barra vertical colorida;
+        // ese color, sutil y elegante»): sin franja; el estado es un punto junto al número.
+        p: 1.25, borderRadius: 2.5, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider',
         position: 'relative', overflow: 'hidden', flexShrink: 0, transition: 'border-color .15s, box-shadow .15s',
-        '&::before': { content: '""', position: 'absolute', left: 0, top: 0, bottom: 0, width: 3, bgcolor: colorEstado(d.estado) },
         '&:hover, &:focus-visible': { borderColor: PALETA.bordeFuerte, boxShadow: PALETA.sombra },
       }}
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Tooltip title={d.estado.replace(/_/g, ' ').toLowerCase()} disableInteractive>
+          <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: colorEstado(d.estado), flexShrink: 0, opacity: 0.85 }} />
+        </Tooltip>
         <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'primary.main', flex: 1, minWidth: 0 }} noWrap>
           {d.numero_completo}
         </Typography>
         <Tooltip title={f.aproximada ? 'Fecha de la última modificación (el documento no tiene fecha en formato de fecha)' : 'Fecha del documento'}>
-          <Typography sx={{ fontSize: 11.5, color: 'text.secondary', fontStyle: f.aproximada ? 'italic' : 'normal' }}>
+          <Typography sx={{ fontSize: 12, color: 'text.secondary', fontStyle: f.aproximada ? 'italic' : 'normal' }}>
             {f.iso.slice(8, 10)}/{f.iso.slice(5, 7)}
           </Typography>
         </Tooltip>
@@ -162,7 +169,9 @@ function Ficha({ d, alAbrir, alAbrirCompleto, sigla, extra }: { d: DocVista; alA
         {d.asunto || '(sin asunto)'}
       </Typography>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: 18 }}>
-        <Typography sx={{ fontSize: 11.5, color: 'text.secondary', flex: 1, minWidth: 0 }} noWrap>{destino}</Typography>
+        <Typography sx={{ fontSize: 12, color: 'text.secondary', flex: 1, minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>{destino}</Typography>
+        {/* El plazo de respuesta, solo cuando apremia (2026-10-22). */}
+        {d.plazo && (d.plazo.situacion === 'vencido' || d.plazo.situacion === 'por_vencer') && <CeldaPlazo plazo={d.plazo} />}
         {t && t.total > 0 && (
           <Tooltip title={`Trámite: ${t.hechos} de ${t.total} pasos${t.siguiente ? ` · sigue: ${t.siguiente}` : ''}`}>
             <Box sx={{ display: 'flex', gap: '2px' }}>
@@ -194,7 +203,7 @@ function Columna({ titulo, color, ayuda, docs, render }: { titulo: string; color
       {/* gridAutoRows max-content: cada tarjeta recorta su contenido (overflow
           hidden), así que su alto mínimo «automático» es 0 y, en una columna de
           alto máximo, la grilla las aplastaba unas sobre otras (2026-10-05). */}
-      <Box sx={{ display: 'grid', gap: 0.75, gridAutoRows: 'max-content', alignContent: 'start', overflowY: { md: 'auto' }, minHeight: 0, pr: { md: 0.25 } }}>
+      <Desplazable sx={{ minHeight: 0 }} sxContenido={{ display: 'grid', gap: 0.75, gridAutoRows: 'max-content', alignContent: 'start', pr: { md: 0.25 } }}>
         {mostrados.map(render)}
         {docs.length > mostrados.length && (
           <Button size="small" onClick={() => setTodos(true)} sx={{ textTransform: 'none' }}>
@@ -202,16 +211,19 @@ function Columna({ titulo, color, ayuda, docs, render }: { titulo: string; color
           </Button>
         )}
         {docs.length === 0 && <Typography sx={{ fontSize: 12, color: 'text.disabled', px: 0.5, pb: 0.5 }}>Nada aquí.</Typography>}
-      </Box>
+      </Desplazable>
     </Box>
   )
 }
 
 function Tablero({ children }: { children: ReactNode }) {
   return (
-    <Box sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: 1, alignItems: 'flex-start', scrollSnapType: 'x mandatory' }}>
-      {children}
-    </Box>
+    // Barra arriba y flechas para recorrer las columnas sin ratón (2026-11-09; TablaDesplazable de Tiqsi).
+    <TablaDesplazable soloHorizontal etiqueta="Columnas del tablero">
+      <Box sx={{ display: 'flex', gap: 1.25, pb: 1, alignItems: 'flex-start', scrollSnapType: 'x mandatory', width: 'max-content', minWidth: '100%' }}>
+        {children}
+      </Box>
+    </TablaDesplazable>
   )
 }
 
@@ -319,7 +331,7 @@ function PorInstitucion({ documentos, ficha, sigla }: { documentos: DocVista[]; 
               sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', gap: 1.5, px: 2, py: 1.25, textAlign: 'left', '&:hover': { bgcolor: 'action.hover' } }}
             >
               <Box sx={{ minWidth: 0, flex: 1 }}>
-                <Typography sx={{ fontSize: 14, fontWeight: 650 }} noWrap>{k}</Typography>
+                <Typography sx={{ fontSize: 14, fontWeight: 600 }} noWrap>{k}</Typography>
                 {g.nombre !== k && <Typography sx={{ fontSize: 12, color: 'text.secondary' }} noWrap>{g.nombre}</Typography>}
               </Box>
               {/* Mezcla de estados en una barra fina. */}
@@ -368,7 +380,7 @@ function Cronologia({ documentos, ficha }: { documentos: DocVista[]; ficha: (d: 
         return (
           <Box key={mes} sx={{ mb: 3 }}>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.25, mb: 1.25, position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.default', py: 0.5 }}>
-              <Typography sx={{ fontSize: 18, fontWeight: 700, textTransform: 'capitalize' }}>{MESES[Number(mes.slice(5, 7)) - 1]} {mes.slice(0, 4)}</Typography>
+              <Typography sx={{ fontSize: 20, fontWeight: 700, textTransform: 'capitalize' }}>{MESES[Number(mes.slice(5, 7)) - 1]} {mes.slice(0, 4)}</Typography>
               <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>{total} documento(s)</Typography>
             </Box>
             {[...sems.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([sem, docs]) => {
@@ -379,8 +391,8 @@ function Cronologia({ documentos, ficha }: { documentos: DocVista[]; ficha: (d: 
                   {/* Rótulo de la semana con su línea de tiempo. */}
                   <Box sx={{ position: 'relative', pl: { sm: 2 }, borderLeft: { sm: '2px solid' }, borderColor: { sm: 'divider' } }}>
                     <Box sx={{ display: { xs: 'none', sm: 'block' }, position: 'absolute', left: -6, top: 4, width: 10, height: 10, borderRadius: '50%', bgcolor: PALETA.guinda }} />
-                    <Typography sx={{ fontSize: 12.5, fontWeight: 650 }}>Semana del {sem.slice(8, 10)}/{sem.slice(5, 7)}</Typography>
-                    <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>al {String(fin.getDate()).padStart(2, '0')}/{String(fin.getMonth() + 1).padStart(2, '0')} · {docs.length}</Typography>
+                    <Typography sx={{ fontSize: 13, fontWeight: 600 }}>Semana del {sem.slice(8, 10)}/{sem.slice(5, 7)}</Typography>
+                    <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>al {String(fin.getDate()).padStart(2, '0')}/{String(fin.getMonth() + 1).padStart(2, '0')} · {docs.length}</Typography>
                   </Box>
                   <Box sx={{ display: 'grid', gap: 0.75, gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fill, minmax(280px, 1fr))' } }}>
                     {docs.sort((a, b) => fechaDe(b).iso.localeCompare(fechaDe(a).iso)).map((d) => ficha(d))}

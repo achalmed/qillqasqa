@@ -13,17 +13,18 @@ import asyncio
 import hashlib
 import re
 import shutil
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import String, cast, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tiqsi.web import enviar_archivo
-from qillqasqa.config import raiz_documentos
+from qillqasqa.servicios.congreso import en_el_congreso
+from qillqasqa.config import config, raiz_documentos
 from qillqasqa.latex import proyecto_ley, serializador
 from qillqasqa.latex.compilador import ejecutar_build
 from qillqasqa.db import obtener_sesion_qillqasqa
@@ -31,6 +32,7 @@ from qillqasqa.modelos import ColabEstado, Documento, Proyecto, ProyectoActivida
 from qillqasqa.flujo import ve_autoria
 from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios import catalogos_legislativos as catalogo
+from qillqasqa.servicios import citas_sueltas
 from qillqasqa.servicios import colab
 from qillqasqa.servicios import comparativo as cuadro
 from qillqasqa.servicios import fuentes as enlaces
@@ -39,6 +41,7 @@ from qillqasqa import puertos
 from qillqasqa.servicios import proyectos as reglas
 from qillqasqa.servicios import proyectos_partes as svc_partes
 from qillqasqa.servicios import relaciones, validar_firmado, vigencia
+from qillqasqa.servicios import vista_previa as cache_vista
 from qillqasqa.servicios.numeracion import numero_mostrado
 from qillqasqa.servicios.proyectos_plantillas import PLANTILLAS
 from qillqasqa.tipos import asunto_de, tipo_config
@@ -179,14 +182,16 @@ async def listar(
         return []
     ids = [p.id for p in proyectos]
     fases = (await sesion.execute(select(ProyectoFase.proyecto_id, ProyectoFase.estado).where(ProyectoFase.proyecto_id.in_(ids)))).all()
-    secs = (await sesion.execute(select(ProyectoSeccion.proyecto_id, ProyectoSeccion.estado, ProyectoSeccion.obligatoria).where(ProyectoSeccion.proyecto_id.in_(ids)))).all()
+    # «Escrita»: su contenido tiene algún texto (2026-11-18: el avance del texto cuenta lo escrito, no solo lo aprobado).
+    escrita = cast(ProyectoSeccion.contenido, String).contains('"text"')
+    secs = (await sesion.execute(select(ProyectoSeccion.proyecto_id, ProyectoSeccion.estado, ProyectoSeccion.obligatoria, escrita).where(ProyectoSeccion.proyecto_id.in_(ids)))).all()
     tars = (await sesion.execute(select(ProyectoTarea.proyecto_id, ProyectoTarea.estado).where(ProyectoTarea.proyecto_id.in_(ids)))).all()
     nombres = await _nombres(sesion)
     salida = []
     for p in proyectos:
         a = reglas.avance(
             [e for pid, e in fases if pid == p.id],
-            [(e, ob) for pid, e, ob in secs if pid == p.id],
+            [(e, ob, esc) for pid, e, ob, esc in secs if pid == p.id],
             [e for pid, e in tars if pid == p.id],
         )
         salida.append(
@@ -213,6 +218,15 @@ async def crear(
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     _puede_escribir(usuario)
+    p = await nuevo_proyecto(sesion, datos, usuario)
+    await sesion.commit()
+    return {"id": p.id, "codigo": p.codigo}
+
+
+async def nuevo_proyecto(sesion: AsyncSession, datos: NuevoProyecto, usuario: Usuario) -> Proyecto:
+    """El proyecto nuevo con su código, su equipo, las fases y las partes de la plantilla de su tipo, y su línea en la
+    bitácora; sin commit. Lo usan «Nuevo proyecto» y la idea de ley que se vuelve proyecto («proyectos.v1».
+    `crear_desde_idea`, 2026-11-15): un solo camino para nacer."""
     plantilla = PLANTILLAS.get(datos.tipo)
     if plantilla is None:
         raise HTTPException(422, "Tipo de proyecto desconocido.")
@@ -255,7 +269,10 @@ async def crear(
                 depende_de=f.get("depende_de", []),
             )
         )
-    for i, (clave, titulo, grupo, obligatoria) in enumerate(plantilla["secciones"], 1):
+    # Las partes opcionales de la plantilla (2026-11-18: la nota preliminar, las de la Sentencia 158/2026, los anexos) no
+    # nacen: se añaden desde «Partes» (`partes-disponibles`).
+    nacen = [s for s in plantilla["secciones"] if s[0] not in plantilla.get("opcionales", ())]
+    for i, (clave, titulo, grupo, obligatoria) in enumerate(nacen, 1):
         sesion.add(
             ProyectoSeccion(
                 proyecto_id=p.id, clave=clave, titulo=titulo, grupo=grupo, orden=i,
@@ -266,8 +283,8 @@ async def crear(
             )
         )
     _registrar(sesion, p, usuario, "creo", f"Creó el proyecto «{p.titulo[:120]}».")
-    await sesion.commit()
-    return {"id": p.id, "codigo": p.codigo}
+    await sesion.flush()
+    return p
 
 
 @router.get("/mis-tareas")
@@ -318,12 +335,15 @@ async def ver(
     secs = (await sesion.execute(select(ProyectoSeccion).where(ProyectoSeccion.proyecto_id == pid).order_by(ProyectoSeccion.orden))).scalars().all()
     tareas = (await sesion.execute(select(ProyectoTarea).where(ProyectoTarea.proyecto_id == pid).order_by(ProyectoTarea.id))).scalars().all()
     fuentes = (await sesion.execute(select(ProyectoFuente).where(ProyectoFuente.proyecto_id == pid).order_by(ProyectoFuente.id))).scalars().all()
-    resueltas = await _resolver_fuentes(sesion, fuentes)
+    resueltas = await _resolver_fuentes(sesion, fuentes, usuario.id)
+    sustenta = await relaciones.sustentos_por_fuente(sesion, fuentes)
+    idea = await _idea_de(fuentes)
     archivos = (await sesion.execute(select(ProyectoArchivo).where(ProyectoArchivo.proyecto_id == pid).order_by(ProyectoArchivo.id))).scalars().all()
     vinc = (await sesion.execute(select(ProyectoDocumento, Documento).join(Documento, Documento.id == ProyectoDocumento.documento_id).where(ProyectoDocumento.proyecto_id == pid))).all()
     momento = reglas.ahora()
     plantilla = PLANTILLAS.get(p.tipo, {})
     claves_plantilla = svc_partes.plantilla_de(p.tipo)
+    desfasadas = svc_partes.por_revisar([(x.clave, x.grupo, x.actualizado_en) for x in secs])
     bloqueos = (await sesion.execute(select(func.count()).select_from(ProyectoActividad).where(ProyectoActividad.proyecto_id == pid, ProyectoActividad.tipo == "bloqueo"))).scalar_one()
     return {
         "id": p.id,
@@ -335,6 +355,11 @@ async def ver(
         "estado": p.estado,
         "estados": list(reglas.ESTADOS_PROYECTO),
         "numero_oficial": p.numero_oficial,
+        # El mismo proyecto en el Congreso, de Inteligencia Legislativa (2026-11-12, servicios/congreso.py): su estado y
+        # dónde abrirlo; None si aún no tiene número oficial o nadie lo conoce.
+        "congreso": await en_el_congreso(p.numero_oficial),
+        # La idea de ley de Inteligencia Legislativa de la que nació (2026-11-15): {id, titulo, estado, ruta} o None.
+        "idea": idea,
         "fecha_presentacion": p.fecha_presentacion,
         "datos": p.datos,
         "responsable_id": p.responsable_id,
@@ -356,6 +381,13 @@ async def ver(
             }
             for f in fases
         ],
+        # El camino mira hacia atrás: una fase avanzada con otra anterior sin terminar, o un
+        # expediente sin fuentes, se dicen en voz alta. No bloquean nada.
+        "avisos_camino": reglas.avisos_del_camino(
+            [{"clave": f.clave, "nombre": f.nombre, "ambito": f.ambito, "estado": f.estado,
+              "requisitos": f.requisitos} for f in fases], len(fuentes)),
+        # Una parte de la exposición que describe la fórmula y se escribió ANTES del último
+        # cambio de la fórmula puede haber dejado de ser verdad: se señala, no se corrige.
         "secciones": [
             {
                 # `id`: la identidad numérica estable de la parte (el Formato Word la usa aunque se
@@ -364,12 +396,15 @@ async def ver(
                 "id": s.id, "fija": svc_partes.es_fija(p.tipo, s.clave, s.grupo), "de_plantilla": s.clave in claves_plantilla,
                 "clave": s.clave, "titulo": s.titulo, "grupo": s.grupo, "orden": s.orden,
                 "obligatoria": s.obligatoria, "estado": s.estado, "contenido": s.contenido,
+                # Apagada: conserva su texto y su sitio, pero no se imprime (servicios/proyectos_partes.se_apaga).
+                "apagada": s.apagada,
                 "version": s.version, "responsable_id": s.responsable_id,
                 "responsable": nombres.get(s.responsable_id or 0, ""),
                 "editando_por": s.editando_por if reglas.candado_vigente(s.editando_por, s.editando_desde, momento) else None,
                 "editando": nombres.get(s.editando_por or 0, "") if reglas.candado_vigente(s.editando_por, s.editando_desde, momento) else "",
                 "actualizado_por": nombres.get(s.actualizado_por or 0, ""),
                 "actualizado_en": _iso(s.actualizado_en),
+                "por_revisar": s.clave in desfasadas,
                 "palabras": len(reglas.texto_plano(s.contenido).split()),
                 # Edición simultánea: generación del texto compartido y lo
                 # escrito que aún no es versión (el borrador vivo).
@@ -392,7 +427,9 @@ async def ver(
         ],
         "fuentes": [
             {"id": f.id, "tipo": f.tipo, "referencia": f.referencia, "url": f.url, "clave_externa": f.clave_externa, "seccion": f.seccion, "nota": f.nota,
-             "resuelta": resueltas.get(f.id)}
+             "resuelta": resueltas.get(f.id),
+             # Los artículos y las disposiciones que sustenta (2026-12-02, propuesta del Taller §9.7.C).
+             "sustenta": sustenta.get(f.id, [])}
             for f in fuentes
         ],
         "archivos": [
@@ -407,7 +444,7 @@ async def ver(
             {"documento_id": d.id, "numero": numero_mostrado(d), "tipo": tipo_config(d.tipo).get("nombre", d.tipo), "asunto": asunto_de(d.tipo, d.campos), "estado": d.estado, "rol": v.rol}
             for v, d in vinc
         ],
-        "avance": reglas.avance([f.estado for f in fases], [(s.estado, s.obligatoria) for s in secs], [t.estado for t in tareas]),
+        "avance": reglas.avance([f.estado for f in fases], [(s.estado, s.obligatoria, bool(reglas.texto_plano(s.contenido or {}).strip())) for s in secs], [t.estado for t in tareas]),
         # Veces que alguien quiso escribir en una parte ocupada (criterio Yjs).
         "bloqueos": bloqueos,
     }
@@ -423,6 +460,7 @@ async def cambiar(
     _puede_escribir(usuario)
     p = await _proyecto(sesion, pid)
     hechos = []
+    estado_antes, numero_antes = p.estado, p.numero_oficial or ""
     if cambio.titulo is not None and reglas.titulo_ley(cambio.titulo) != p.titulo:
         p.titulo = reglas.titulo_ley(cambio.titulo)
         hechos.append("título")
@@ -469,8 +507,32 @@ async def cambiar(
         _registrar(sesion, p, usuario, "edito", "Encendió la edición simultánea de las partes." if p.colaboracion else "Apagó la edición simultánea: las partes vuelven a escribirse por turnos.")
     if hechos:
         _registrar(sesion, p, usuario, "edito", "Actualizó " + ", ".join(hechos) + ".")
+    # Lo que cambia del trámite se cuenta (2026-11-12, auditoría de integraciones, pendiente 4): la campana, el chat y
+    # las reglas de Qillqa se enteran por la bandeja, en esta misma transacción.
+    hechos_tramite = hechos_del_tramite(p, estado_antes, numero_antes)
+    ahora = datetime.now(timezone.utc).isoformat()
+    if "proyecto.estado" in hechos_tramite:
+        await qillqasqa_eventos.emitir(sesion, "proyecto.estado", f"pl:{pid}", hechos_tramite["proyecto.estado"],
+                                       clave=f"pl:{pid}:estado:{ahora}", usuario=usuario)
+    if "proyecto.numero_oficial" in hechos_tramite:
+        await qillqasqa_eventos.emitir(sesion, "proyecto.numero_oficial", f"pl:{pid}", hechos_tramite["proyecto.numero_oficial"],
+                                       clave=f"pl:{pid}:numero:{ahora}", usuario=usuario)
     await sesion.commit()
     return {"ok": True}
+
+
+def hechos_del_tramite(p, estado_antes: str, numero_antes: str) -> dict[str, dict]:
+    """Los hechos que cuenta un cambio del proyecto: «proyecto.estado» si cambió el estado y «proyecto.numero_oficial» si
+    se registró o se corrigió el número oficial. Pura."""
+    base = {"proyecto": p.codigo or p.titulo[:120], "titulo": p.titulo[:300], "numero_oficial": p.numero_oficial or "",
+            "fecha_presentacion": p.fecha_presentacion or "", "responsable_id": p.responsable_id}
+    salida: dict[str, dict] = {}
+    if p.estado != estado_antes:
+        salida["proyecto.estado"] = {**base, "estado": reglas.etiqueta(p.estado), "estado_anterior": reglas.etiqueta(estado_antes),
+                                     "estado_clave": p.estado}
+    if (p.numero_oficial or "") != numero_antes and p.numero_oficial:
+        salida["proyecto.numero_oficial"] = {**base, "numero_anterior": numero_antes}
+    return salida
 
 
 class Miembros(BaseModel):
@@ -510,6 +572,35 @@ class CambioFase(BaseModel):
     inicio: str | None = None
     limite: str | None = None
     requisitos: list[dict] | None = None
+
+
+@router.get("/{pid}/ruta")
+async def ruta_del_proyecto(
+    pid: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """La ruta del proyecto para su franja (T1 del Taller, 2026-11-28): las catorce fases como pasos, cada una con su
+    etapa, lo que falta para cerrarla (el requisito del Reglamento pendiente) y los programas de la familia que hagan
+    falta. La compone «rutas.v1» (Yachay), que es la misma que arma la ruta de un escrito: aquí no se sabe de etapas.
+
+    Sin Yachay montado, la franja no se dibuja: 503 con su motivo, y la página sigue funcionando.
+    """
+    from tiqsi.modulo import opcional
+
+    p = await _proyecto(sesion, pid)
+    cap = opcional("rutas.v1")
+    de_fases = getattr(cap, "de_fases", None) if cap is not None else None
+    if de_fases is None:
+        raise HTTPException(503, "La ruta la compone Yachay, que no está disponible.")
+    fases = (await sesion.execute(select(ProyectoFase).where(ProyectoFase.proyecto_id == pid).order_by(ProyectoFase.orden))).scalars().all()
+    compuesta = de_fases([{"clave": f.clave, "nombre": f.nombre, "descripcion": f.descripcion, "ambito": f.ambito,
+                           "estado": f.estado, "requisitos": list(f.requisitos or [])} for f in fases])
+    # La franja lleva a la fase: el id de cada una, para que un toque abra la suya en la página.
+    for paso, f in zip(compuesta.get("pasos", []), fases):
+        paso["donde"] = {"accion": "fase", "etiqueta": "Ver la fase", "fase_id": f.id}
+    return {"clase": "ley", "tipo": p.tipo, "codigo": p.codigo, "titulo": p.titulo,
+            "metodo": "Reglamento de la Cámara de Diputados (Res. Leg. 005-2025-2026-CR)", **compuesta}
 
 
 @router.patch("/{pid}/fases/{fid}")
@@ -814,7 +905,15 @@ async def guardar_seccion(
     # Escribir es estar redactando: la fase lo dice sola.
     await _fase_auto(sesion, p, usuario, "redaccion", "en_curso", ("pendiente",))
     await sesion.commit()
-    return {"version": s.version, "estado": s.estado}
+    # El texto y el expediente eran dos almacenes sin contrato: una parte podía citar diez
+    # proyectos de ley sin que ninguno tuviera fila en «Fuentes y archivos» (propuesta del Taller
+    # §9.2.A). Lo que la parte cita a mano y ninguna fuente respalda sale como aviso, DESPUÉS del
+    # commit para que las citas estructuradas que `_citas` acaba de volver fuente no se cuenten.
+    # No corrige nada ni crea fuentes: se puede ignorar.
+    respaldos = (await sesion.execute(
+        select(ProyectoFuente.referencia).where(ProyectoFuente.proyecto_id == pid))).scalars().all()
+    faltan = citas_sueltas.sin_respaldo(_texto_plano(datos.contenido), list(respaldos))
+    return {"version": s.version, "estado": s.estado, "citas_sin_fuente": citas_sueltas.legibles(faltan)}
 
 
 async def _citas(sesion: AsyncSession, pid: int, clave: str, contenido: dict, usuario_id: int) -> None:
@@ -837,6 +936,9 @@ class CambioSeccion(BaseModel):
     # Es el rótulo del PDF (en las disposiciones, el bloque lo rotula la técnica legislativa y el
     # nombre es el del panel); la clave y el lugar no cambian.
     titulo: str | None = Field(default=None, max_length=200)
+    # Apagar la parte (2026-12-02, Edison): deja de imprimirse y conserva su texto, su historia y su
+    # sitio. Las obligatorias no se apagan (servicios/proyectos_partes.se_apaga, con el porqué).
+    apagada: bool | None = None
 
 
 @router.patch("/{pid}/secciones/{clave}")
@@ -853,12 +955,23 @@ async def cambiar_seccion(
     if cambio.estado is not None and cambio.estado != s.estado:
         if cambio.estado not in reglas.ESTADOS_SECCION:
             raise HTTPException(422, "Estado de parte desconocido.")
+        # Ni a revisión ni aprobada sin texto (auditoría PL-03, 2026-11-14): la web ya lo impedía, la API no, y el avance
+        # «partes aprobadas» se cuenta por el estado. Lo que se revisa es la versión guardada, no lo escrito sin guardar.
+        if (motivo := reglas.sin_texto_para(cambio.estado, reglas.texto_plano(s.contenido or {}), reglas.texto_plano(s.borrador or {}))):
+            raise HTTPException(422, {"codigo": "parte_vacia", "mensaje": motivo})
         _registrar(sesion, p, usuario, "revision" if cambio.estado in ("aprobada", "observada") else "estado", f"«{s.titulo}»: {reglas.etiqueta(s.estado)} → {reglas.etiqueta(cambio.estado)} (v{s.version}).", clave)
         obs = (cambio.observacion or "").strip() if cambio.estado == "observada" else ""
         if obs:
             sesion.add(ProyectoActividad(proyecto_id=pid, usuario_id=usuario.id, tipo="comentario", seccion=clave, texto=obs, menciones=[]))
         if s.responsable_id and cambio.estado in ("aprobada", "observada"):
             qillqasqa_eventos.avisar(sesion, s.responsable_id, f"{p.codigo}: «{s.titulo}» quedó {reglas.etiqueta(cambio.estado)}{': ' + obs[:160] if obs else ''}.", "proyecto", proyecto_id=pid, evitar=usuario.id, destino=f"parte:{s.clave}")
+        if cambio.estado in ("aprobada", "observada"):
+            # El hecho para el tema «Proyectos de ley» del chat y su tema de Telegram (2026-11-09): el vocabulario de Qillqa
+            # lo declaraba («pl.parte_estado») y nadie lo emitía.
+            await qillqasqa_eventos.emitir(sesion, "pl.parte_estado", f"pl:{pid}",
+                                           {"proyecto": p.codigo or p.titulo[:120], "parte": s.titulo, "estado": reglas.etiqueta(cambio.estado),
+                                            "responsable_id": s.responsable_id},
+                                           clave=f"pl:{pid}:parte:{s.clave}:{cambio.estado}:v{s.version}", usuario=usuario)
         s.estado = cambio.estado
     if cambio.titulo is not None and " ".join(cambio.titulo.split()) != s.titulo:
         nuevo = " ".join(cambio.titulo.split())
@@ -868,6 +981,13 @@ async def cambiar_seccion(
             raise HTTPException(422, "El título de la ley es su propio texto: se edita en la parte, no se renombra.")
         _registrar(sesion, p, usuario, "estado", f"Renombró «{s.titulo}» a «{nuevo}».", clave)
         s.titulo = nuevo
+    if cambio.apagada is not None and cambio.apagada != s.apagada:
+        if cambio.apagada and not svc_partes.se_apaga(clave, s.obligatoria):
+            raise HTTPException(422, {"codigo": "parte_obligatoria",
+                                      "mensaje": f"«{s.titulo}» no se puede apagar: sin ella no hay proposición legislativa que presentar."})
+        _registrar(sesion, p, usuario, "estado",
+                   f"Apagó «{s.titulo}»: deja de salir en el PDF." if cambio.apagada else f"Encendió «{s.titulo}»: vuelve a salir en el PDF.", clave)
+        s.apagada = cambio.apagada
     if cambio.responsable_id is not None and cambio.responsable_id != s.responsable_id:
         s.responsable_id = cambio.responsable_id or None
         qillqasqa_eventos.avisar(sesion, s.responsable_id, f"{p.codigo}: le encargaron redactar «{s.titulo}».", "proyecto", proyecto_id=pid, evitar=usuario.id, destino=f"parte:{s.clave}")
@@ -1158,9 +1278,47 @@ class DatosFuente(BaseModel):
     nota: str = ""
 
 
-async def _resolver_fuentes(sesion: AsyncSession, fuentes) -> dict[int, dict]:
+async def _idea_de(fuentes) -> dict | None:
+    """La idea de ley de la que nació el proyecto (la primera fuente `inteligencia:idea:<id>`), con su título vivo por
+    «cuadernos.v1»; sin Inteligencia Legislativa, con lo que se guardó al crearla (2026-11-15)."""
+    from qillqasqa.servicios.proyectos_contrato import id_de_idea, ideas_de
+
+    f = next((x for x in fuentes if id_de_idea(x.clave_externa)), None)
+    if f is None:
+        return None
+    iid = id_de_idea(f.clave_externa)
+    viva = (await ideas_de([f])).get(iid)
+    titulo = (viva or {}).get("titulo") or re.sub(r"^Idea de ley «(.*)»$", r"\1", f.referencia or "")
+    return {"id": iid, "titulo": titulo, "estado": (viva or {}).get("estado", ""), "ruta": (viva or {}).get("ruta") or f.url or f"/inteligencia/idea/{iid}",
+            "vigente": viva is not None}
+
+
+async def _evidencia_de(fuentes, usuario_id: int | None) -> dict[str, dict]:
+    """{clave: {origen, titulo, detalle, ruta?}} de la evidencia de Yachay que estas fuentes nombran (el estudio, el
+    escenario de costo, la ficha, el pasaje del acervo y la glosa), por «evidencia.v1» (2026-12-02, propuesta del
+    Taller §9.7).
+
+    Se le pasa la CUENTA, no lo que esta sesión cree de ella: Yachay aplica el rol real («todo, es del equipo»: el
+    invitado no ve la glosa ni su nota). Sin Yachay montado, o dentro del espacio personal, donde `opcional` cierra lo
+    que no es una lectura de `LECTURAS`, no hay nada que resolver y cada fuente se queda con su clave a la vista."""
+    from qillqasqa.servicios.personal import opcional
+
+    claves = {f.clave_externa for f in fuentes or () if enlaces.yachay_id(f.clave_externa) or enlaces.glosa_uid(f.clave_externa)}
+    claves = {c for c in claves if not enlaces.yachay_id(c) or enlaces.yachay_id(c)[0] != "idea"}   # la idea va por «cuadernos.v1»
+    cap = opcional("evidencia.v1")
+    pedir = getattr(cap, "resolver", None) if cap is not None else None
+    if not claves or pedir is None:
+        return {}
+    try:
+        return await pedir(sorted(claves), usuario_id)
+    except Exception:  # noqa: BLE001 (sin la base de Yachay, la fuente se ve con lo que se guardó)
+        return {}
+
+
+async def _resolver_fuentes(sesion: AsyncSession, fuentes, usuario_id: int | None = None) -> dict[int, dict]:
     """Lo que hoy es cada clave externa (servicios/fuentes.py); los documentos
-    de Qillqa, con su número y asunto, y su enlace dentro del sistema."""
+    de Qillqa, con su número y asunto, y su enlace dentro del sistema; y la
+    evidencia de Yachay, con el rol de `usuario_id`."""
     salida: dict[int, dict] = {}
     con_clave = [f for f in fuentes if f.clave_externa]
     if not con_clave:
@@ -1168,9 +1326,20 @@ async def _resolver_fuentes(sesion: AsyncSession, fuentes) -> dict[int, dict]:
     ids = {d for f in con_clave if (d := enlaces.documento_id(f.clave_externa))}
     docs = {d.id: d for d in (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars()} if ids else {}
     bases = enlaces.rutas()
+    from qillqasqa.servicios.proyectos_contrato import id_de_idea, ideas_de
+
+    vivas = await ideas_de(con_clave)
+    evidencia = await _evidencia_de(con_clave, usuario_id)
     for f in con_clave:
         did = enlaces.documento_id(f.clave_externa)
-        if did and did in docs:
+        if (iid := id_de_idea(f.clave_externa)) is not None:
+            v = vivas.get(iid)
+            salida[f.id] = {"origen": "Yachay", "titulo": (v or {}).get("titulo") or f.referencia,
+                            "detalle": "Idea de ley" + ("" if v is None or v.get("estado") == "publicada" else " en borrador"),
+                            "ruta": (v or {}).get("ruta") or f.url or f"/inteligencia/idea/{iid}"}
+        elif (e := evidencia.get(f.clave_externa.strip())):
+            salida[f.id] = e
+        elif did and did in docs:
             d = docs[did]
             salida[f.id] = {"origen": "Qillqa", "titulo": numero_mostrado(d), "detalle": asunto_de(d.tipo, d.campos), "ruta": f"/documentos/{d.id}"}
         # En un hilo: una clave zotero:… puede preguntar a la API local de Zotero o leer su copia.
@@ -1196,7 +1365,8 @@ async def crear_fuente(
         valores["clave_externa"] = valores["referencia"].strip()
         r = enlaces.resolver(valores["clave_externa"])
         if r:
-            valores["referencia"] = r["titulo"]
+            # La cita APA de Zotero, si la hay (2026-11-16: toda fuente en APA 7); si no, el título.
+            valores["referencia"] = r.get("cita") or r["titulo"]
     f = ProyectoFuente(proyecto_id=pid, creado_por=usuario.id, **valores)
     sesion.add(f)
     _registrar(sesion, p, usuario, "fuente", f"Agregó la fuente «{datos.referencia[:120]}».", datos.seccion)
@@ -1217,9 +1387,65 @@ async def borrar_fuente(
     if f is None or f.proyecto_id != pid:
         raise HTTPException(404, "Fuente no encontrada.")
     _registrar(sesion, p, usuario, "fuente", f"Quitó la fuente «{f.referencia[:120]}».", f.seccion)
+    # Sus sustentos se van con ella: `relaciones` no tiene clave foránea hacia `proyecto_fuentes` (2026-12-02).
+    await relaciones.olvidar_sustentos(sesion, pid, f)
     await sesion.delete(f)
     await sesion.commit()
     return {"ok": True}
+
+
+class DatosSustento(BaseModel):
+    # La clave de la unidad del articulado que sustenta: «7», «15-A», «II», «dcf:PRIMERA» (`ley_taller.articulos`).
+    unidad: str = Field(min_length=1, max_length=60)
+
+
+@router.post("/{pid}/fuentes/{fid}/sustenta")
+async def sustentar_articulo(
+    pid: int,
+    fid: int,
+    datos: DatosSustento,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Deja dicho que esta fuente sustenta ese artículo o esa disposición (propuesta del Taller §9.7.C). Repetirlo no
+    duplica nada, y lo enganchado a mano no lo toca la sincronización de las citas del texto."""
+    _puede_escribir(usuario)
+    p = await _proyecto(sesion, pid)
+    f = await sesion.get(ProyectoFuente, fid)
+    if f is None or f.proyecto_id != pid:
+        raise HTTPException(404, "Fuente no encontrada.")
+    try:
+        nueva = await relaciones.sustentar(sesion, pid, f, datos.unidad, usuario.id)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    unidad = relaciones.limpiar_unidad(datos.unidad)
+    if nueva:
+        _registrar(sesion, p, usuario, "fuente", f"La fuente «{f.referencia[:90]}» sustenta {unidad}.", f.seccion)
+    await sesion.commit()
+    return {"ok": True, "nueva": nueva, "unidad": unidad}
+
+
+@router.delete("/{pid}/fuentes/{fid}/sustenta")
+async def quitar_sustento_de_articulo(
+    pid: int,
+    fid: int,
+    unidad: str,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Deshace ese sustento. `unidad` va en la consulta porque lleva «:» («dcf:PRIMERA»), que en la ruta se leería
+    como otro tramo."""
+    _puede_escribir(usuario)
+    p = await _proyecto(sesion, pid)
+    f = await sesion.get(ProyectoFuente, fid)
+    if f is None or f.proyecto_id != pid:
+        raise HTTPException(404, "Fuente no encontrada.")
+    n = await relaciones.quitar_sustento(sesion, pid, f, unidad)
+    if n:
+        _registrar(sesion, p, usuario, "fuente",
+                   f"La fuente «{f.referencia[:90]}» ya no sustenta {relaciones.limpiar_unidad(unidad)}.", f.seccion)
+    await sesion.commit()
+    return {"ok": True, "quitadas": n}
 
 
 def _huella_contenido(p: Proyecto, secs) -> str:
@@ -1411,7 +1637,8 @@ def _componer(p: Proyecto, secs, carpeta: Path, sustituir: dict[str, dict] | Non
     `sustituir` ({clave: contenido}), esas partes se toman de ahí y no de la
     base: la vista previa muestra lo que se está escribiendo sin guardarlo."""
     sustituir = sustituir or {}
-    partes = [{"clave": s.clave, "titulo": s.titulo, "grupo": s.grupo, "contenido": sustituir.get(s.clave, s.contenido), "obligatoria": s.obligatoria} for s in secs]
+    partes = [{"clave": s.clave, "titulo": s.titulo, "grupo": s.grupo, "contenido": sustituir.get(s.clave, s.contenido),
+               "obligatoria": s.obligatoria, "apagada": s.apagada} for s in secs]
     # El título de la ley es la parte «titulo» si tiene texto (corregirla
     # corrige el PDF); si está vacía, el título con que se creó el proyecto.
     titulo = next((" ".join(reglas.texto_plano(x["contenido"]).split()) for x in partes if x["clave"] == "titulo"), "") or p.titulo
@@ -1584,6 +1811,9 @@ class DatosVistaPrevia(BaseModel):
     # La parte que se está editando, con su contenido AÚN SIN GUARDAR (opcional).
     clave: str = ""
     contenido: dict | None = None
+    # «Recompilar ahora» (el botón de recargar del panel): rehace el PDF aunque
+    # el contenido no haya cambiado. Lo automático se puede forzar a mano.
+    forzar: bool = False
 
 
 def _carpeta_vista(p: Proyecto, usuario: Usuario) -> Path:
@@ -1609,14 +1839,30 @@ async def vista_previa(
     if datos.clave and datos.contenido is not None:
         sustituir[datos.clave] = datos.contenido
     maestro, avisos = _componer(p, secs, _carpeta_vista(p, usuario), sustituir)
-    resultado = await ejecutar_build(maestro)
-    if not resultado.exito or resultado.ruta_pdf is None:
-        raise HTTPException(422, f"No se pudo armar la vista previa: {resultado.mensaje}")
-    destino = maestro.parent / "vista-previa.pdf"
-    shutil.move(str(resultado.ruta_pdf), destino)
     from qillqasqa.servicios.pdf import contar_paginas
 
-    return {"paginas": contar_paginas(destino), "avisos": avisos, "marca": int(destino.stat().st_mtime)}
+    # Componer los .tex cuesta milisegundos; compilarlos, medio minuto largo.
+    # Por eso se compone SIEMPRE y después se pregunta si hay algo nuevo que
+    # compilar: mirar el PDF, abrir una herramienta o pasar de una parte a otra
+    # dejan los mismos .tex y se sirve el PDF que ya está (servicios/vista_previa.py).
+    carpeta = maestro.parent
+    destino = carpeta / "vista-previa.pdf"
+    huella = cache_vista.huella(maestro, Path(config.mdd_ruta), Path(config.mdd_perfil) if config.mdd_perfil else None)
+    if not datos.forzar:
+        marca = cache_vista.al_dia(carpeta, destino, huella)
+        if marca is not None:
+            return {"paginas": marca.get("paginas") or contar_paginas(destino), "avisos": avisos,
+                    "marca": int(destino.stat().st_mtime), "compilado": False, "generado_en": marca.get("en", "")}
+    resultado = await ejecutar_build(maestro)
+    if not resultado.exito or resultado.ruta_pdf is None:
+        # La marca se queda como estaba: el PDF que sigue en disco es el último
+        # bueno y le corresponde. El próximo intento vuelve a compilar.
+        raise HTTPException(422, f"No se pudo armar la vista previa: {resultado.mensaje}")
+    shutil.move(str(resultado.ruta_pdf), destino)
+    paginas = contar_paginas(destino)
+    marca = cache_vista.anotar(carpeta, huella, paginas)
+    return {"paginas": paginas, "avisos": avisos, "marca": int(destino.stat().st_mtime),
+            "compilado": True, "generado_en": marca["en"]}
 
 
 @router.get("/{pid}/vista-previa")
@@ -1633,19 +1879,31 @@ async def ver_vista_previa(
     return enviar_archivo(ruta, f"{p.codigo}_vista-previa.pdf", peticion=peticion)
 
 
+class GenerarProyecto(BaseModel):
+    # Generar aunque queden textos «[entre corchetes]» (PL-06): lo pide quien vio la lista y confirmó.
+    forzar: bool = False
+
+
 @router.post("/{pid}/generar")
 async def generar_pdf(
     pid: int,
+    datos: GenerarProyecto | None = None,
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     """Compone el .tex desde las PARTES y la ficha (latex/proyecto_ley.py) y lo
     compila con el marco. Cada PDF es una versión NUEVA (…_v3.pdf): nunca
     reemplaza a la anterior, y la bitácora dice de qué versiones de cada
-    parte salió."""
+    parte salió. Con textos «[entre corchetes]» por completar responde 409 `texto_incompleto` con las partes, salvo
+    `forzar` (auditoría PL-06, 2026-11-14): la vista previa los admite; el PDF que se firma, no sin decirlo."""
     _puede_escribir(usuario)
     p = await _proyecto(sesion, pid)
     secs = (await sesion.execute(select(ProyectoSeccion).where(ProyectoSeccion.proyecto_id == pid).order_by(ProyectoSeccion.orden))).scalars().all()
+    pendientes = proyecto_ley.por_completar([{"titulo": s.titulo, "contenido": s.contenido} for s in secs])
+    forzar = bool(datos and datos.forzar)
+    if pendientes and not forzar:
+        raise HTTPException(409, {"codigo": "texto_incompleto", "partes": pendientes,
+                                  "mensaje": "Quedan textos por completar [entre corchetes] en: " + ", ".join(pendientes) + "."})
     carpeta = _carpeta(p) / "generado"
     maestro, avisos_tl = _componer(p, secs, carpeta)
     # El PDF que queda sale de las VERSIONES: lo escrito en compartido sin
@@ -1664,7 +1922,8 @@ async def generar_pdf(
     a = ProyectoArchivo(proyecto_id=pid, categoria="generado", etiqueta=f"PDF generado v{n}", nombre_archivo=str(destino), tamano=destino.stat().st_size, subido_por=usuario.id, sha256=_sha256(destino),
                         huella=_huella_contenido(p, secs))
     sesion.add(a)
-    _registrar(sesion, p, usuario, "generacion", f"Generó el PDF v{n} desde las partes ({origen}).")
+    _registrar(sesion, p, usuario, "generacion", f"Generó el PDF v{n} desde las partes ({origen})."
+               + (f" Con textos por completar en: {', '.join(pendientes)}." if pendientes else ""))
     await sesion.commit()
     from qillqasqa.servicios.pdf import contar_paginas
 
@@ -1688,7 +1947,8 @@ async def exportar_docx(pid: int, usuario: Usuario = Depends(usuario_actual), se
     if p is None or p.eliminado_en is not None:
         raise HTTPException(404, "El proyecto no existe.")
     secs = (await sesion.execute(select(ProyectoSeccion).where(ProyectoSeccion.proyecto_id == pid).order_by(ProyectoSeccion.orden))).scalars().all()
-    partes = [(s.titulo, s.contenido) for s in secs if s.contenido and s.clave != "titulo"]   # el título ya encabeza el Word
+    # El título ya encabeza el Word; una parte apagada no viaja (no se imprime en ningún formato).
+    partes = [(s.titulo, s.contenido) for s in secs if s.contenido and s.clave != "titulo" and not s.apagada]
     titulo = next((" ".join(reglas.texto_plano(s.contenido).split()) for s in secs if s.clave == "titulo" and s.contenido), "") or p.titulo or ""
     datos = await asyncio.to_thread(svc_docx.partes_a_docx, titulo, partes)
     nombre = svc_docx.nombre_docx(p.codigo or "", titulo, "Proyecto-de-ley")
@@ -1711,6 +1971,6 @@ async def exportar_md(pid: int, usuario: Usuario = Depends(usuario_actual), sesi
         raise HTTPException(404, "El proyecto no existe.")
     secs = (await sesion.execute(select(ProyectoSeccion).where(ProyectoSeccion.proyecto_id == pid).order_by(ProyectoSeccion.orden))).scalars().all()
     titulo = next((" ".join(reglas.texto_plano(s.contenido).split()) for s in secs if s.clave == "titulo" and s.contenido), "") or p.titulo or ""
-    texto = svc_md.partes_a_md(titulo, [(s.titulo, s.contenido) for s in secs if s.contenido and s.clave != "titulo"])
+    texto = svc_md.partes_a_md(titulo, [(s.titulo, s.contenido) for s in secs if s.contenido and s.clave != "titulo" and not s.apagada])
     nombre = svc_docx.nombre_docx(p.codigo or "", titulo, "Proyecto-de-ley").replace(".docx", ".md")
     return _Response(texto, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(nombre)}", "Cache-Control": "no-store"})

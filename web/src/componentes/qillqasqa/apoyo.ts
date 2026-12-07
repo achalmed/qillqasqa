@@ -24,6 +24,12 @@ export const fechaLarga = (iso?: string | null): string => {
   return `${v.slice(8, 10)} de ${MESES[Number(v.slice(5, 7)) - 1]} del ${v.slice(0, 4)}`
 }
 
+/** «01 oct 2026»: la misma fecha, para una barra estrecha (la larga va en el texto al pasar el puntero). */
+export const fechaCorta = (iso?: string | null): string => {
+  const v = /^\d{4}-\d{2}-\d{2}/.test(iso ?? '') ? (iso as string) : hoyIso()
+  return `${v.slice(8, 10)} ${MESES[Number(v.slice(5, 7)) - 1].slice(0, 3)} ${v.slice(0, 4)}`
+}
+
 /** ¿Es una fecha ISO anterior a hoy? (una fecha que se quedó vieja) */
 export const esAnterior = (iso?: string | null): boolean => /^\d{4}-\d{2}-\d{2}$/.test(iso ?? '') && (iso as string) < hoyIso()
 
@@ -149,6 +155,9 @@ export const carpetaGuardada = async (): Promise<FileSystemDirectoryHandle | nul
   (await servicio<() => Promise<FileSystemDirectoryHandle | null>>('descargas.carpeta_guardada')?.()) ?? null
 export const elegirCarpeta = async (): Promise<FileSystemDirectoryHandle | null> =>
   (await servicio<() => Promise<FileSystemDirectoryHandle | null>>('descargas.elegir_carpeta')?.()) ?? null
+/** Permiso de escritura en la carpeta recordada, pedido mientras dura el clic (2026-11-23); sin anfitrión, no hay. */
+export const permisoCarpeta = async (dir: FileSystemDirectoryHandle): Promise<boolean> =>
+  (await servicio<(d: FileSystemDirectoryHandle) => Promise<boolean>>('descargas.permiso')?.(dir)) ?? false
 export async function escribirEn(dir: FileSystemDirectoryHandle, nombre: string, blob: Blob): Promise<void> {
   await servicio<(d: FileSystemDirectoryHandle, n: string, b: Blob) => Promise<void>>('descargas.escribir_en')?.(dir, nombre, blob)
 }
@@ -312,6 +321,10 @@ export interface PersonaDir {
   notas: string
   institucion_nombre?: string
   institucion_siglas?: string
+  /** La organización (sindicato, federación, gremio) y el cargo en ella, aparte de los de la institución. */
+  organizacion?: string
+  organizacion_siglas?: string
+  organizacion_cargo?: string
 }
 
 export interface InstitucionDir {

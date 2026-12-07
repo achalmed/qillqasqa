@@ -1,0 +1,63 @@
+%% =====================================================================
+%%  core/config/cuadro.tex  --  El CUADRO de cifras
+%% ---------------------------------------------------------------------
+%%  Una responsabilidad: el cuadro de cifras que imprime el despacho,
+%%  venga de datafw (dato estadistico) o del motor de Consolidados de
+%%  Qillqa (dato de la gestion). Los colores y las medidas NO se escriben
+%%  aqui: los emite `estilos-visuales` a core/generado/ y el contrato se
+%%  comprueba byte a byte (ADR-14):
+%%
+%%     cd ~/Documents/estilos-visuales
+%%     python3 generador.py emitir cuadro-tex --salida \
+%%         "<marco>/core/generado/se-cuadro-qillqa.tex" --aplicar
+%%     python3 generador.py emitir cuadro-tex --verificar "<...>"   # sale 1 si se desvio
+%%
+%%  Ningun HEX suelto aqui (N 7.2 y la regla de roles de este marco).
+%%  Fundamento: datafw/docs/decisiones.md 8.47 y 8.48 (un cuadro nace en
+%%  dos sitios y debe salir igual de los dos); estilos-visuales 9.5.
+%%  2026-12-02.
+%% =====================================================================
+
+%% colortbl trae `array` y los rellenos de fila; las estructuras que ya lo
+%% pedian (rendicion-viaticos) no cambian: cargarlo dos veces es inocuo.
+\RequirePackage{colortbl}
+
+%% El artefacto emitido. Si no esta, el cuadro no se usa y el resto del
+%% marco sigue igual: ningun documento depende de el para compilar.
+\IfFileExists{core/generado/se-cuadro-qillqa.tex}{%
+  \input{core/generado/se-cuadro-qillqa.tex}%
+  \newif\ifmddcuadro\mddcuadrotrue
+}{%
+  \newif\ifmddcuadro\mddcuadrofalse
+}
+
+\ifmddcuadro
+  %% \begin{cuadrocifras}{lrr} … \end{cuadrocifras}
+  %%   \cuadrocabecera Nivel & Rural & Total \\   la cabecera, con su fondo
+  %%   Inicial & 427\,972 & … \\                   una fila normal, sin nada
+  %%   \cuadrofilacebra Primaria & … \\            la fila alterna (cebra)
+  %%   \cuadrototal Perú & … \\                    la fila del total
+  %% Las cifras se escriben a la peruana (coma decimal, espacio fino de
+  %% millar): es la regla de `cifras` del nucleo de la capa.
+  \newenvironment{cuadrocifras}[1]{%
+    \begingroup
+    \setlength{\tabcolsep}{\cuadrorellenox}%
+    \setlength{\extrarowheight}{\cuadrorellenoy}%
+    \color{cuadroceldatexto}%
+    \arrayrulecolor{cuadrofiletefuerte}%
+    \begin{tabular}{#1}%
+  }{%
+    \end{tabular}%
+    \arrayrulecolor{black}%
+    \endgroup
+  }
+  %% Van al PRINCIPIO de la fila, sin argumento: una macro con argumento no
+  %% admite el `&' que separa las celdas (por eso \rowcolor tampoco lo lleva).
+  \newcommand{\cuadrocabecera}{\rowcolor{cuadrocabecerafondo}\color{cuadrocabeceratexto}\bfseries}
+  \newcommand{\cuadrofilacebra}{\rowcolor{cuadrofilaalterna}}
+  \newcommand{\cuadrototal}{\rowcolor{cuadrototalfondo}\color{cuadrototaltexto}\bfseries}
+  %% el filete fino entre filas y el fuerte de cierre, por su rol
+  \newcommand{\cuadroraya}{\arrayrulecolor{cuadrofilete}\midrule\arrayrulecolor{cuadrofiletefuerte}}
+  %% la nota y la fuente al pie del cuadro
+  \newcommand{\cuadronota}[1]{\par\smallskip{\color{cuadronotatexto}\footnotesize #1}}
+\fi

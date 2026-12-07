@@ -172,3 +172,79 @@ def ordenar_copias(con_copia: str) -> str:
         lineas.append(c["nombre"])
         lineas.extend(x for x in c["cargos"] if x)
     return "\n".join(lineas)
+
+
+# --------------------------------------------------------------------------
+# CARGO DE RECEPCIÓN DE CADA COPIA (Edison 2026-11-08: «en un documento con
+# copias, cada persona con copia puede devolver su propio cargo de recepción,
+# salvo el Oficial Mayor y el Presidente de la Mesa Directiva; eso debe verse y
+# gestionarse también en Cargos»; «incluso nos puede responder una persona de
+# la con copia»).
+#
+# El cargo de una copia es un adjunto de categoría propia (`CARGO_COPIA`) con
+# la etiqueta = el nombre de la copia: así no cuenta como el del destinatario
+# (el n/m de constancias, el envío automático, el plazo y la matriz siguen
+# mirando solo `recepcion`). Un cargo de copia pendiente se ve, pero no frena el
+# trámite. Se decide por el CARGO escrito en la copia (y su nombre, si es una
+# oficina); el texto, sin tildes ni mayúsculas.
+# --------------------------------------------------------------------------
+CARGO_COPIA = "recepcion_copia"
+
+_SIN_CARGO = (
+    "oficial mayor",
+    "oficialia mayor",
+    "presidente de la mesa directiva",
+    "presidenta de la mesa directiva",
+    "presidente del congreso",
+    "presidenta del congreso",
+    "presidente de la camara de diputados",
+    "presidenta de la camara de diputados",
+)
+
+
+def devuelve_cargo(cargo: str, nombre: str = "") -> bool:
+    """¿Esta copia devuelve su propio cargo de recepción? Todas, salvo el
+    Oficial Mayor y el Presidente de la Mesa Directiva (o del Congreso, que es
+    el mismo): las dos copias que van por el despacho del Congreso y no
+    devuelven sello. Pura."""
+    texto = _nombre_clave(f"{cargo} {nombre}")
+    return not any(k in texto for k in _SIN_CARGO)
+
+
+def con_cargo(con_copia: str) -> list[dict]:
+    """Las copias del documento con lo que el seguimiento necesita:
+    [{clave, tratamiento, nombre, cargo, devuelve_cargo}]. `clave` es el nombre
+    tal como se escribió (la etiqueta del cargo de esa copia); una copia sin
+    nombre, solo con cargo, se reconoce por su cargo. Pura."""
+    salida: list[dict] = []
+    vistas: set[str] = set()
+    for c in resumen(con_copia):
+        clave = (c["nombre"] or c["cargo"]).strip()[:160]
+        if not clave or _nombre_clave(clave) in vistas:
+            continue
+        vistas.add(_nombre_clave(clave))
+        salida.append({**c, "clave": clave, "devuelve_cargo": devuelve_cargo(c["cargo"], c["nombre"])})
+    return salida
+
+
+def estado_cargos(con_copia: str, cargos: list[dict]) -> list[dict]:
+    """Cada copia con su cargo de recepción, si llegó: `cargos` son los
+    adjuntos `CARGO_COPIA` del documento ({id, etiqueta, fecha, nombre}). Se
+    empareja por la etiqueta, sin tildes ni mayúsculas. `pendiente` = devuelve
+    cargo y aún no lo tiene. Pura."""
+    por_clave: dict[str, dict] = {}
+    for a in cargos:
+        por_clave.setdefault(_nombre_clave(a.get("etiqueta") or ""), a)
+    salida = []
+    for c in con_cargo(con_copia):
+        recibido = por_clave.get(_nombre_clave(c["clave"]))
+        salida.append({**c, "cargo_recepcion": recibido,
+                       "pendiente": c["devuelve_cargo"] and recibido is None})
+    return salida
+
+
+def cargos_sueltos(con_copia: str, cargos: list[dict]) -> list[dict]:
+    """Los cargos de copia cuya persona ya no está entre las copias (se
+    corrigió o se quitó la copia): se siguen viendo, para no perderlos. Pura."""
+    claves = {_nombre_clave(c["clave"]) for c in con_cargo(con_copia)}
+    return [a for a in cargos if _nombre_clave(a.get("etiqueta") or "") not in claves]

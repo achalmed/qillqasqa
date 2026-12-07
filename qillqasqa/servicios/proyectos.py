@@ -60,6 +60,17 @@ def etiqueta(estado: str) -> str:
     return ETIQUETA.get(estado, estado.replace("_", " "))
 
 
+def sin_texto_para(estado: str, guardado: str, borrador: str = "") -> str:
+    """Por qué una parte no pasa a `estado` ("" si pasa): ni a revisión ni aprobada sin texto guardado (auditoría PL-03,
+    2026-11-14; la web lo impedía con las mismas palabras, `palabras` de la parte, y la API no). Se revisa la versión
+    guardada: lo escrito en compartido sin guardar como versión no cuenta. Observar una parte vacía sí se puede. Pura."""
+    if estado not in ("en_revision", "aprobada") or guardado.strip():
+        return ""
+    if borrador.strip():
+        return "Guarde primero una versión: se revisa lo guardado, y esta parte aún no tiene texto guardado."
+    return "Una parte sin texto no se revisa ni se aprueba."
+
+
 # Las tres categorías que no se mezclan (Edison 2026-10-01, §5):
 #   oficial        = lo que exige la norma (Constitución, reglamentos);
 #   despacho       = el flujo interno que el despacho decide seguir;
@@ -115,16 +126,28 @@ def menciones(texto: str, usuarios_validos: set[str]) -> list[str]:
     return vistos
 
 
-def avance(fases: list[str], secciones: list[tuple[str, bool]], tareas: list[str]) -> dict:
-    """fases: estados; secciones: (estado, obligatoria); tareas: estados."""
+def avance(fases: list[str], secciones: list[tuple], tareas: list[str]) -> dict:
+    """fases: estados; secciones: (estado, obligatoria[, escrita]); tareas: estados.
+
+    `partes_aprobadas`/`partes_total`: las OBLIGATORIAS aprobadas (el paso «Revisar y aprobar las partes obligatorias»).
+    `texto` (2026-11-18, Edison: un proyecto con sus 18 partes escritas decía «0 %»): el avance del texto en por ciento,
+    sobre las partes EN USO (las obligatorias y las que tienen texto; una parte opcional vacía no cuenta): escrita vale
+    la mitad y aprobada, entera. `partes_en_uso`, `partes_escritas` y `partes_listas` (aprobadas) lo explican."""
     utiles = [f for f in fases if f != "omitida"]
-    obligatorias = [e for e, ob in secciones if ob]
+    obligatorias = [s[0] for s in secciones if s[1]]
+    en_uso = [(s[0], bool(s[2]) if len(s) > 2 else s[0] == "aprobada") for s in secciones if s[1] or (len(s) > 2 and s[2])]
+    escritas = sum(1 for e, esc in en_uso if esc or e == "aprobada")
+    listas = sum(1 for e, _ in en_uso if e == "aprobada")
     return {
         "fases_hechas": sum(1 for f in utiles if f == "hecha"),
         "fases_total": len(utiles),
         "partes_aprobadas": sum(1 for e in obligatorias if e == "aprobada"),
         "partes_total": len(obligatorias),
         "tareas_abiertas": sum(1 for t in tareas if t != "hecha"),
+        "partes_en_uso": len(en_uso),
+        "partes_escritas": escritas,
+        "partes_listas": listas,
+        "texto": round(100 * (escritas + listas) / (2 * len(en_uso))) if en_uso else 0,
     }
 
 
@@ -300,3 +323,49 @@ def fecha_fija(fecha_actual: str, motivo_fecha: date | None) -> str:
     if (fecha_actual or "").strip() or motivo_fecha is None:
         return (fecha_actual or "").strip()
     return motivo_fecha.isoformat()
+
+
+# --- EL CAMINO MIRA HACIA ATRÁS (2026-12-01) --------------------------------------------------
+#
+# El PL-2026-010 llegó a trece partes escritas, un articulado completo y la fase de Redacción «en
+# curso» con las fases 1 y 2 en cero y UNA sola fuente registrada, la propia idea. Ninguna puerta
+# miraba hacia atrás y el banner «Siguiente paso» proponía aprobar partes (propuesta del Taller
+# §9.2.A). Esto no bloquea nada: dice en voz alta lo que el expediente ya sabe, y la persona decide.
+
+#: Desde esta fase en adelante, un proyecto sin fuentes en el expediente es un proyecto sin
+#: sustento: el art. 106 c del Reglamento pide los antecedentes y el 107 manda rechazar de plano el
+#: que omite las investigaciones de terceros.
+_FASES_CON_FUENTES = ("investigacion", "redaccion", "revision", "aprobacion")
+
+
+def avisos_del_camino(fases: list[dict], fuentes: int) -> list[str]:
+    """Lo que el camino debería estar diciendo y no decía.
+
+    `fases`: [{clave, nombre, ambito, estado, requisitos}], en su orden. `fuentes`: cuántas filas
+    tiene «Fuentes y archivos». Dos avisos, los dos observados en el primer proyecto completo:
+    una fase avanzada con otra anterior sin terminar, y un expediente sin fuentes.
+
+    No bloquea ni corrige: es automatismo con su control manual. Pura.
+    """
+    avisos: list[str] = []
+    internas = [f for f in fases if (f.get("ambito") or "interna") == "interna"]
+    avanzadas = {"en_curso", "hecha"}
+    quietas = {"hecha", "omitida"}
+    for i, f in enumerate(internas):
+        if f.get("estado") not in avanzadas:
+            continue
+        atras = [x for x in internas[:i] if x.get("estado") not in quietas]
+        if atras:
+            cuentas = []
+            for x in atras:
+                reqs = x.get("requisitos") or []
+                hechos = sum(1 for r in reqs if (r or {}).get("hecho"))
+                cuentas.append(f"«{x.get('nombre')}» ({hechos} de {len(reqs)})" if reqs else f"«{x.get('nombre')}»")
+            avisos.append(f"La fase «{f.get('nombre')}» ya empezó y antes queda por terminar: " + ", ".join(cuentas) + ".")
+            break
+    if fuentes <= 1 and any(f.get("clave") in _FASES_CON_FUENTES and f.get("estado") in avanzadas for f in fases):
+        avisos.append(
+            "El expediente tiene " + ("una sola fuente" if fuentes == 1 else "ninguna fuente")
+            + " en «Fuentes y archivos»: el artículo 106 c pide los antecedentes y el 107 manda rechazar "
+              "de plano el proyecto que omite las investigaciones de terceros.")
+    return avisos

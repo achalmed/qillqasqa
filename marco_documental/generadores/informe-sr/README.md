@@ -19,12 +19,34 @@ Desde el despacho lo llama `<despacho>/representacion/generar.sh`, que carga el 
 `MDD_PERFIL`, `ISR_RAIZ`, `DESPACHO_DIR` e `ISR_TOKENS` (tokens de color del perfil de marca).
 Dependencias: `python3` con `pyyaml`, `jinja2`, `matplotlib`, `Pillow`.
 
+## La portada
+
+Por omisión, la portada sobria de `../../structures/informe-sr/portada.tex` (`\portadainforme`), byte a byte
+la de siempre. Con la clave `portada:` en `informe.yaml`, una del **catálogo de escritura** (diez estilos
+visuales, once composiciones; `escritura/docs/portadas.md`):
+
+```yaml
+portada: geometrico                                   # el estilo, con su composición
+portada: {estilo: institucional, composicion: banda-foto, figura: ninguna, sinfoto: false, sinlogo: false}
+portada: actual                                       # la de siempre (igual que no poner la clave)
+```
+
+En la web se elige en la pestaña «Informe» de la Semana, viendo la miniatura de cada portada. Las miniaturas
+(`portadas/<id>.png`) y el test `templates/informe-sr/portadas-catalogo.tex` los escribe
+`python3 miniaturas_portada.py`; se corre de nuevo al añadir un estilo a la capa.
+
+El generador comprueba que el estilo exista en el espejo de escritura (`WRITING_DIR`) y se detiene si no;
+emite `\isrportadacatalogo` en el preámbulo (traduce los roles y las voces del catálogo a los colores y
+fuentes del marco) y `\portadacatalogo[…]` en la parte 00, con el kicker, el título, el ámbito, el número,
+la foto de portada y los emblemas que la portada de siempre ya usaba. El test es
+`templates/informe-sr/portadas-catalogo.tex` (`make informe-sr`).
+
 ## Estructura
 
 | archivo | qué es |
 |---|---|
 | `main.py` | orquestación: partes por edición (`publica` / `interna`), `--nuevo` |
-| `config.py` | rutas por entorno, nomenclatura, recortes de foto, vocabularios (sectores, tipos) |
+| `config.py` | rutas por entorno, nomenclatura, recortes de foto, vocabularios (sectores, tipos), la portada por omisión y los estilos que el catálogo de escritura compone |
 | `lib/datos.py`, `lib/fotos.py`, `lib/graficos.py`, `lib/latex.py`, `lib/render.py`, `lib/compilar.py` | carga y validación del YAML; EXIF y recortes; gráficos a PDF; escape y Markdown mínimo; Jinja2 con `\BLOCK{}`/`\VAR{}`; `build.sh` y archivo en `salida/` |
 | `plantillas_tex/*.j2` | una plantilla por sección (`parte_*.tex.j2`), `informe.tex.j2` (maestro), `metadata.tex.j2` |
 | `docs/arquitectura.md` | motor elegido, capas, modelo de datos, ediciones |

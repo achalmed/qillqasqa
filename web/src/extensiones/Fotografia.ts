@@ -6,6 +6,7 @@
 // `fotografia`) lo compone como \fotografia{…}: rótulo «FOTOGRAFÍA — N° n» numerado
 // por la clase, título debajo y la fuente en nota al pie.
 import { Node, mergeAttributes } from '@tiptap/core'
+import { pareceApa } from '@qillqa/tiqsi/apa'
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -79,6 +80,14 @@ export const Fotografia = Node.create({
       const titulo = document.createElement('i')
       titulo.textContent = `${node.attrs.titulo || '(sin título)'}${fuente}`
       rotulo.appendChild(titulo)
+      // Una fuente sin la forma APA 7 (2026-11-16): el aviso tenue, solo en pantalla; el texto queda como se escribió.
+      const f = String(node.attrs.fuente ?? '').trim()
+      if (f && !pareceApa(f)) {
+        const aviso = document.createElement('span')
+        aviso.style.cssText = 'display:block;color:#8a6d1a;font-size:12px'
+        aviso.textContent = 'Revise la fuente: no parece APA 7 (Autor. (Año). Título.). Corríjala con el botón «Fotografía».'
+        rotulo.appendChild(aviso)
+      }
       figura.append(img, rotulo)
       return { dom: figura }
     }

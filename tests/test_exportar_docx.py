@@ -39,7 +39,7 @@ def test_documento_a_docx_lleva_encabezado_cuerpo_notas_y_cierre():
     t = _textos(data)
     assert t[0] == "OFICIO N.° ___" and t[1] == "Lima, 18 de octubre de 2026"
     assert "Señor:" in t and "JUAN PRUEBA" in t and "Presente.-" in t
-    assert any(p.startswith("ASUNTO: Pedido") for p in t) and any(p.startswith("REFERENCIA: Oficio") for p in t)
+    assert any(p.startswith("Asunto\t:\tPedido") for p in t) and any(p.startswith("Referencia\t:\tOficio") for p in t)
     assert any(p.startswith("Es grato dirigirme a usted1.") for p in t)       # la llamada de nota, en superíndice
     assert "Antecedentes" in t and "Primero" in t and "Segundo" in t and "Fin." in t
     assert "Atentamente," in t and "c.c.: Presidencia" in t and "EAC/jp" in t

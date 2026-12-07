@@ -16,7 +16,7 @@
 \BLOCK{ endif }
 \end{columnas}
 \BLOCK{ if c.galeria }
-\isrgaleriatitulo{En imágenes}
+\isrgaleriatitulo{\VAR{ctl.titulos.galeria|tex}}
 \BLOCK{ for fila in c.galeria|batch(2) }
 \isrgaleriafila{\VAR{fila[0].archivo_galeria}}{\VAR{fila[0].pie|tex}}{\VAR{fila[1].archivo_galeria if fila|length > 1 else ''}}{\VAR{fila[1].pie|tex if fila|length > 1 else ''}}
 \BLOCK{ endfor }

@@ -1,0 +1,28 @@
+%% =====================================================================
+%%  declaracion-jurada.tex  --  MAESTRO de la declaracion jurada
+%% ---------------------------------------------------------------------
+%%  Compila:  scripts/build.sh templates/declaracion-jurada/declaracion-jurada.tex
+%%  Sin numero impreso; firma sin «Atentamente,».
+%% =====================================================================
+\documentclass{declaracion-jurada}
+
+\input{metadata.tex}
+
+\begin{document}
+
+\titulodeclaracion{Declaración jurada}
+
+Yo, \meta{autor}, identificado con DNI N.\textsuperscript{o}~00000000,
+con domicilio en Dirección de ejemplo, declaro bajo juramento lo
+siguiente:
+
+Que lo aquí declarado es un hecho de ejemplo para compilar la plantilla.
+
+Manifiesto que lo declarado corresponde a la verdad y que, si fuera
+falso, me sujeto a lo establecido en el artículo 438 del Código Penal.
+
+\vfill
+\lugaryfecha
+\bloquefirma[2.0cm]
+
+\end{document}

@@ -23,6 +23,7 @@ import datetime as dt
 import importlib.util
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -141,6 +142,14 @@ SOLO_INTERNA = ("criterio_competencia", "pauta_prosa", "metodologia", "prioridad
                 "ambito_descripcion", "matriz_intro")
 
 
+def textos_a_escribir(informe: dict, plantilla: dict) -> int:
+    """Cuántos textos de la edición pública trae la plantilla para escribir (el total del que `pendientes` dice cuáles
+    faltan; 2026-11-09, la línea «7 de 20 textos listos»)."""
+    return sum(1 for clave, modelo in plantilla.items()
+               if clave != "dias" and clave not in SOLO_INTERNA and MARCADOR in str(modelo)
+               and not (clave == "portada_codigo" and informe.get("foto_portada")))
+
+
 def pendientes(informe: dict, plantilla: dict) -> list[str]:
     """Qué textos de la edición pública siguen IGUAL que en la plantilla y con su marcador
     «…»: el PDF los imprimiría tal cual. (No basta con buscar «: el despacho usa «» como
@@ -166,6 +175,15 @@ def resumen_pedidos(pedidos: list[dict]) -> dict:
         "respondidos": estados.count("respondido"),
         "cerrados": estados.count("cerrado"),
     }
+
+
+ETAPAS_PEDIDO = {"registrado": "registrados", "derivado": "derivados", "respondido": "respondidos", "cerrado": "cerrados"}
+
+
+def etapas_pedidos(por_estado: dict[str, int]) -> dict[str, int]:
+    """En qué van los pedidos de una semana ({estado: cuántos}, contado en la base), con los nombres de
+    `resumen_pedidos` y sin las etapas vacías ni los estados que no son etapa. Pura."""
+    return {ETAPAS_PEDIDO[e]: n for e, n in por_estado.items() if e in ETAPAS_PEDIDO and n}
 
 
 def volcar(estructura: dict) -> dict[str, dict]:
@@ -242,6 +260,9 @@ def vocabularios(mdd_ruta: str) -> dict:
         "tipos_foto": list(TIPOS_FOTO),
         "estados_foto": list(ESTADOS_FOTO),
         "estados_semana": list(ESTADOS_SEMANA),
+        # Las portadas que se pueden elegir (2026-11-11): la de siempre y los estilos visuales del catálogo de
+        # escritura, por grupo; `informe.portada` guarda {estilo, composicion} y el generador la compone.
+        "portadas": cfg.catalogo_de_portadas() if hasattr(cfg, "catalogo_de_portadas") else [],
     }
 
 
@@ -354,3 +375,108 @@ def dias_de(inicio: str, fin: str, previos: list[dict]) -> list[dict]:
     por_fecha = {str(d.get("fecha")): d for d in previos or []}
     return [por_fecha.get(f) or {"fecha": f, "nombre": nombre_dia(f), "ambito": ""}
             for f in fechas_entre(inicio, fin)]
+
+
+# --- Los oficios de convocatoria, reconocidos solos (2026-10-22, Edison: «oficios de convocatoria se debe
+# autoidentificar») -------------------------------------------------------------------------------------------
+# Puro (sin base): cuánto se parece un documento a un oficio que convoca a la semana. Como la presentación del
+# informe (servicios/referencias.py::parece_presentacion_informe): el código de la semana en el asunto pesa más
+# que todo; luego, que el asunto convoque o invite y que la fecha caiga en las semanas previas o durante el
+# recorrido. Se propone desde 60; desde 90 se da por seguro.
+_CONVOCA = re.compile(r"convoca|invita|semana de representaci|reuni[oó]n|audiencia|mesa de trabajo|visita|recorrido|jornada")
+CONVOCATORIA_PROPONER = 60
+CONVOCATORIA_SEGURA = 90
+
+
+def puntaje_convocatoria(asunto: str, fecha: str, inicio: str, fin: str, codigo_semana: str, tema: str = "") -> int:
+    a = sin_tildes(asunto or "").lower()
+    puntos = 0
+    if codigo_semana and re.search(rf"\b{re.escape(codigo_semana.lower())}\b", a):
+        puntos += 100
+    if _CONVOCA.search(a):
+        puntos += 40
+    if "semana de representaci" in a:
+        puntos += 20
+    try:
+        dia, desde, hasta = (dt.date.fromisoformat(x[:10]) for x in (fecha, inicio, fin))
+    except (TypeError, ValueError):
+        return puntos
+    if desde - dt.timedelta(days=30) <= dia <= hasta:
+        puntos += 30
+    elif puntos < 100:
+        return 0
+    palabras = re.findall(r"[a-z]{5,}", sin_tildes(tema or "").lower())
+    if palabras and any(p in a for p in palabras):
+        puntos += 10
+    return puntos
+
+
+def sin_tildes(texto: str) -> str:
+    return unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+
+
+# --- Reemplazar una foto del informe por otra (2026-10-22, Edison: «que sea muy fácil reemplazar una foto que va en el
+# informe por otra, dentro de la sección de fotos») ---------------------------------------------------------------
+def citar_otra_foto(valor, antes: str, despues: str, clave: str = ""):
+    """El informe con `despues` donde citaba `antes` (pura): la portada, la evidencia y, en cada crónica, su foto, la
+    de la columna y la galería. Solo en claves de foto (`foto…`, `galeria`): un texto que diga «F-012» no se toca."""
+    if isinstance(valor, dict):
+        return {k: citar_otra_foto(v, antes, despues, k) for k, v in valor.items()}
+    if isinstance(valor, list):
+        return [citar_otra_foto(v, antes, despues, clave) for v in valor]
+    if isinstance(valor, str) and valor == antes and (clave.startswith("foto") or clave == "galeria"):
+        return despues
+    return valor
+
+
+def datos_del_reemplazo(antes: dict, despues: dict) -> tuple[dict, dict]:
+    """(la que sale, la que entra) (pura): la nueva toma el lugar de la vieja en el informe (su actividad, si no tenía;
+    su pie, si no lo tenía; pública y elegida) y la vieja queda fuera del informe, con lo suyo intacto."""
+    sale = {**antes, "seleccion": False}
+    entra = {**despues, "estado": "publica", "seleccion": True,
+             "actividad": despues.get("actividad") or antes.get("actividad"),
+             "pie": despues.get("pie") or antes.get("pie")}
+    return sale, entra
+
+
+# --- Pedidos que se repiten de visita en visita (2026-10-22, Edison: «hay pedidos que se repiten por visitas; sería
+# bueno enlazar pedidos similares para hacer un solo documento») ----------------------------------------------------
+UMBRAL_PEDIDO = 0.5
+
+
+def _palabras(texto: str) -> set[str]:
+    return {p for p in re.findall(r"[a-z0-9]{4,}", sin_tildes(texto or "").lower())}
+
+
+def _entidades(datos: dict) -> set[str]:
+    return {sin_tildes(str(e)).lower().strip() for e in datos.get("entidades") or [] if str(e).strip()}
+
+
+def pedido_parecido(a: dict, b: dict) -> float:
+    """0 a 1 (pura): el texto del pedido (palabras de 4 letras o más) y, si los dos dicen a qué entidad va, al menos una
+    en común. Si citan números distintos (dos obras, dos colegios), no se parecen."""
+    ea, eb = _entidades(a), _entidades(b)
+    if ea and eb and not ea & eb:
+        return 0.0
+    ca = set(re.findall(r"\d{2,}", str(a.get("pedido") or "")))
+    cb = set(re.findall(r"\d{2,}", str(b.get("pedido") or "")))
+    if ca and cb and ca != cb:
+        return 0.0
+    pa, pb = _palabras(str(a.get("pedido") or "")), _palabras(str(b.get("pedido") or ""))
+    if not pa or not pb:
+        return 0.0
+    return len(pa & pb) / len(pa | pb)
+
+
+def pedidos_parecidos(pedidos: list[tuple[str, dict]], umbral: float = UMBRAL_PEDIDO) -> dict[str, list[str]]:
+    """código → los códigos de los pedidos que parecen el mismo (pura). No se proponen los ya unidos entre sí."""
+    salida: dict[str, list[str]] = {}
+    for i, (ca, da) in enumerate(pedidos):
+        for cb, db in pedidos[i + 1:]:
+            grupo_a, grupo_b = da.get("grupo") or ca, db.get("grupo") or cb
+            if grupo_a == grupo_b:
+                continue
+            if pedido_parecido(da, db) >= umbral:
+                salida.setdefault(ca, []).append(cb)
+                salida.setdefault(cb, []).append(ca)
+    return salida

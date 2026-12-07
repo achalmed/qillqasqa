@@ -13,6 +13,7 @@ docs/redaccion-administrativa.md. Este modulo NO corrige contenido: compone
 la estructura y delega el cuerpo al serializador (lista blanca).
 """
 
+import json
 import re
 import textwrap
 import unicodedata
@@ -20,6 +21,8 @@ from datetime import date
 
 from qillqasqa.config import config
 from qillqasqa.latex.serializador import con_paquetes, cuerpo_a_latex, escapar, escapar_linea
+from qillqasqa.latex.siglas import con_siglas
+from qillqasqa.servicios import mociones
 
 _MESES = [
     "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
@@ -95,6 +98,9 @@ def numero_completo(
     digitos = cfg.get("numero_digitos") or 4
     sep = cfg.get("sep_siglas") or "-"
     parte = f"{prefijo}{numero:0{digitos}d}" if numero else "S/N"
+    if cfg.get("sin_siglas"):
+        # Un documento del espacio personal (servicios/personal.py, 2026-11-18): sin siglas de nadie.
+        return f"{tipodoc} {parte}-{periodo}"
     return f"{tipodoc} {parte}-{periodo}{sep}{siglas}"
 
 
@@ -103,12 +109,14 @@ def generar_metadata(
     tipo_cfg: dict | None = None,
 ) -> str:
     cfg = tipo_cfg or {}
-    periodo = config.periodo
-    siglas = cfg.get("siglas") or config.siglas
+    # El espacio personal numera por año calendario y sin siglas (servicios/personal.py, 2026-11-18).
+    periodo = cfg.get("periodo") or config.periodo
+    siglas = "" if cfg.get("sin_siglas") else (cfg.get("siglas") or config.siglas)
     digitos = cfg.get("numero_digitos") or 4
     lineas = [
         f"%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano",
-        f"\\setmeta{{numerocompleto}}{{{numero_completo(numero, periodo, siglas, tipodoc, cfg)}}}",
+        # El número ya impreso al numerar (documentos.numero_impreso) manda: editar el emisor no lo cambia.
+        f"\\setmeta{{numerocompleto}}{{{(numero and cfg.get('numero_impreso')) or numero_completo(numero, periodo, siglas, tipodoc, cfg)}}}",
         f"\\setmeta{{tipodoc}}{{{escapar(tipodoc)}}}",
         # Sigla de la serie (OF, OM, MEM…): la usa el nombrado del framework
         # para bautizar el PDF si el .tex se compila a mano con build.sh, con
@@ -121,9 +129,11 @@ def generar_metadata(
         f"\\setmeta{{fecha}}{{{fecha_en_espanol(campos.get('fecha'))}}}",
     ]
     # Identidad propia del tipo en el MEMBRETE (p. ej. la caja de la
-    # bancada: autor «Bancada Regional» y cargo vacío -> línea omitida).
+    # bancada: autor NOMBRE_BANCADA y cargo vacío -> línea omitida).
     for clave, valor in (cfg.get("metadata_extra") or {}).items():
         lineas.append(f"\\setmeta{{{clave}}}{{{escapar(valor)}}}")
+    # Quién emite, si no es el despacho tal cual (servicios/emisores.py::metadata; ya escapado).
+    lineas.extend(cfg.get("metadata_emisor") or [])
     # La sumilla (nombre del PDF) es AUTOMÁTICA: sale del asunto,
     # recortado. El usuario ya no la escribe a mano.
     sumilla = (campos.get("sumilla") or resumen_sumilla(campos.get("asunto"))).strip()
@@ -184,7 +194,8 @@ _SUFIJO_ADJ = re.compile(r"\s*\(\d+ documentos?\)\s*$")
 def items_adjunto(anexo: str) -> list[str]:
     """Elementos de la línea «Adj.» («A; B; C» → [A, B, C]). Tolera el sufijo
     «(N documentos)» que la línea llevaba hasta 2026-10-01."""
-    return [t.strip() for t in _SUFIJO_ADJ.sub("", anexo or "").split(";") if t.strip()]
+    # También uno por línea (2026-11-13): así lo guarda el pegado de un bloque, y «A\nB» salía como un solo adjunto.
+    return [t.strip() for t in re.split(r"[;\n]", _SUFIJO_ADJ.sub("", anexo or "")) if t.strip()]
 
 
 def _copias_ocultas(campos: dict) -> bool:
@@ -272,6 +283,47 @@ def _bloque_firma_y_pie(firma: str, cierre: str) -> str:
     )
 
 
+def _firmas_y_pie(campos: dict, espacio: str, cierre: str) -> str:
+    predeterminada = _fmt(campos, "fmt_firma_personal") != "no"
+    try:
+        datos = json.loads(campos.get("fmt_firmantes_personales") or "[]")
+    except (TypeError, ValueError):
+        datos = []
+    firmas = []
+    for fila in datos if isinstance(datos, list) else []:
+        if not isinstance(fila, dict):
+            continue
+        nombre, detalle, dni = (fila.get(clave, "") for clave in ("nombre", "detalle", "dni"))
+        if not isinstance(nombre, str) or not nombre.strip():
+            continue
+        detalle = detalle.strip() if isinstance(detalle, str) else ""
+        dni = dni.strip() if isinstance(dni, str) else ""
+        legado = re.fullmatch(r"(?:DNI\s*(?:N[.°ºo ]+)?\s*:?\s*)?([0-9]{8})", detalle, re.I)
+        if legado:
+            dni, detalle = dni or legado[1], ""
+        texto = f"{{\\seriesemi {escapar(nombre.strip().upper())}}}"
+        if detalle:
+            texto += f"\\\\[2pt]{escapar(detalle)}"
+        if dni:
+            texto += f"\\\\[2pt]DNI N.° {escapar(dni)}"
+        firmas.append(
+            "\\begin{minipage}[t]{0.43\\textwidth}\\centering\n"
+            f"\\rule{{0.85\\linewidth}}{{0.4pt}}\\\\[3pt]{texto}\n"
+            "\\end{minipage}"
+        )
+    if not firmas:
+        return _bloque_firma_y_pie(espacio, cierre) if predeterminada else cierre
+
+    bloques = [_bloque_firma_y_pie(espacio, "")] if predeterminada else []
+    for inicio in range(0, len(firmas), 2):
+        fila = "\\hspace{0.07\\linewidth}\n".join(firmas[inicio:inicio + 2])
+        bloques.append(
+            f"\\par\\addvspace{{{espacio}}}\n"
+            f"{{\\centering\\noindent {fila}\\par}}"
+        )
+    return "\n".join([*bloques, cierre])
+
+
 def _firma_sigue_texto(campos: dict) -> bool:
     """La firma sigue al texto (sin \\vfill que la ancle al pie): documento
     multipágina o con la posición de la firma fijada (fmt_firma_espacio)."""
@@ -311,6 +363,7 @@ def referencia_latex(campos: dict) -> str:
     # Si la persona ya escribió la letra («a) Carta…», como en el borrador
     # 217), se quita: la pone el formato, y si no saldría «a) a) Carta…».
     refs = [re.sub(r"^[a-zA-Z]\)\s*", "", r) for r in refs]
+    refs = [_mayusculas_parte(campos, "referencia", r) for r in refs]
     if not refs:
         return ""
     if len(refs) == 1:
@@ -398,6 +451,29 @@ def _fmt(campos: dict, clave: str) -> str:
     return (campos.get(clave) or "").strip()
 
 
+# Alineación y mayúsculas del ASUNTO y de la REFERENCIA del oficio (Edison 2026-11-08).
+# La alineación solo reparte las líneas dentro de su columna (la etiqueta, la sangría y el
+# ancho del bloque no se mueven; \setalineacion<parte> de structures/oficio/structure.tex).
+# Vacío = la de fábrica (izquierda) y no se emite nada.
+_ALINEACIONES_BLOQUE = {"justificado", "derecha"}
+_PARTES_BLOQUE = ("asunto", "referencia")
+
+
+def _alineacion_bloques(campos: dict) -> list[str]:
+    return [
+        f"\\setalineacion{parte}{{{v}}}"
+        for parte in _PARTES_BLOQUE
+        if (v := _fmt(campos, f"fmt_{parte}_alineacion")) in _ALINEACIONES_BLOQUE
+    ]
+
+
+def _mayusculas_parte(campos: dict, parte: str, texto: str) -> str:
+    """El texto en MAYÚSCULAS sostenidas si la parte lo pide (fmt_<parte>_mayusculas = si);
+    si no, tal como lo escribió la persona o la IA. Se aplica ANTES de escapar: las
+    secuencias LaTeX que produce el escape no se tocan, y str.upper respeta tildes y eñes."""
+    return texto.upper() if _fmt(campos, f"fmt_{parte}_mayusculas") == "si" else texto
+
+
 def _opcion_tamano(campos: dict) -> str:
     """Opción [Npt] de \\documentclass; vacía si es el estándar (11 pt)."""
     t = _fmt(campos, "fmt_tamano")
@@ -480,7 +556,45 @@ def _preambulo_formato(campos: dict) -> str:
         lineas.append("\\confolio")
     elif folio == "no":
         lineas.append("\\sinfolio")
+    if sin_accion_apertura(campos):
+        lineas.append("\\sinaccionapertura")
+    # La declaración de siglas, apagada de fábrica (2026-11-30): con fmt_siglas=si el documento enciende el
+    # interruptor del marco y, al final del texto, imprime las siglas que usó con su significado.
+    if _fmt(campos, "fmt_siglas") == "si":
+        lineas.append("\\mostrar{siglas=true}")
     return "\n".join(lineas)
+
+
+# Acción de apertura del PDF (/OpenAction, «abrir la hoja 1 completa»; 2026-11-17). hyperref la pone
+# siempre y la Mesa de Partes del MINEDU rechaza el PDF que la trae («El archivo que intenta subir no
+# es válido»). fmt_apertura: '' = automática (se quita si el destinatario es el MINEDU), 'si' o 'no'
+# a mano. La web decide igual con la misma regla (web/src/formato.ts::destinoSinApertura).
+_DESTINOS_SIN_APERTURA = re.compile(r"\bministerio de educacion\b|\bminedu\b|\bministr[oa] de educacion\b")
+
+
+def _sin_tildes(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c)).lower()
+
+
+def destino_sin_apertura(campos: dict) -> bool:
+    """¿Algún destinatario es una entidad cuya mesa de partes rechaza la acción de apertura?
+    Lee todos los campos destinatario* (texto o filas del oficio múltiple)."""
+    partes: list[str] = []
+    for clave, valor in campos.items():
+        if not clave.startswith("destinatario"):
+            continue
+        if isinstance(valor, str):
+            partes.append(valor)
+        elif isinstance(valor, (list, dict)):
+            partes.append(str(valor))
+    return bool(_DESTINOS_SIN_APERTURA.search(_sin_tildes(" ".join(partes))))
+
+
+def sin_accion_apertura(campos: dict) -> bool:
+    v = _fmt(campos, "fmt_apertura")
+    if v in ("si", "no"):
+        return v == "no"
+    return destino_sin_apertura(campos)
 
 
 def _espacio_firma(campos: dict, defecto: str = "2.0cm") -> str:
@@ -502,10 +616,14 @@ def _aligerar_primera_hoja(campos: dict) -> str:
     return f"\\enlargethispage{{-{v}\\baselineskip}}\n" if _ALIGERAR.match(v) else ""
 
 
-def _cuerpo_formateado(campos: dict, cuerpo: str) -> str:
+def _cuerpo_formateado(campos: dict, cuerpo: str, *, declaracion: bool = True) -> str:
     """Envuelve el cuerpo en su tamaño de letra propio (fmt_cuerpo_tamano)
     cuando el usuario lo cambió; si no, lo devuelve tal cual. Antepone el
-    acortamiento de la primera hoja si el servicio lo pidió."""
+    acortamiento de la primera hoja si el servicio lo pidió.
+
+    Con `fmt_siglas=si` cierra el texto con `\\declaraciondesiglas` (2026-11-30): ahí es donde va la lista, después
+    de lo que se dice y antes de la despedida y la firma. `declaracion=False` para el cuerpo que no es el final del
+    documento, como los considerandos de una moción, que siguen con la parte resolutiva."""
     v = _fmt(campos, "fmt_cuerpo_tamano")
     # Piso legible (2026-10-08): el cuerpo no baja de 10 pt aunque la lista de
     # puntos de las partes (destinatario, copias) llegue a 7.
@@ -514,8 +632,12 @@ def _cuerpo_formateado(campos: dict, cuerpo: str) -> str:
     tam = _tamano_parte(v) or _CUERPO_TAMANOS.get(v, "")
     cuerpo = _aligerar_primera_hoja(campos) + cuerpo if cuerpo.strip() else cuerpo
     if not tam or not cuerpo.strip():
-        return cuerpo
-    return f"\\begingroup{tam}\n{cuerpo}\\par\\endgroup"
+        cuerpo = cuerpo
+    else:
+        cuerpo = f"\\begingroup{tam}\n{cuerpo}\\par\\endgroup"
+    if declaracion and cuerpo.strip() and _fmt(campos, "fmt_siglas") == "si":
+        cuerpo += "\n\n\\declaraciondesiglas\n"
+    return cuerpo
 
 
 def _tamano_tabla(campos: dict) -> str:
@@ -697,6 +819,45 @@ def _cargo_nombra(cargo: str, institucion: str) -> bool:
     return len(resto) > 8 and resto in c
 
 
+def _plano_igual_largo(t: str) -> str:
+    """Minúsculas y sin tildes, letra por letra: el índice de un hallazgo vale para el texto original."""
+    import unicodedata
+
+    def letra(c: str) -> str:
+        base = "".join(x for x in unicodedata.normalize("NFD", c) if unicodedata.category(x) != "Mn")
+        return (base or c)[:1].lower() if len(base or c) else c
+
+    return "".join(letra(c) for c in unicodedata.normalize("NFC", t))
+
+
+def cargo_con_entidad(cargo: str, institucion: str) -> str:
+    """El cargo y la entidad COMPLETA en una sola línea (Edison 2026-10-26: «el nombre de la entidad debe ser completo;
+    no que salga solo "Ministro de Economía y Finanzas": sí o sí "Ministro del Ministerio de Economía y Finanzas", en
+    una sola fila»). Si el cargo ya trae el nombre completo, queda tal cual; si solo repite su final («Ministro de
+    Economía y Finanzas» ante «Ministerio de Economía y Finanzas»), se toma la cabeza del cargo («Ministro») y se le une
+    la entidad; si no la nombra, se une entera («Director de la UGEL Huamanga»). Pura."""
+    import unicodedata
+
+    from qillqasqa.servicios.instituciones_destino import nombre_propio
+
+    cargo = unicodedata.normalize("NFC", (cargo or "").strip())
+    inst = (institucion or "").strip()
+    if not cargo or not inst:
+        return cargo or inst
+    c = _plano_igual_largo(cargo)
+    entidad = re.sub(r"\s*\([^)]*\)\s*$", "", _plano_igual_largo(inst)).strip()
+    if entidad and entidad in c:
+        return cargo
+    inst_linea = nombre_propio(inst)   # «ESCUELA DE …» → «Escuela de …»
+    prep = preposicion_institucion(inst_linea)
+    resto = entidad.split(" ", 1)[1] if " " in entidad else ""
+    if len(resto) > 8 and resto in c:
+        cabeza = cargo[:c.index(resto)].strip()
+        if cabeza:
+            cargo = cabeza
+    return f"{cargo} {prep} {inst_linea}" if prep else f"{cargo} {inst_linea}"
+
+
 def _maestro_oficio(campos: dict, cuerpo_json: dict) -> str:
     tratamiento = escapar(campos.get("destinatario_tratamiento") or "Señor:")
     nombre = _destinatario_nombre_latex(campos)
@@ -707,20 +868,16 @@ def _maestro_oficio(campos: dict, cuerpo_json: dict) -> str:
     # —peor— en el renglón del nombre (2026-09-23, oficio al TACUNE).
     institucion = escapar(campos.get("destinatario_institucion") or "")
     # Cargo e institución en UNA línea unidos por «del» / «de la» (Edison 2026-10-10, «para
-    # ahorrar espacio en el PDF»): «Director de la UGEL Huamanga». Si el cargo ya nombra a la
-    # institución, o alguno falta, queda como estaba.
+    # ahorrar espacio en el PDF»): «Director de la UGEL Huamanga»; con la entidad siempre completa y
+    # sin repetirla (2026-10-26, `cargo_con_entidad`). Si falta alguno, queda como estaba.
     cargo_crudo = (campos.get("destinatario_cargo") or "").strip()
     inst_cruda = (campos.get("destinatario_institucion") or "").strip()
-    if cargo_crudo and inst_cruda and not _cargo_nombra(cargo_crudo, inst_cruda):
-        from qillqasqa.servicios.instituciones_destino import nombre_propio
-
-        inst_linea = nombre_propio(inst_cruda)   # «ESCUELA DE …» → «Escuela de …»
-        prep = preposicion_institucion(inst_linea)
-        cargo = escapar(f"{cargo_crudo} {prep} {inst_linea}" if prep else f"{cargo_crudo} {inst_linea}")
+    if cargo_crudo and inst_cruda:
+        cargo = escapar(cargo_con_entidad(cargo_crudo, inst_cruda))
         institucion = ""
     linea_institucion = (f"\\setdestinatarioinstitucion{{{institucion}}}\n"
                          if institucion else "")
-    asunto = escapar_linea(campos.get("asunto") or "")
+    asunto = escapar_linea(_mayusculas_parte(campos, "asunto", campos.get("asunto") or ""))
     saludo = escapar(campos.get("saludo") or "De mi mayor consideración:")
     cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "oficio", _tamano_tabla(campos)))
     # Campos normativos opcionales (guías de redacción administrativa):
@@ -736,6 +893,13 @@ def _maestro_oficio(campos: dict, cuerpo_json: dict) -> str:
     sa = _fmt(campos, "fmt_asunto_sangria")
     if _DIM.match(sa):
         preambulo += f"\n\\setsangriaasunto{{{sa}}}"
+    # Estilo del bloque ASUNTO/REFERENCIA (Edison 2026-11-16): B (desde el margen, «Asunto :» en una
+    # columna) salvo que el documento elija A (desde la mitad de la hoja, la de fábrica del marco).
+    # \ifdefined: solo la estructura del oficio lo define y otras clases caen en este constructor.
+    if _fmt(campos, "fmt_asunto_estilo") != "A":
+        preambulo += "\n\\ifdefined\\setestiloasunto\\setestiloasunto{B}\\fi"
+    for linea in _alineacion_bloques(campos):
+        preambulo += f"\n{linea}"
     copia = _bloque_copia_arriba(campos)     # texto de la copia (va arriba)
     dest_opc = f"[{{{copia}}}]" if copia else ""
     cierre = _cierre_normativo(campos, copia_ya_arriba=bool(copia))
@@ -786,7 +950,7 @@ def _maestro_oficio(campos: dict, cuerpo_json: dict) -> str:
 \\nobreak
 \\atentamente
 \\nobreak
-{_bloque_firma_y_pie(firma, cierre)}{anexo_editor}
+{_firmas_y_pie(campos, firma, cierre)}{anexo_editor}
 
 \\end{{document}}
 """
@@ -881,18 +1045,25 @@ def _maestro_informe(campos: dict, cuerpo_json: dict) -> str:
 """
 
 
-def _maestro_solicitud(campos: dict, cuerpo_json: dict) -> str:
+def _maestro_solicitud(campos: dict, cuerpo_json: dict, *, personal: bool = False) -> str:
     # Sumilla SOLICITO: (arriba-derecha); el destinatario va en mayúsculas
     # (lo hace la estructura). La solicitud NO lleva antefirma; el pie
     # normativo (Adj./c.c.) sí, compartido con los demás tipos.
     sumilla = escapar(campos.get("sumilla_solicito") or "SOLICITO:")
     dest_cargo = escapar(campos.get("destinatario_cargo") or "")
     dest_inst = escapar(campos.get("destinatario_institucion") or "")
+    # La institución que el cargo ya nombra no va en otra línea: cargo y entidad completa en una (como en el oficio,
+    # 2026-10-26, `cargo_con_entidad`). Si el cargo no la nombra, siguen en dos líneas, como siempre.
+    if _cargo_nombra(campos.get("destinatario_cargo") or "", campos.get("destinatario_institucion") or ""):
+        dest_cargo = escapar(cargo_con_entidad(campos.get("destinatario_cargo") or "", campos.get("destinatario_institucion") or ""))
+        dest_inst = ""
     dest_lugar = escapar(campos.get("destinatario_lugar") or "S.D.")
     cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "solicitud"))
     cierre = _cierre_normativo(campos)
     opcion = _opcion_tamano(campos)
     preambulo = _preambulo_formato(campos)
+    posicion_fecha = "\\par\\medskip" if personal else "\\vfill"
+    espacio_firma = _espacio_firma(campos) if personal else "2.0cm"
     return f"""%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano
 \\documentclass{opcion}{{solicitud}}
 
@@ -909,9 +1080,60 @@ def _maestro_solicitud(campos: dict, cuerpo_json: dict) -> str:
 
 {cuerpo}
 
-\\vfill
+{posicion_fecha}
 \\lugaryfecha
-{_bloque_firma_y_pie('2.0cm', cierre)}
+{_firmas_y_pie(campos, espacio_firma, cierre)}
+
+\\end{{document}}
+"""
+
+
+def _maestro_declaracion_jurada(campos: dict, cuerpo_json: dict, *, personal: bool = False) -> str:
+    # Título centrado (\\titulodeclaracion), el cuerpo tal como se escribió y la firma sin antefirma, como la solicitud
+    # (2026-11-18; clase declaracion-jurada del marco).
+    titulo = escapar(campos.get("titulo") or "Declaración jurada")
+    cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "solicitud"))
+    cierre = _cierre_normativo(campos)
+    opcion = _opcion_tamano(campos)
+    preambulo = _preambulo_formato(campos)
+    posicion_fecha = "\\par\\medskip" if personal else "\\vfill"
+    espacio_firma = _espacio_firma(campos) if personal else "2.0cm"
+    return f"""%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano
+\\documentclass{opcion}{{declaracion-jurada}}
+
+\\input{{metadata.tex}}
+{preambulo}
+\\begin{{document}}
+
+\\titulodeclaracion{{{titulo}}}
+
+{cuerpo}
+
+{posicion_fecha}
+\\lugaryfecha
+{_firmas_y_pie(campos, espacio_firma, cierre)}
+
+\\end{{document}}
+"""
+
+
+def _maestro_hoja(campos: dict, cuerpo_json: dict) -> str:
+    # La hoja de la entidad (2026-11-19; módulo Hojas, servicios/hojas.py; clase `hoja` del marco): el papel —membrete,
+    # pie, marca de agua y folio— y el texto tal como se escribió. El título, solo si se pidió imprimirlo. Sin número,
+    # destinatario, firma ni sello: no es un documento del trámite.
+    titulo = escapar(campos.get("titulo") or "")
+    cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "hoja"))
+    partes = [f"\\titulohoja{{{titulo}}}"] if titulo else []
+    partes.append(cuerpo)
+    texto = "\n\n".join(p for p in partes if p.strip()) or "\\mbox{}"
+    return f"""%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano
+\\documentclass{_opcion_tamano(campos)}{{hoja}}
+
+\\input{{metadata.tex}}
+{_preambulo_formato(campos)}
+\\begin{{document}}
+
+{texto}
 
 \\end{{document}}
 """
@@ -953,12 +1175,173 @@ def _maestro_acta(campos: dict, cuerpo_json: dict) -> str:
 """
 
 
+def proemio_mocion(campos: dict, cargo_titular: str = "", autor_titular: str = "", grupo_titular: str = "") -> str:
+    """La presentación de la moción (texto plano, sin escapar), como en las mociones reales del 2026: «El diputado de
+    la República que suscribe, NOMBRE, integrante del Grupo Parlamentario …, de conformidad con <la base del tipo>,
+    presenta la siguiente moción de orden del día:». Con varios firmantes, en plural y sin nombres. El artículo y el
+    género del singular salen del cargo del perfil cuando firma el titular. Pura."""
+    if (campos.get("proemio") or "").strip():
+        return str(campos["proemio"]).strip()
+    tipo = mociones.tipo_mocion(str(campos.get("tipo_mocion") or ""))
+    saludo = tipo.get("titulo") == "Moción de saludo"
+    clase = "moción de saludo" if saludo else "moción de orden del día"
+    autores = mociones.personas(campos.get("autores")) or ([autor_titular] if autor_titular else [])
+    plural = len(mociones.firmantes({**campos, "autores": "\n".join(autores)})) > 1
+    grupo = " ".join(str(campos.get("grupo") or grupo_titular or "").split())
+    if grupo.lower() == "multipartidario":
+        de_grupo = ", integrantes de diversos grupos parlamentarios" if plural else ""
+    elif grupo:
+        de_grupo = f", {'integrantes' if plural else 'integrante'} del {grupo}"
+    else:
+        de_grupo = ""
+    femenino = bool(autores and autor_titular and autores[0].lower() == autor_titular.lower()
+                    and cargo_titular.strip().lower().startswith("diputada"))
+    if saludo:
+        # La forma del modelo de la entidad (2026-10-27): «El Diputado de la República NOMBRE, integrante del Grupo
+        # Parlamentario …, con arreglo a lo dispuesto en los artículos 99 y 100 del Reglamento…, formula…».
+        if plural:
+            return (f"Los Diputados de la República que suscriben{de_grupo}, con arreglo a lo dispuesto en "
+                    f"{tipo['base']}, formulan la siguiente moción de saludo:")
+        quien = "La Diputada de la República" if femenino else "El Diputado de la República"
+        nombre = f" {autores[0].upper()}" if autores else ""
+        return f"{quien}{nombre}{de_grupo}, con arreglo a lo dispuesto en {tipo['base']}, formula la siguiente moción de saludo:"
+    if plural:
+        return (f"Los diputados de la República que suscriben{de_grupo}, de conformidad con {tipo['base']}, "
+                f"presentan la siguiente {clase}:")
+    quien = "La diputada de la República que suscribe" if femenino else "El diputado de la República que suscribe"
+    nombre = f", {autores[0].upper()}" if autores else ""
+    return f"{quien}{nombre}{de_grupo}, de conformidad con {tipo['base']}, presenta la siguiente {clase}:"
+
+
+def _maestro_mocion(campos: dict, cuerpo_json: dict) -> str:
+    # Moción de orden del día (2026-10-26): título, sumilla en bloque, proemio, CONSIDERANDO (el cuerpo del editor),
+    # el pliego si es interpelación, POR TANTO, la fórmula con ACUERDA, los acuerdos numerados, lugar y fecha, y el
+    # cuadro de firmas digitales (autores y adherentes). El número oficial lo da la Cámara: no se imprime.
+    from qillqasqa.servicios.catalogos_legislativos import perfil
+    pf = perfil()
+    tipo = mociones.tipo_mocion(str(campos.get("tipo_mocion") or ""))
+    titulo = escapar(tipo.get("titulo") or "Moción de orden del día")
+    sumilla = escapar_linea(campos.get("asunto") or "")
+    proemio = escapar(proemio_mocion(campos, pf.get("cargo", ""), pf.get("autor", ""), pf.get("grupo", "")))
+    considerandos = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "mocion"), declaracion=False)
+    if tipo.get("titulo") == "Moción de saludo":
+        return _maestro_saludo(campos, titulo, proemio, considerandos, pf)
+    preguntas = mociones.pliego(campos.get("pliego"))
+    bloque_pliego = ""
+    if preguntas:
+        filas = [f"\\ejepliego{{{escapar_linea(t)}}}" if k == "eje" else f"\\preguntapliego{{{escapar_linea(t)}}}"
+                 for k, t in preguntas]
+        bloque_pliego = "\\rotulolegislativo{Pliego interpelatorio}\n" + "\n".join(filas) + "\n"
+    lista = mociones.acuerdos(campos.get("acuerdo"))
+    acuerdos = "\n".join(
+        f"\\acuerdomocion{{{mociones.ordinal(i, len(lista))}}}{{{escapar_linea(a)}}}" for i, a in enumerate(lista)
+    ) or "\\acuerdomocion{}{[Falta el acuerdo.]}"
+    formula = escapar(campos.get("formula") or mociones.FORMULAS[0])
+    firmas = "\n".join(f"\\firmadigital{{{escapar(n)}}}{{Diputado de la Rep\\'ublica}}"
+                       for n in mociones.firmantes(campos)) or "\\firmadigital{\\meta{autor}}{\\meta{cargo}}"
+    opcion = _opcion_tamano(campos)
+    preambulo = _preambulo_formato(campos)
+    return f"""%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano
+\\documentclass{opcion}{{mocion}}
+
+\\input{{metadata.tex}}
+{preambulo}
+\\begin{{document}}
+
+\\titulomocion{{{titulo}}}
+
+\\componente{{sumilla}}
+\\sumillamocion{{{sumilla}}}
+
+\\componente{{considerandos}}
+\\noindent {proemio}
+
+\\rotulomocion{{CONSIDERANDO:}}
+
+\\widowpenalty=10000\\relax
+{considerandos}
+
+{bloque_pliego}
+\\componente{{acuerdo}}
+\\rotulomocion{{POR TANTO:}}
+\\formulamocion{{{formula}}}
+{acuerdos}
+
+\\lugaryfechamocion
+
+\\componente{{firmas}}
+\\begin{{cuadrofirmas}}
+{firmas}
+\\end{{cuadrofirmas}}
+
+\\end{{document}}
+"""
+
+
+def _maestro_saludo(campos: dict, titulo: str, proemio: str, considerandos: str, pf: dict) -> str:
+    # Moción de SALUDO con la forma del modelo de la entidad (2026-10-27, Edison: «no tiene sumilla alineada a la
+    # derecha»): título, presentación, CONSIDERANDO sin sangría, «La Cámara de Diputados:» y RESUELVE (era «El
+    # Congreso de la República:», retirado el 2026-11-25: con la bicameralidad resuelve la Cámara),
+    # «Artículo Primero.-», sin lugar ni fecha y una firma centrada (varias, en el cuadro). La sumilla no se imprime:
+    # es el «Título» del STD.
+    lista = mociones.acuerdos(campos.get("acuerdo"))
+    articulos = "\n".join(
+        f"\\articulosaludo{{{(mociones.ordinal(i, len(lista)) or 'ÚNICO').capitalize()}}}{{{escapar_linea(a)}}}"
+        for i, a in enumerate(lista)
+    ) or "\\articulosaludo{Único}{[Falta lo que se resuelve.]}"
+    formula = escapar(campos.get("formula") or mociones.FORMULAS[-1])
+    firmantes = mociones.firmantes(campos)
+    if len(firmantes) > 1:
+        firmas = ("\\begin{cuadrofirmas}\n" + "\n".join(
+            f"\\firmadigital{{{escapar(n)}}}{{Diputado de la Rep\\'ublica}}" for n in firmantes) + "\n\\end{cuadrofirmas}")
+    else:
+        nombre = escapar(firmantes[0]) if firmantes else (escapar(pf.get("autor", "")) or "\\meta{autor}")
+        titular = not firmantes or pf.get("autor", "").lower() == firmantes[0].lower()
+        cargo = ("Diputada de la Rep\\'ublica" if titular and pf.get("cargo", "").strip().lower().startswith("diputada")
+                 else "Diputado de la Rep\\'ublica")
+        firmas = f"\\firmacentradamocion{{{nombre}}}{{{cargo}}}"
+    opcion = _opcion_tamano(campos)
+    preambulo = _preambulo_formato(campos)
+    return f"""%% GENERADO por qillqa desde la base de datos ({date.today().isoformat()}); no editar a mano
+\\documentclass{opcion}{{mocion}}
+
+\\input{{metadata.tex}}
+{preambulo}
+\\begin{{document}}
+
+\\titulomocion{{{titulo}}}
+
+%% La sumilla es el «Título» del STD: el esquema la pide, el modelo de saludo no la imprime.
+\\componente{{sumilla}}
+
+\\componente{{considerandos}}
+\\noindent {proemio}
+
+\\rotulomocion{{CONSIDERANDO:}}
+
+\\widowpenalty=10000\\relax
+\\considerandossaludo{{{considerandos}}}
+
+\\componente{{acuerdo}}
+\\formulasaludo{{{formula}}}
+{articulos}
+
+\\componente{{firmas}}
+{firmas}
+
+\\end{{document}}
+"""
+
+
 _MAESTROS = {
     "oficio": _maestro_oficio,
     "memorando": _maestro_memorando,
     "informe": _maestro_informe,
     "solicitud": _maestro_solicitud,
+    "declaracion-jurada": _maestro_declaracion_jurada,
+    "hoja": _maestro_hoja,
     "acta": _maestro_acta,
+    "mocion": _maestro_mocion,
 }
 
 
@@ -1039,6 +1422,8 @@ def generar_maestro(
     anexos: list[str] | None = None,
     encabezado: str | None = None,
     relacion: list[dict] | None = None,
+    *,
+    personal: bool = False,
 ) -> str:
     """Compone el .tex maestro según la CLASE del framework. Con
     `encabezado`, reemplaza el comentario genérico inicial por uno
@@ -1046,7 +1431,14 @@ def generar_maestro(
     de documentos adjuntos (si hay) y luego las imágenes marcadas como
     anexo, incrustadas como páginas finales."""
     constructor = _MAESTROS.get(clase, _maestro_oficio)
-    tex = constructor(campos, cuerpo_json)
+    if not personal:
+        campos = {k: v for k, v in campos.items() if k not in ("fmt_firma_personal", "fmt_firmantes_personales")}
+    if clase == "solicitud":
+        tex = _maestro_solicitud(campos, cuerpo_json, personal=personal)
+    elif clase == "declaracion-jurada":
+        tex = _maestro_declaracion_jurada(campos, cuerpo_json, personal=personal)
+    else:
+        tex = constructor(campos, cuerpo_json)
     if encabezado:
         tex = re.sub(
             r"^%%[^\n]*generado por Qillqa[^\n]*\n", encabezado + "\n", tex, count=1
@@ -1059,4 +1451,6 @@ def generar_maestro(
     if cola:
         tex = tex.replace("\\end{document}", cola + "\n\n\\end{document}")
     # Tachado o celdas combinadas en vertical: su paquete, solo si se usan.
-    return con_paquetes(tex)
+    # Y las siglas de la entidad que aparecen en el documento, anotadas: no imprimen nada hasta que el documento
+    # diga \mostrar{siglas=true} (2026-11-30, latex/siglas.py).
+    return con_siglas(con_paquetes(tex))

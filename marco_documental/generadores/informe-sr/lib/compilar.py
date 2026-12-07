@@ -6,6 +6,8 @@ salida/ con la nomenclatura institucional (ISR-NN_AAAA-MM_vX.Y[-estado][-interna
 """
 from __future__ import annotations
 
+import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,13 +15,27 @@ from pathlib import Path
 import config
 
 
-def compilar(maestro: Path) -> Path:
-    """Compila el maestro con build.sh; devuelve la ruta del PDF."""
+def carpeta_cache_aux(maestro: Path, clave: str) -> Path:
+    """Dónde guarda build.sh los auxiliares de ESTE documento y esta edición (MDD_CACHE_AUX): fuera de editables/
+    (NORMATIVA §5). ISR_CACHE_AUX la fija; si no, la caché del usuario (XDG_CACHE_HOME o ~/.cache)/qillqa/isr-aux."""
+    raiz = os.environ.get("ISR_CACHE_AUX") or str(Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qillqa" / "isr-aux")
+    sello = hashlib.sha1(str(maestro.resolve()).encode()).hexdigest()[:12]
+    return Path(raiz) / f"{sello}-{clave}"
+
+
+def compilar(maestro: Path, clave: str = "") -> Path:
+    """Compila el maestro con build.sh; devuelve la ruta del PDF.
+
+    Con `clave` (edición y columnas), compilación TIBIA (2026-11-12): build.sh parte de los auxiliares de la vez
+    anterior y, si ya estaban convergidos, hace una sola pasada (el PDF es el mismo que en frío)."""
     if not config.BUILD_SH.exists():
         raise FileNotFoundError(f"No se encuentra el compilador del MDD: {config.BUILD_SH}")
     cmd = ["bash", str(config.BUILD_SH), str(maestro)]
     print(f"  [compilar] {' '.join(cmd[1:])}")
-    res = subprocess.run(cmd, cwd=str(config.MDD), capture_output=True, text=True)
+    entorno = dict(os.environ)
+    if clave:
+        entorno["MDD_CACHE_AUX"] = str(carpeta_cache_aux(maestro, clave))
+    res = subprocess.run(cmd, cwd=str(config.MDD), capture_output=True, text=True, env=entorno)
     if res.returncode != 0:
         log = maestro.with_suffix(".log")
         print(res.stdout[-2000:])
@@ -27,6 +43,9 @@ def compilar(maestro: Path) -> Path:
     pdf = maestro.with_suffix(".pdf")
     if not pdf.exists():
         raise RuntimeError(f"build.sh terminó sin producir {pdf}")
+    hecho = [l for l in res.stdout.splitlines() if "PDF generado" in l]
+    if hecho and "(" in hecho[-1]:
+        print(f"  [compilar] {hecho[-1].rsplit('(', 1)[1].rstrip(')')}")
     return pdf
 
 

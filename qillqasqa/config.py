@@ -5,6 +5,7 @@ hoy). No depende de `app.config`: viaja con el módulo. tests/test_qillqasqa.py 
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings
@@ -35,6 +36,8 @@ class ConfigQillqasqa(BaseSettings):
     imagenes_cache_mb: int = 200
     imagenes_cache_dias: int = 30
     xdg_cache_home: str = ""
+    # El archivo donde Qillqa escribe cada sigla con su significado; lo leen los dos (2026-11-30).
+    siglas_tex: str = ""
     zona_horaria: str = "America/Lima"
 
 
@@ -54,6 +57,19 @@ def raiz_documentos() -> Path:
 def raiz_informes_sr() -> Path:
     """Carpeta de los ISR: ISR_RAIZ o, si falta, <archivo documental>/../representacion."""
     return Path(config.isr_raiz) if config.isr_raiz else raiz_documentos().parent / "representacion"
+
+
+def ruta_siglas() -> Path:
+    """El archivo que Qillqa escribe con cada sigla de la entidad y su significado: SIGLAS_TEX o
+    $XDG_DATA_HOME/qillqa/diccionario/siglas-diccionario.tex (por omisión ~/.local/share/…). Es el mismo que el
+    marco documental carga por TEXINPUTS; aquí se lee solo para saber QUÉ siglas existen."""
+    if config.siglas_tex:
+        return Path(config.siglas_tex)
+    # El mismo cálculo que hace Qillqa al escribirlo (app/servicios/palabras_escritorio.py): la carpeta XDG de
+    # datos, que no va en la configuración porque es del estándar, no de la entidad.
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return base / "qillqa" / "diccionario" / "siglas-diccionario.tex"
 
 
 def raiz_cache_imagenes() -> Path | None:

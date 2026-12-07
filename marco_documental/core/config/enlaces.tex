@@ -22,6 +22,13 @@
   filecolor=colorenlaces,
 }
 
+%% Acción de apertura (/OpenAction): hyperref la pone siempre, para que el
+%% visor abra la hoja 1 completa. La Mesa de Partes del MINEDU rechaza el PDF
+%% que la trae («El archivo que intenta subir no es válido»; 2026-11-17).
+%% \sinaccionapertura, en el preámbulo, la quita; Qillqa la emite según
+%% fmt_apertura (latex/generador.py::sin_accion_apertura).
+\newcommand*{\sinaccionapertura}{\hypersetup{pdfstartview={}}}
+
 \AtBeginDocument{%
   \hypersetup{
     pdftitle={\ifmetadef{numerocompleto}{\meta{numerocompleto}}{\meta{tipodoc} N.º \meta{numero}-\meta{anio}/\meta{siglas}}},

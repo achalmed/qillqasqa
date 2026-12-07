@@ -100,7 +100,7 @@ export default function CargarWordDocumentos({ abierto, tipos, alCerrar, alCread
         {!leidos && (
           <>
             <Typography variant="body2" color="text.secondary">
-              Un Word con uno o varios oficios: cada «OFICIO N.° …» será un borrador con su destinatario, asunto, referencia y cuerpo.
+              Cada «OFICIO N.° …» del Word será un borrador con su destinatario, asunto y cuerpo.
             </Typography>
             <Button variant="outlined" startIcon={ocupado ? <CircularProgress size={16} /> : <UploadFileIcon />} disabled={Boolean(ocupado)} onClick={() => selector.current?.click()} sx={{ alignSelf: 'flex-start' }}>
               Elegir el Word (.docx)

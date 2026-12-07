@@ -112,7 +112,7 @@ export function Etiquetas({ personas, sx }: { personas: Persona[]; sx?: object }
           key={`${p.name}-${i}`}
           component="span"
           sx={{
-            bgcolor: p.color, color: '#fff', fontSize: 11, fontWeight: 650, lineHeight: 1.5,
+            bgcolor: p.color, color: '#fff', fontSize: 11, fontWeight: 600, lineHeight: 1.5,
             px: 0.75, borderRadius: '4px 4px 4px 0', whiteSpace: 'nowrap', boxShadow: PALETA.sombra,
           }}
         >

@@ -45,6 +45,7 @@ from pathlib import Path
 PREFIJO = {
     "firmado": "FIRM",
     "recepcion": "CR",
+    "recepcion_copia": "CR",  # el cargo de una persona con copia: el nombre lleva a la persona
     "respuesta": "RESP",
     "": "ADJ",  # adjunto que acompaña al documento
 }
@@ -69,7 +70,10 @@ def base(doc) -> str:
     primero del nombre porque es lo que se busca con la vista."""
     from qillqasqa.tipos import tipo_config
 
-    serie = (tipo_config(doc.tipo).get("serie") or "DOC").upper()
+    # Con otro emisor, la serie del documento (JPOF); del espacio personal, la suya (PSOL, 2026-11-18); de la entidad,
+    # la del tipo, como siempre.
+    propia = doc.serie if (getattr(doc, "emisor_id", None) or getattr(doc, "personal", False)) else None
+    serie = (propia or tipo_config(doc.tipo).get("serie") or "DOC").upper()
     return base_de(serie, doc.numero, doc.periodo)
 
 
@@ -85,7 +89,7 @@ def base_de(serie: str, numero: int | None, periodo: str) -> str:
 # sistema antepone al subir un archivo como adjunto de otro documento (2026-10-19).
 _RE_PROPIO = re.compile(
     r"^(?:ADJ-[A-Z]+-(?:\d{1,5}|SN)-\d{4}(?:-\d{4})?[_-])?"
-    r"(?:(?P<prefijo>FIRM|CR|RESP|ADJ)-)?(?P<serie>[A-Z]{2,6})-(?P<numero>\d{1,5})-(?P<periodo>\d{4}(?:-\d{4})?)(?:[_\s-]|$)"
+    r"(?:(?P<prefijo>FIRM|CR|RESP|ADJ)-)?(?P<serie>[A-Z]{2,10})-(?P<numero>\d{1,5})-(?P<periodo>\d{4}(?:-\d{4})?)(?:[_\s-]|$)"
 )
 
 
@@ -98,12 +102,31 @@ def leer(nombre: str) -> tuple[str, str, int, str] | None:
     return m["prefijo"] or "", m["serie"], int(m["numero"]), m["periodo"]
 
 
+# El encabezado del propio documento («OFICIO S/N 2026-2027-ABC-CD/CRP», «CARTA N.° 0012-…») y el saludo que le
+# sigue no son un asunto: pegados en el campo, daban «FIRM-OF-SN-2026-2027_OFICIO-S-N-2026-2027-ABC-CD-CRP-Senor»
+# (Edison 2026-10-26). Se quitan; si no queda nada, el archivo lleva solo su identificador.
+_ENCABEZADO = re.compile(
+    r"^\s*(?:oficio|carta|memor[aá]ndum|informe|nota|solicitud|constancia|esquela)(?:\s+(?:m[uú]ltiple|circular))?\s+"
+    r"(?:n(?:[.°º]+|ro\.?)\s*\S*\d\S*|s/n)(?:\s+\S*\d\S*)?\s*",
+    re.I,
+)
+_SALUDO = re.compile(r"^\s*(?:señor(?:a|es|as)?|sr(?:a|es)?\.|presente)\b", re.I)
+
+
+def sin_encabezado(texto: str) -> str:
+    """El asunto sin el encabezado del documento; '' si lo que sigue es el saludo al destinatario. Pura."""
+    resto = _ENCABEZADO.sub("", texto or "", count=1)
+    if resto != (texto or "") and _SALUDO.match(resto):
+        return ""
+    return resto.strip()
+
+
 def asunto_breve(doc, maximo: int) -> str:
     """El texto que hace reconocible al documento. Se prefiere la SUMILLA
     —existe justo para esto: corta y distintiva— y, si no hay, el asunto."""
     campos = doc.campos or {}
     crudo = (campos.get("sumilla") or "").strip() or (campos.get("asunto") or "").strip()
-    return sanear(crudo, maximo)
+    return sanear(sin_encabezado(crudo), maximo)
 
 
 def _componer(prefijo: str, doc, descripcion: str, ext: str, extra: str = "") -> str:

@@ -30,9 +30,16 @@ from qillqasqa.tipos import tipo_config
 def _raiz_tipo(doc: Documento) -> Path:
     """Raíz en disco según el TIPO del documento: documentos/<subcarpeta>.
     La subcarpeta la declara el registro de tipos (por defecto 'oficios',
-    que comparten el oficio y el oficio múltiple)."""
+    que comparten el oficio y el oficio múltiple). Los de otro emisor van aparte, en
+    documentos/emisores/<código>/<subcarpeta> (servicios/emisores.py, 2026-10-29)."""
+    from qillqasqa.servicios import emisores, personal
+
+    if personal.es_personal(doc):
+        # Lo personal vive en el archivo personal, nunca en el de la entidad (2026-11-18): <personal>/06-…/<tipo>/<año>.
+        return personal.raiz_documentos((doc.campos or {}).get("fecha"), tipo_config(doc.tipo).get("carpeta", "otros"))
     sub = tipo_config(doc.tipo).get("carpeta", "oficios")
-    return raiz_documentos() / sub
+    propia = emisores.carpeta_documentos(getattr(doc, "emisor_id", None))
+    return raiz_documentos() / propia / sub if propia else raiz_documentos() / sub
 
 
 def reanclar(ruta: Path) -> Path:
@@ -56,7 +63,13 @@ def carpeta(doc: Documento) -> Path | None:
     persiste con el siguiente commit del llamador)."""
     if not doc.ruta_original:
         return None
-    ruta = reanclar(Path(doc.ruta_original))
+    if getattr(doc, "personal", False):
+        from qillqasqa.servicios import personal
+
+        ruta = personal.reanclar(Path(doc.ruta_original), (doc.campos or {}).get("fecha"),
+                                 tipo_config(doc.tipo).get("carpeta", "otros"))
+    else:
+        ruta = reanclar(Path(doc.ruta_original))
     if str(ruta) != doc.ruta_original:
         doc.ruta_original = str(ruta)
     return ruta
@@ -84,13 +97,16 @@ async def asegurar_carpeta(doc: Documento) -> Path:
     """Devuelve la carpeta del documento; la crea o la renombra a su
     nombre oficial (convención del framework) si hace falta. Persiste la
     ruta en el propio documento."""
-    deseada = _raiz_tipo(doc) / nombre_carpeta(
-        doc.serie,
-        doc.numero,
-        doc.campos.get("fecha"),
-        doc.campos.get("sumilla") or doc.campos.get("asunto") or "",
-        doc.id,
-    )
+    from qillqasqa.servicios import personal
+
+    asunto = doc.campos.get("sumilla") or doc.campos.get("sumilla_solicito") or doc.campos.get("asunto") or ""
+    if personal.es_personal(doc):
+        # La convención del archivo personal (AAAAMMDD_descripcion, en minúsculas), no la de la entidad.
+        nombre = personal.nombre_base(doc.serie, doc.numero, doc.campos.get("fecha"), asunto, doc.id)
+    else:
+        nombre = nombre_carpeta(doc.serie, doc.numero, doc.campos.get("fecha"),
+                                doc.campos.get("sumilla") or doc.campos.get("asunto") or "", doc.id)
+    deseada = _raiz_tipo(doc) / nombre
     actual = carpeta(doc)
     if actual is not None and actual.exists() and actual != deseada:
         # p. ej. el borrador ya numerado (renombrar a su nombre oficial) o

@@ -82,9 +82,27 @@ export function actividadesOrdenadas(s: SemanaDetalle): Fila[] {
 
 export const SIN_ACTIVIDAD = '__sin__'
 
-/** Día → actividad → fotos (en el orden del registro, que es el del informe). Lo que no tiene
- *  actividad va primero: es lo que hay que clasificar. Los grupos vacíos no se devuelven. */
-export function agrupar(s: SemanaDetalle, fotos: FotoS[]): GrupoDia[] {
+/** Cuándo se tomó la foto, para ordenar («20260824155127»): la fecha de captura si la trae, o la del nombre de su
+ *  original en la Mediateca («2026/20260824_155127.jpg», que ya es la fecha y la hora). '' si no se sabe. */
+export function momentoDe(d: Datos): string {
+  const tomada = texto(d.tomada_en).replace(/\D/g, '').slice(0, 14)
+  if (tomada.length >= 12) return tomada
+  const m = /(\d{8})[_-]?(\d{6})/.exec(texto(d.origen).split('/').pop() ?? '')
+  return m ? m[1] + m[2] : ''
+}
+
+/** Por fecha y hora de captura; las que no la tienen, después y en su orden (2026-10-22, Edison: «lo agrupado por
+ *  actividad ya está muy bien, pero dentro de esa agrupación ordenar por fecha y hora»). */
+export const porMomento = (a: FotoS, b: FotoS): number => {
+  const x = momentoDe(a.datos)
+  const y = momentoDe(b.datos)
+  return x && y ? x.localeCompare(y) : x ? -1 : y ? 1 : 0
+}
+
+/** Día → actividad → fotos. Lo que no tiene actividad va primero: es lo que hay que clasificar. Los grupos vacíos
+ *  no se devuelven. Dentro de cada actividad, `segun` «registro» deja el orden del informe (el de fotos.yaml) y
+ *  «momento», el de la fecha y hora de captura (la vista de Fotos). */
+export function agrupar(s: SemanaDetalle, fotos: FotoS[], segun: 'registro' | 'momento' = 'registro'): GrupoDia[] {
   const acts = actividadesOrdenadas(s)
   const conocidas = new Set(acts.map((a) => a.codigo))
   const porAct = new Map<string, FotoS[]>()
@@ -92,6 +110,7 @@ export function agrupar(s: SemanaDetalle, fotos: FotoS[]): GrupoDia[] {
     const k = conocidas.has(f.actividad) ? f.actividad : SIN_ACTIVIDAD
     porAct.set(k, [...(porAct.get(k) ?? []), f])
   }
+  if (segun === 'momento') for (const [k, l] of porAct) porAct.set(k, [...l].sort(porMomento))
   const dias: GrupoDia[] = []
   const sin = porAct.get(SIN_ACTIVIDAD)
   if (sin?.length) {

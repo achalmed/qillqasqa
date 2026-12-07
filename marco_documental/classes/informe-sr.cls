@@ -21,6 +21,9 @@
 \DeclareOption*{\PassOptionsToClass{\CurrentOption}{despacho}}
 \ProcessOptions\relax
 \LoadClass{despacho}
+% Tachado de revision (2026-10-22, pedido de Edison: «el botoncito de tacha para revisar el borrador»): el
+% generador traduce ~~texto~~ a \sout{texto}. normalem: \emph sigue siendo cursiva, no subrayado.
+\RequirePackage[normalem]{ulem}
 
 % --- Defaults del tipo (sobrescribibles en metadata.tex) --------------
 \setmeta{tipodoc}{Informe de Semana de Representación}

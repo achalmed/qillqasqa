@@ -79,7 +79,9 @@ interface Fila {
   numero_oficial: string
   responsable: string
   actualizado_en: string
-  avance: { fases_hechas: number; fases_total: number; partes_aprobadas: number; partes_total: number; tareas_abiertas: number }
+  avance: { fases_hechas: number; fases_total: number; partes_aprobadas: number; partes_total: number; tareas_abiertas: number
+    // 2026-11-18: el avance del texto (escrita = la mitad, aprobada = entera) sobre las partes en uso.
+    partes_en_uso?: number; partes_escritas?: number; partes_listas?: number; texto?: number }
 }
 
 interface MiTarea {
@@ -177,7 +179,7 @@ function Responsable({ nombre }: { nombre: string }) {
   if (!nombre) return null
   return (
     <Tooltip title={`Responsable: ${nombre}`}>
-      <Avatar sx={{ width: 24, height: 24, fontSize: 10.5, fontWeight: 700, bgcolor: PALETA.superficieMedia, color: PALETA.textoSecundario, border: '1px solid', borderColor: 'divider' }}>
+      <Avatar sx={{ width: 24, height: 24, fontSize: 11, fontWeight: 700, bgcolor: PALETA.superficieMedia, color: PALETA.textoSecundario, border: '1px solid', borderColor: 'divider' }}>
         {iniciales(nombre)}
       </Avatar>
     </Tooltip>
@@ -188,7 +190,12 @@ function Responsable({ nombre }: { nombre: string }) {
  * un anillo y, al pie, las fases, las tareas abiertas y quién lo lleva. */
 function TarjetaProyecto({ f, alAbrir, compacta = false }: { f: Fila; alAbrir: () => void; compacta?: boolean }) {
   const a = f.avance
-  const pct = a.partes_total ? Math.round((100 * a.partes_aprobadas) / a.partes_total) : 0
+  // El avance del TEXTO (2026-11-18, Edison: un proyecto con todas sus partes escritas decía «0 %»): escrita cuenta la
+  // mitad y aprobada, entera, sobre las partes en uso (servicios/proyectos.py::avance). Sin el dato, como antes.
+  const pct = a.texto ?? (a.partes_total ? Math.round((100 * a.partes_aprobadas) / a.partes_total) : 0)
+  const ayudaAvance = a.partes_en_uso !== undefined
+    ? `Texto: ${a.partes_escritas} de ${a.partes_en_uso} partes escritas y ${a.partes_listas} aprobadas (escrita cuenta la mitad; aprobada, entera)`
+    : `Partes aprobadas ${a.partes_aprobadas} de ${a.partes_total}`
   const color = colorEtapa(f.estado)
   return (
     <ButtonBase
@@ -204,7 +211,7 @@ function TarjetaProyecto({ f, alAbrir, compacta = false }: { f: Fila; alAbrir: (
       }}
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 12.5, letterSpacing: 0.3, color: 'primary.main' }}>{f.codigo}</Typography>
+        <Typography sx={{ fontWeight: 700, fontSize: 13, letterSpacing: 0.3, color: 'primary.main' }}>{f.codigo}</Typography>
         {!compacta && <Etapa estado={f.estado} />}
         <Box sx={{ flex: 1 }} />
         {f.numero_oficial && <Typography variant="caption" color="text.secondary" noWrap>N.º {f.numero_oficial}</Typography>}
@@ -212,18 +219,18 @@ function TarjetaProyecto({ f, alAbrir, compacta = false }: { f: Fila; alAbrir: (
       <Box sx={{ display: 'flex', gap: 1.75, alignItems: 'flex-start' }}>
         <Typography
           sx={{
-            flex: 1, fontSize: compacta ? 13.5 : { xs: 14.5, sm: 15 }, fontWeight: 560, lineHeight: 1.45, color: 'text.primary',
+            flex: 1, fontSize: compacta ? 14 : { xs: 14, sm: 16 }, fontWeight: 600, lineHeight: 1.45, color: 'text.primary',
             display: '-webkit-box', WebkitLineClamp: compacta ? 3 : 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
           }}
         >
           {f.titulo}
         </Typography>
-        {!compacta && <Anillo valor={pct} color={color} />}
+        {!compacta && <Tooltip title={ayudaAvance}><Box><Anillo valor={pct} color={color} /></Box></Tooltip>}
       </Box>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mt: 'auto', pt: compacta ? 0 : 0.5 }}>
         <Fases hechas={a.fases_hechas} total={a.fases_total} color={color} />
         <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-          {compacta ? `${pct}% texto` : `${a.partes_aprobadas}/${a.partes_total} partes`}
+          {compacta ? `${pct}% texto` : a.partes_en_uso !== undefined ? `${a.partes_escritas}/${a.partes_en_uso} escritas · ${a.partes_listas} ${a.partes_listas === 1 ? 'aprobada' : 'aprobadas'}` : `${a.partes_aprobadas}/${a.partes_total} partes`}
         </Typography>
         <Box sx={{ flex: 1 }} />
         {a.tareas_abiertas > 0 && (
@@ -262,7 +269,7 @@ function Resumen({ filas, estado, alElegir }: { filas: Fila[]; estado: string; a
         }}
       >
         <Typography sx={{ fontSize: 24, fontWeight: 700, lineHeight: 1.1, color: 'text.primary' }}>{n}</Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 12.5, color: 'text.secondary', fontWeight: 550 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 13, color: 'text.secondary', fontWeight: 600 }}>
           {color && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: color }} />}
           {etiqueta}
           {extra}
@@ -503,7 +510,7 @@ export default function Proyectos() {
             autoFocus
             fullWidth
             multiline
-            label="Título (sumilla) — «Ley que…»"
+            label="Título (sumilla), como «Ley que…»"
             placeholder="Ley que promueve…"
             value={titulo}
             // Enter crea (el título es una sola línea; antes metía un salto).

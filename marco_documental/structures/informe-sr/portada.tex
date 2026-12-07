@@ -77,6 +77,27 @@
   \null\clearpage
 }
 
+%% --- Portada del CATALOGO de escritura (2026-11-11) -----------------------
+%%  El ISR puede elegir una de las portadas del catalogo de escritura (diez estilos visuales, once
+%%  composiciones) desde sus datos: informe.yaml -> `portada: {estilo: <id>, composicion: <id>}`. Sin
+%%  la clave, o con `portada: actual`, sigue la portada sobria de arriba (\portadainforme): es el valor
+%%  por omision y no cambia un byte del informe. El motor vive en escritura
+%%  (core/design/componentes/portadas-catalogo.tex), que build.sh pone en TEXINPUTS por WRITING_DIR,
+%%  igual que el esquema documental; aqui solo se traducen los ROLES y las VOCES del catalogo a los del
+%%  marco. Se llama en el PREAMBULO (el motor carga TikZ y sus librerias); lo emite el generador.
+\newcommand{\isrportadacatalogo}{%
+  \InputIfFileExists{core/design/componentes/portadas-catalogo.tex}{}{%
+    \ClassError{informe-sr}{falta el catalogo de portadas de escritura}{build.sh lo encuentra por WRITING_DIR (core/env.sh); sin el, quita `portada:' de informe.yaml.}}%
+  \portadaroles{tinta=colorisrtexto, tintaSuave=colorisrtextosec, tintaTenue=colorisrtextosec,
+    tintaInv=white, papel=white, papelImpresion=white, papelOscuro=colorisrprofundo,
+    superficie=neutral200, superficieDestacada=neutral200, superficieAcento=colorisrfondosuave,
+    filete=colorisrborde, fileteFuerte=colorisrtexto, fileteAcento=colorisracento,
+    acento=colorisrprimario, acentoSuave=puka100, acentoDos=colorisrprofundo, enlace=colorisrprimario,
+    resalte=colorisrfondosuave}%
+  \portadavoces{display=\fuentedisplaysemi, display-negra=\fuentedisplaynegra,
+    titular=\fuentedisplaymedia, titular-negra=\fuentedisplaynegra,
+    datos=\fuentedatos, datos-negra=\fuentedatossemi, texto=\rmfamily, lectura=\rmfamily, mono=\ttfamily}}
+
 %% --- Apertura de cronica (articulo de revista, en flujo) ----------------
 %%  \articulo{kicker}{Titular}{Entrada}: entra al indice y a los
 %%  marcadores, fija la marca de cabecera. La foto de apertura, si la hay,

@@ -60,6 +60,7 @@ import OrdenInforme from './OrdenInforme'
 import Miniatura from './MiniaturaFoto'
 import { type Datos, type PropsSeccion, lista, texto } from './modelo'
 import { FILTROS, type Filtro, type FotoS, type Lote, SIN_ACTIVIDAD, aFotoS, actividadesOrdenadas, agrupar, cambiarLote, cumple, enInforme } from './fotosSemana'
+import { useEntidades } from './entidades'
 import { api, subirArchivo, PALETA, confirmar } from '@qillqa/tiqsi'
 import { filasJustificadas } from '../qillqasqa/apoyo'
 import type { FotoElegida as Foto } from '../qillqasqa/apoyo'
@@ -175,6 +176,7 @@ function DialogoRelacionar({ abierto, n, pedidos, instituciones, alCerrar, alApl
 }) {
   const [ps, setPs] = useState<string[]>([])
   const [is, setIs] = useState<string[]>([])
+  const entidades = useEntidades(instituciones)   // y las del Directorio al escribir (2026-11-12)
   useEffect(() => { if (abierto) { setPs([]); setIs([]) } }, [abierto])
   const textoDe = Object.fromEntries(pedidos.map((p) => [p.codigo, p.texto]))
   return (
@@ -185,7 +187,8 @@ function DialogoRelacionar({ abierto, n, pedidos, instituciones, alCerrar, alApl
           getOptionLabel={(o) => `${o} · ${(textoDe[o] ?? '').slice(0, 80)}`}
           renderTags={(v, props) => v.map((x, i) => <Chip size="small" label={x} {...props({ index: i })} key={x} />)}
           renderInput={(p) => <TextField {...p} label="Pedidos que muestran" />} />
-        <Autocomplete multiple freeSolo options={instituciones} value={is} onChange={(_, v) => setIs(v.map((x) => x.trim()).filter(Boolean))}
+        <Autocomplete multiple freeSolo options={entidades.opciones} value={is} onChange={(_, v) => setIs(v.map((x) => x.trim()).filter(Boolean))}
+          onInputChange={(_, v, motivo) => { if (motivo === 'input') entidades.buscar(v) }}
           renderTags={(v, props) => v.map((x, i) => <Chip size="small" label={x} {...props({ index: i })} key={x} />)}
           renderInput={(p) => <TextField {...p} label="Instituciones" helperText="Se suman a las que cada foto ya tenía." />} />
       </DialogContent>
@@ -253,7 +256,7 @@ export default function Fotos({ s, voc, recargar, avisar }: PropsSeccion) {
       [f.codigo, f.datos.pie, f.datos.origen, f.datos.observaciones, ...lista(f.datos.pedidos), ...lista(f.datos.instituciones)]
         .some((x) => texto(x).toLowerCase().includes(busca))))
   }, [todas, filtro, q, conocidas])
-  const grupos = useMemo(() => agrupar(s, visibles), [s, visibles])
+  const grupos = useMemo(() => agrupar(s, visibles, 'momento'), [s, visibles])
   // El orden en pantalla (para Mayús + clic y para el visor).
   const plano = useMemo(() => grupos.flatMap((d) => d.actividades.flatMap((a) => a.fotos.map((f) => f.codigo))), [grupos])
   // Número de cada foto elegida dentro de su actividad, sobre TODAS (no solo las filtradas).
@@ -385,6 +388,17 @@ export default function Fotos({ s, voc, recargar, avisar }: PropsSeccion) {
       await recargar()
     } catch (e) {
       avisar('error', e instanceof Error ? e.message : 'No se pudieron agregar.')
+    }
+  }
+  // Una foto del informe por otra, en un paso (2026-10-22): el visor sigue en la nueva.
+  const reemplazar = async (antes: string, despues: string) => {
+    try {
+      await api(`/api/semanas/${s.id}/fotos-reemplazar`, { method: 'POST', body: JSON.stringify({ antes, despues }) })
+      await recargar()
+      setVisor((v) => (v ? { codigos: v.codigos.includes(despues) ? v.codigos : v.codigos.map((c) => (c === antes ? despues : c)), indice: Math.max(0, (v.codigos.includes(despues) ? v.codigos : v.codigos.map((c) => (c === antes ? despues : c))).indexOf(despues)) } : v))
+      avisar('success', `${despues} va en el informe en lugar de ${antes}.`)
+    } catch (e) {
+      avisar('error', e instanceof Error ? e.message : 'No se pudo reemplazar la foto.')
     }
   }
   const quitar = async (codigo: string) => {
@@ -533,12 +547,12 @@ export default function Fotos({ s, voc, recargar, avisar }: PropsSeccion) {
             <Box key={d.clave} sx={{ mb: 2 }}>
               <Box onClick={() => plegar(`d:${d.clave}`)} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, py: 0.75, cursor: 'pointer', borderBottom: `2px solid ${PALETA.borde}` }}>
                 {plegadoDia ? <ChevronRightIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
-                <Typography sx={{ fontSize: 15, fontWeight: 700, color: d.clave === SIN_ACTIVIDAD ? PALETA.aviso : PALETA.texto }}>{d.titulo}</Typography>
+                <Typography sx={{ fontSize: 16, fontWeight: 700, color: d.clave === SIN_ACTIVIDAD ? PALETA.aviso : PALETA.texto }}>{d.titulo}</Typography>
                 <Typography variant="caption" color="text.secondary">{nDia} foto{nDia === 1 ? '' : 's'}</Typography>
                 {d.clave !== SIN_ACTIVIDAD && (
                   <Tooltip title="Elegidas de este día (máx. 8)">
                     <Chip size="small" icon={<StarIcon sx={{ fontSize: '14px !important' }} />} label={elegidasDia} variant="outlined"
-                      sx={{ height: 20, fontSize: 11.5, ml: 'auto', color: elegidasDia > 8 ? PALETA.aviso : PALETA.textoSecundario, borderColor: elegidasDia ? PALETA.doradoLinea : PALETA.borde }} />
+                      sx={{ height: 20, fontSize: 12, ml: 'auto', color: elegidasDia > 8 ? PALETA.aviso : PALETA.textoSecundario, borderColor: elegidasDia ? PALETA.doradoLinea : PALETA.borde }} />
                   </Tooltip>
                 )}
               </Box>
@@ -560,7 +574,7 @@ export default function Fotos({ s, voc, recargar, avisar }: PropsSeccion) {
                         </IconButton>
                       )}
                       <Box sx={{ minWidth: 0, flex: 1, cursor: 'pointer' }} onClick={() => plegar(`a:${a.codigo}`)}>
-                        <Typography noWrap sx={{ fontSize: 13.5, fontWeight: 600 }}>
+                        <Typography noWrap sx={{ fontSize: 14, fontWeight: 600 }}>
                           {a.codigo !== SIN_ACTIVIDAD && <Box component="span" sx={{ color: PALETA.guinda, mr: 0.75 }}>{a.codigo}</Box>}
                           {a.titulo}
                         </Typography>
@@ -612,7 +626,7 @@ export default function Fotos({ s, voc, recargar, avisar }: PropsSeccion) {
         alCerrar={() => setDialogo(null)} alAplicar={lote} />
       <OrdenInforme s={s} abierto={ordenAbierto} alCerrar={() => setOrdenAbierto(false)} cambiar={cambiar} recargar={recargar} avisar={avisar} />
       <VisorFoto s={s} voc={voc} codigos={visor?.codigos ?? []} indice={visor ? visor.indice : null}
-        alCambiarIndice={(i) => setVisor((v) => (v && i !== null ? { ...v, indice: i } : null))} cambiar={cambiar} quitar={quitar} />
+        alCambiarIndice={(i) => setVisor((v) => (v && i !== null ? { ...v, indice: i } : null))} cambiar={cambiar} quitar={quitar} reemplazar={reemplazar} />
       <Selector abierto={fototeca} multiple titulo={`Agregar fotos a ${s.codigo ?? 'la semana'}${destino.current ? ` (${destino.current})` : ''} desde la Fototeca`}
         accion="Agregar a la semana" alCerrar={() => setFototeca(false)} alElegir={desdeFototeca} />
     </Box>

@@ -8,6 +8,7 @@ path traversal). Extensiones y tamaño se validan antes de escribir.
 import re
 import unicodedata
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qillqasqa.modelos import Adjunto, Documento
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios import nombres
+from qillqasqa.servicios.copias import CARGO_COPIA
 from qillqasqa.servicios.carpetas import asegurar_carpeta, carpeta
 
 EXTENSIONES = {
@@ -52,7 +54,10 @@ def es_imagen(a: Adjunto) -> bool:
     )
 
 
-CATEGORIAS = {"", "firmado", "recepcion", "respuesta"}
+# «recepcion_copia»: el cargo de recepción de una persona con copia (servicios/copias.py::CARGO_COPIA, 2026-11-08).
+CATEGORIAS = {"", "firmado", "recepcion", "respuesta", "recepcion_copia"}
+# Por dónde se entregó un documento (su cargo): solo la mesa de partes devuelve un n.º de expediente.
+MEDIOS = {"mesa_partes", "correo", "whatsapp", "presencial"}
 
 
 def resumen(a: Adjunto) -> dict:
@@ -66,6 +71,9 @@ def resumen(a: Adjunto) -> dict:
         "es_imagen": es_imagen(a),
         "categoria": a.categoria,
         "etiqueta": a.etiqueta,
+        "fecha_recepcion": a.fecha_recepcion or "",
+        "medio": a.medio or "",
+        "expediente": getattr(a, "expediente", "") or "",
         # Cargo de una versión cuya firma se anuló: se ve, pero ya no cuenta
         # (servicios/vigencia.py).
         "anulado": a.categoria == "recepcion_anulada",
@@ -101,9 +109,15 @@ def nombre_convencion(doc: Documento, categoria: str, etiqueta: str, ext: str) -
 async def por_categoria(
     sesion: AsyncSession, documento_ids: list[int]
 ) -> dict[int, dict]:
-    """Para la bandeja, en UNA consulta (sin N+1) por documento:
-    {"firmado": adj_id | None, "recepciones": [{"id", "etiqueta"}, ...]}."""
+    """Para la bandeja, en DOS consultas (sin N+1) por documento:
+    {"firmado": adj_id | None, "recepciones": [{"id", "etiqueta", "fecha"}, ...], "envios": [{"clave", "via", "estado",
+    "fecha"}, ...], "copias": [{"id", "etiqueta", "fecha", "nombre"}, ...]}. `envios` son los declarados por WhatsApp,
+    correo o en físico (2026-10-31, servicios/envios.py): los que cuentan para el envío y la constancia (`constancias`,
+    `cubiertos`). `copias` son los cargos de las personas con copia (2026-11-08): se ven, pero no cuentan como
+    constancia del destinatario."""
     from sqlalchemy import select
+
+    from qillqasqa.modelos import EnvioDocumento
 
     if not documento_ids:
         return {}
@@ -112,19 +126,78 @@ async def por_categoria(
             select(Adjunto)
             .where(
                 Adjunto.documento_id.in_(documento_ids),
-                Adjunto.categoria.in_(["firmado", "recepcion"]),
+                Adjunto.categoria.in_(["firmado", "recepcion", CARGO_COPIA]),
             )
             .order_by(Adjunto.id)
         )
     ).scalars().all()
     mapa: dict[int, dict] = {}
     for a in filas:
-        entrada = mapa.setdefault(a.documento_id, {"firmado": None, "recepciones": []})
+        entrada = mapa.setdefault(a.documento_id, {"firmado": None, "recepciones": [], "envios": [], "copias": []})
         if a.categoria == "firmado":
             entrada["firmado"] = a.id  # el último gana (más reciente)
+        elif a.categoria == CARGO_COPIA:
+            entrada["copias"].append({"id": a.id, "etiqueta": a.etiqueta, "nombre": a.nombre_original,
+                                      "fecha": a.fecha_recepcion or (a.subido_en.date().isoformat() if a.subido_en else "")})
         else:
-            entrada["recepciones"].append({"id": a.id, "etiqueta": a.etiqueta})
+            # La fecha del cargo: la de recepción que dice (2026-10-26) o, en los de antes, cuándo se subió. De ahí
+            # corre el plazo de respuesta (servicios/plazos.py).
+            entrada["recepciones"].append({"id": a.id, "etiqueta": a.etiqueta,
+                                           "fecha": a.fecha_recepcion or (a.subido_en.date().isoformat() if a.subido_en else "")})
+    envios = (await sesion.execute(
+        select(EnvioDocumento).where(
+            EnvioDocumento.documento_id.in_(documento_ids), EnvioDocumento.anulado_en.is_(None),
+            EnvioDocumento.estado.in_(("enviado", "confirmado")),
+        ).order_by(EnvioDocumento.id)
+    )).scalars().all()
+    # Desde el 2026-11-12 «Enviar» también envía a las copias: su envío se marca `rol: copia` y no cuenta como el del
+    # destinatario (`_por_destinatario`).
+    from qillqasqa.servicios import destinos as svc_destinos
+
+    copias_de: dict[int, list[str]] = {}
+    if envios:
+        for did, campos in (await sesion.execute(
+                select(Documento.id, Documento.campos).where(Documento.id.in_({e.documento_id for e in envios})))).all():
+            copias_de[did] = [x["clave"] for x in svc_destinos.de_campos(campos) if x["rol"] == "copia"]
+    for e in envios:
+        cuando = e.confirmado_en if e.estado == "confirmado" else e.enviado_en
+        es_copia = any(svc_destinos.misma_clave(e.destino_clave, c) for c in copias_de.get(e.documento_id, []))
+        mapa.setdefault(e.documento_id, {"firmado": None, "recepciones": [], "envios": [], "copias": []})["envios"].append(
+            {"id": e.id, "clave": e.destino_clave, "via": e.via, "estado": e.estado, "rol": "copia" if es_copia else "destinatario",
+             "fecha": cuando.astimezone(_LIMA).date().isoformat() if cuando else ""})
     return mapa
+
+
+_LIMA = ZoneInfo("America/Lima")
+
+
+def _por_destinatario(recepciones: list[dict], envios: list[dict], estados: tuple[str, ...], total: int) -> int:
+    """Cuántos destinatarios quedan cubiertos por un cargo o por un envío en `estados`. Con un solo destinatario
+    (o ninguno), cualquier cargo o envío vale; con varios, el envío cuenta para el destinatario que aún no tiene su
+    cargo (la etiqueta del cargo es la clave del destinatario). Pura."""
+    extra = {e.get("clave") or "" for e in envios if e.get("estado") in estados and e.get("rol") != "copia"}
+    if total <= 1:
+        return len(recepciones) or (1 if extra else 0)
+    con_cargo = {(r.get("etiqueta") or "").strip() for r in recepciones}
+    return len(recepciones) + len(extra - con_cargo)
+
+
+def constancias(c: dict, total: int) -> int:
+    """Las constancias de recepción de un documento (`c` de `por_categoria`): sus cargos más los envíos que el
+    destinatario confirmó (2026-10-31, Edison: «confirmado por el destinatario» basta; la captura es opcional)."""
+    return _por_destinatario(c.get("recepciones", []), c.get("envios", []), ("confirmado",), total)
+
+
+def cubiertos(c: dict, total: int) -> int:
+    """Los destinatarios a los que ya se entregó: con cargo o con un envío declarado (enviado o confirmado)."""
+    return _por_destinatario(c.get("recepciones", []), c.get("envios", []), ("enviado", "confirmado"), total)
+
+
+def primera_recepcion(cat: dict[int, dict]) -> dict[int, str]:
+    """id → la fecha (ISO) del primer cargo de recepción (o del primer envío confirmado), para el plazo."""
+    return {i: min(f) for i, c in cat.items() if (f := [r["fecha"] for r in c.get("recepciones", []) if r.get("fecha")]
+                                                       + [e["fecha"] for e in c.get("envios", [])
+                                                          if e.get("estado") == "confirmado" and e.get("fecha")])}
 
 
 async def conteo_anexos(
@@ -235,6 +308,27 @@ def _etiqueta_de(stem: str) -> str:
     return ""
 
 
+def copia_del_archivo(stem: str, campos: dict | None) -> str | None:
+    """La copia (su clave) de un cargo «CR-…_Nombre-de-la-copia» hallado en la carpeta, o None si el nombre es de un
+    destinatario o de nadie conocido: manda el destinatario cuando los dos coinciden. Pura."""
+    from qillqasqa.latex.redaccion import linea_por_elemento
+    from qillqasqa.servicios import copias as svc_copias
+
+    if "_" not in stem:
+        return None
+    parte = stem.split("_", 1)[1].lower()
+
+    def coincide(texto: str) -> bool:
+        s = nombres.sanear(texto).lower()
+        return bool(s) and (parte == s or (min(len(parte), len(s)) >= 8 and (parte.startswith(s) or s.startswith(parte))))
+
+    campos = campos or {}
+    destinos = [ln.split(" — ", 1)[0] for ln in str(linea_por_elemento(campos.get("destinatario_nombre")) or "").splitlines()]
+    if any(coincide(d) for d in destinos if d.strip()):
+        return None
+    return next((c["clave"] for c in svc_copias.con_cargo(str(campos.get("con_copia") or "")) if coincide(c["clave"])), None)
+
+
 async def reconocer_en_carpeta(
     sesion: AsyncSession, doc: Documento, usuario_id: int
 ) -> list[str]:
@@ -278,10 +372,15 @@ async def reconocer_en_carpeta(
         stem = ruta.stem
         arriba = nombre.upper()
         if stem.endswith("[R]") or arriba.startswith("FIRM-"):
+            if doc.numero is None:   # sin número no hay firmado (GD-02): se queda en la carpeta
+                continue
             categoria, etiqueta = "firmado", ""
         elif arriba.startswith("CONSTANCIA_DE_RECEPCION") or arriba.startswith("CR-"):
             categoria = "recepcion"
             etiqueta = _etiqueta_de(stem)
+            # El cargo de una persona con copia (2026-11-08) se reconoce por su nombre en el archivo.
+            if (copia := copia_del_archivo(stem, doc.campos)) is not None:
+                categoria, etiqueta = CARGO_COPIA, copia
         elif arriba.startswith("RESP-"):
             categoria, etiqueta = "respuesta", _etiqueta_de(stem)
         else:
@@ -559,7 +658,7 @@ def linea_adj(nombres: list[str]) -> str:
 # en catorce renglones. Un adjunto se cita por su denominación: «Copia del Oficio N°0152-
 # 2026-2027-SIGLAS, con su cargo de recepción», el cargo en la misma línea de su documento.
 _CARGOS = {"cargo", "cargo de recepcion", "cargo recepcion", "constancia de recepcion", "cr"}
-_FEMENINOS = {"carta", "solicitud", "acta", "mocion", "agenda", "nota"}
+_FEMENINOS = {"carta", "solicitud", "acta", "mocion", "agenda", "nota", "declaracion_jurada"}
 _ANTEPUESTO = {"": "Copia", "FIRM": "Copia", "ADJ": "Copia", "CR": "Cargo de recepción", "RESP": "Respuesta"}
 
 

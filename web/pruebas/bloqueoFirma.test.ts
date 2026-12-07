@@ -2,7 +2,7 @@
 //   node --test pruebas/*.test.ts
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { firmaEnCurso } from '../src/bloqueoFirma.ts'
+import { confirmaNumero, firmaEnCurso } from '../src/bloqueoFirma.ts'
 
 test('manda lo que dice el servidor cuando lo dice', () => {
   assert.equal(firmaEnCurso({ firma_en_curso: false, estado: 'FIRMADO' }), false)
@@ -24,4 +24,14 @@ test('sin el dato del servidor, firmado cargado, cargo o STD bloquean', () => {
 test('un borrador o un aprobado sin firma se edita libre', () => {
   assert.equal(firmaEnCurso({ estado: 'BORRADOR' }), false)
   assert.equal(firmaEnCurso({ estado: 'APROBADO', tramite: { firmado: false, std: false, recepciones: 0 } }), false)
+})
+
+test('corregir un firmado exige escribir su número', () => {
+  assert.equal(confirmaNumero('155', 155), true)
+  assert.equal(confirmaNumero('0155', 155), true)
+  assert.equal(confirmaNumero('N.º 155', 155), true)
+  assert.equal(confirmaNumero('55', 155), false)
+  assert.equal(confirmaNumero('', 155), false)
+  assert.equal(confirmaNumero(null, 155), false)
+  assert.equal(confirmaNumero('155', null), false)
 })

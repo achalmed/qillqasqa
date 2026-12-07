@@ -506,7 +506,7 @@ export default function VisorRapido({
       ? `translate(${arrastre.dx}px, ${arrastre.dy}px)`
       : 'none'
   const posicion = v.indice >= 0 ? `${v.indice + 1}/${v.total}` : ''
-  const botonSx = { color: '#fff', textTransform: 'none', fontSize: 13.5, fontWeight: 600, px: 1.5, borderRadius: 5, bgcolor: FONDO_PIEZA, minWidth: 0, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'rgba(255,255,255,0.18)' }, '&.Mui-disabled': { color: 'rgba(255,255,255,0.35)' } } as const
+  const botonSx = { color: '#fff', textTransform: 'none', fontSize: 14, fontWeight: 600, px: 1.5, borderRadius: 5, bgcolor: FONDO_PIEZA, minWidth: 0, whiteSpace: 'nowrap', '&:hover': { bgcolor: 'rgba(255,255,255,0.18)' }, '&.Mui-disabled': { color: 'rgba(255,255,255,0.35)' } } as const
   // La acción principal resalta: blanca sobre el visor oscuro.
   const botonPrincipalSx = { ...botonSx, color: PALETA.oscuroVisor, bgcolor: '#fff', '&:hover': { bgcolor: 'rgba(255,255,255,0.88)' } } as const
   const acciones = (
@@ -525,7 +525,7 @@ export default function VisorRapido({
   const zoomBotones = (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}>
       <IconButton size="small" onClick={() => acercar(-1)} disabled={!zoom} aria-label="Alejar" sx={{ color: '#fff', '&.Mui-disabled': { color: 'rgba(255,255,255,0.3)' } }}><ZoomOutIcon fontSize="small" /></IconButton>
-      <Typography sx={{ fontSize: 11.5, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'center' }} aria-live="polite">{Math.round((zoom?.escala ?? 1) * 100)} %</Typography>
+      <Typography sx={{ fontSize: 12, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', minWidth: 34, textAlign: 'center' }} aria-live="polite">{Math.round((zoom?.escala ?? 1) * 100)} %</Typography>
       <IconButton size="small" onClick={() => acercar(1)} disabled={!imagen || (zoom?.escala ?? 1) >= ZOOM_MAX} aria-label="Acercar" sx={{ color: '#fff', '&.Mui-disabled': { color: 'rgba(255,255,255,0.3)' } }}><ZoomInIcon fontSize="small" /></IconButton>
     </Box>
   )
@@ -555,13 +555,13 @@ export default function VisorRapido({
               {doc?.numero_completo ?? 'Documento'}
             </Typography>
             {doc && (
-              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, fontSize: 11.5, color: TEXTO_SUAVE, flexShrink: 0 }}>
+              <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, fontSize: 12, color: TEXTO_SUAVE, flexShrink: 0 }}>
                 <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: COLOR_ESTADO[doc.estado] ?? PALETA.apagado }} />
                 {ETIQUETA_ESTADO[doc.estado] ?? doc.estado}
               </Box>
             )}
           </Box>
-          <Typography sx={{ fontSize: 12.5, color: TEXTO_SUAVE }} noWrap>
+          <Typography sx={{ fontSize: 13, color: TEXTO_SUAVE }} noWrap>
             {doc?.asunto || doc?.tipo_nombre || ''}
           </Typography>
         </Box>
@@ -696,7 +696,7 @@ export default function VisorRapido({
                     setZoom(null)
                   }}
                   title={a.nombre}
-                  sx={{ px: 1.25, py: 0.4, borderRadius: 4, fontSize: 12, fontWeight: activo ? 700 : 500, whiteSpace: 'nowrap', color: activo ? '#fff' : TEXTO_SUAVE, bgcolor: activo ? PALETA.guinda : FONDO_PIEZA, border: '1px solid', borderColor: activo ? PALETA.doradoLinea : 'transparent', flexShrink: 0 }}
+                  sx={{ px: 1.25, py: 0.4, borderRadius: 4, fontSize: 12, fontWeight: activo ? 700 : 400, whiteSpace: 'nowrap', color: activo ? '#fff' : TEXTO_SUAVE, bgcolor: activo ? PALETA.guinda : FONDO_PIEZA, border: '1px solid', borderColor: activo ? PALETA.doradoLinea : 'transparent', flexShrink: 0 }}
                 >
                   {a.rotulo}
                 </ButtonBase>
@@ -706,11 +706,11 @@ export default function VisorRapido({
         )}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
           {posicion && (
-            <Typography sx={{ fontSize: 12.5, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }} aria-label={`Documento ${posicion} de la lista`}>
+            <Typography sx={{ fontSize: 13, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }} aria-label={`Documento ${posicion} de la lista`}>
               {posicion}
             </Typography>
           )}
-          <Typography sx={{ flex: 1, minWidth: 0, fontSize: 12.5, color: TEXTO_SUAVE }} noWrap aria-live="polite">
+          <Typography sx={{ flex: 1, minWidth: 0, fontSize: 13, color: TEXTO_SUAVE }} noWrap aria-live="polite">
             {aviso}
           </Typography>
           {secuenciaDocs.length > 1 && (
@@ -721,7 +721,7 @@ export default function VisorRapido({
           {zoomBotones}
           {total > 1 && (
             <Tooltip title={escritorio ? 'Página siguiente (→)' : 'Toque para pasar de página; o deslice de lado'}>
-              <ButtonBase onClick={() => setPagina((p) => (p >= total ? 1 : p + 1))} aria-label={`Página ${pagina} de ${total}`} sx={{ px: 1.25, py: 0.5, borderRadius: 4, fontSize: 12.5, fontWeight: 600, color: '#fff', bgcolor: FONDO_PIEZA, fontVariantNumeric: 'tabular-nums' }}>
+              <ButtonBase onClick={() => setPagina((p) => (p >= total ? 1 : p + 1))} aria-label={`Página ${pagina} de ${total}`} sx={{ px: 1.25, py: 0.5, borderRadius: 4, fontSize: 13, fontWeight: 600, color: '#fff', bgcolor: FONDO_PIEZA, fontVariantNumeric: 'tabular-nums' }}>
                 {pagina}/{total}
               </ButtonBase>
             </Tooltip>

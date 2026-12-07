@@ -22,7 +22,7 @@ import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward'
 import RemoveCircleOutlineIcon from '@mui/icons-material/RemoveCircleOutline'
 import Miniatura from './MiniaturaFoto'
 import { type SemanaDetalle, texto } from './modelo'
-import { type Lote, aFotoS, agrupar, enInforme } from './fotosSemana'
+import { type Lote, aFotoS, agrupar, enInforme, momentoDe } from './fotosSemana'
 import { api, PALETA } from '@qillqa/tiqsi'
 
 interface Props {
@@ -62,6 +62,12 @@ export default function OrdenInforme({ s, abierto, alCerrar, cambiar, recargar, 
       ;[l[i], l[j]] = [l[j], l[i]]
       return { ...o, [act]: l }
     })
+  // Cada actividad por fecha y hora de captura (2026-10-22): un clic, y se revisa antes de guardar.
+  const porFechaHora = () => setOrden((o) => Object.fromEntries(Object.entries(o).map(([act, l]) => [act, [...l].sort((a, b) => {
+    const x = momentoDe(datosDe(a))
+    const y = momentoDe(datosDe(b))
+    return x && y ? x.localeCompare(y) : x ? -1 : y ? 1 : 0
+  })])))
   const guardar = async () => {
     setGuardando(true)
     try {
@@ -106,8 +112,8 @@ export default function OrdenInforme({ s, abierto, alCerrar, cambiar, recargar, 
                         </Box>
                         <Box sx={{ minWidth: 0, flex: 1 }}>
                           <Typography sx={{ fontSize: 13 }} noWrap>
-                            <b>{c}</b>{i === 0 ? <Typography component="span" sx={{ fontSize: 11.5, color: PALETA.aviso, ml: 0.75 }}>ficha</Typography> : null}
-                            {dd.orientacion === 'vertical' ? <Typography component="span" sx={{ fontSize: 11.5, color: 'text.secondary', ml: 0.75 }}>vertical · recorte {texto(dd.recorte) || 'centro'}</Typography> : null}
+                            <b>{c}</b>{i === 0 ? <Typography component="span" sx={{ fontSize: 12, color: PALETA.aviso, ml: 0.75 }}>ficha</Typography> : null}
+                            {dd.orientacion === 'vertical' ? <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', ml: 0.75 }}>vertical · recorte {/^[0-9.]+$/.test(texto(dd.recorte)) ? 'a mano' : texto(dd.recorte) || 'centro'}</Typography> : null}
                           </Typography>
                           <Typography variant="caption" color="text.secondary" noWrap component="div">{texto(dd.pie) || 'Sin pie'}</Typography>
                         </Box>
@@ -127,7 +133,7 @@ export default function OrdenInforme({ s, abierto, alCerrar, cambiar, recargar, 
         })}
       </DialogContent>
       <DialogActions>
-        <Button onClick={alCerrar}>Cerrar</Button>
+        <Button onClick={porFechaHora} disabled={!total} sx={{ mr: 'auto' }}>Por fecha y hora</Button>
         <Button variant="contained" disabled={!cambiado || guardando} onClick={guardar}>Guardar orden</Button>
       </DialogActions>
     </Dialog>

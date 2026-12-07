@@ -28,6 +28,7 @@ from qillqasqa.config import config, raiz_documentos
 from qillqasqa.modelos import Adjunto, Documento
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios.carpetas import carpeta
+from qillqasqa.servicios import visibilidad as svc_vis
 
 
 def _version(ruta: Path) -> str:
@@ -49,6 +50,8 @@ ETIQUETA_CLASIFICACION = {
     "actas": "Actas",
     "agendas": "Agendas",
     "bancada": "Bancada",
+    # Los documentos de otros emisores (documentos/emisores/<código>/…; servicios/emisores.py).
+    "emisores": "Emisores",
 }
 
 
@@ -88,8 +91,8 @@ async def manifiesto(sesion: AsyncSession, usuario: Usuario) -> list[dict]:
     todos los documentos que tienen un PDF compilado en disco; los OCULTOS
     por el administrador no se sincronizan a los demás roles."""
     docs = (await sesion.execute(select(Documento))).scalars().all()
-    if usuario.rol != "administrador":
-        docs = [d for d in docs if not d.oculto]
+    # Ni los privados de otros (2026-10-29): servicios/visibilidad.py.
+    docs = [d for d in docs if svc_vis.visible_para(d, usuario)]
     # Adjuntos de TODOS los documentos en una sola consulta (sin N+1).
     filas = (await sesion.execute(select(Adjunto).order_by(Adjunto.id))).scalars().all()
     por_doc: dict[int, list[Adjunto]] = {}
@@ -150,7 +153,7 @@ async def _recibidos(sesion: AsyncSession) -> list[dict]:
     directamente esos archivos desde los módulos: bandeja, editor, mesa de partes, recibidos»).
     La descarga es la del módulo, `/api/entradas/{id}/pdf`, que ya valida la sesión. Qué PDF hay y dónde, lo dice la
     Mesa de Partes por «recibidos.v1» (Punku P2)."""
-    from tiqsi.modulo import opcional
+    from qillqasqa.servicios.personal import opcional
 
     recibidos = opcional("recibidos.v1")
     items: list[dict] = []

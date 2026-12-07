@@ -16,7 +16,10 @@
 import { getSchema } from '@tiptap/core'
 import { Node as NodoPM } from '@tiptap/pm/model'
 import { TiptapTransformer } from '@hocuspocus/transformer'
-import { extensionesDocumento, extensionesParte } from '../src/extensiones/esquema.ts'
+// El esquema importa la tabla de @qillqa/tiqsi (enlazado): primero el gancho que resuelve lo que ese paquete importa
+// (TipTap) en el node_modules de aquí; el esquema, después y por import() (las estáticas se resuelven antes de correr).
+import '../enlazados.ts'
+const { extensionesDocumento, extensionesParte } = await import('../src/extensiones/esquema.ts')
 
 const entrada = JSON.parse(await new Response(process.stdin as unknown as ReadableStream).text()) as {
   esquema: 'parte' | 'documento'

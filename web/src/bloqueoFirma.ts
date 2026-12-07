@@ -37,5 +37,20 @@ export function firmaEnCurso(doc: DatosFirma): boolean {
   )
 }
 
-export const PREGUNTA_DESBLOQUEO =
-  'Si guarda un cambio, la firma se anula y hay que volver a firmar el documento.'
+/** Desbloquear exige escribir el número del documento (OF-0155, 2026-10-22: se usó un oficio
+ *  enviado como plantilla, con «Editar de todos modos», y se anularon su firma y su cargo). El
+ *  aviso lleva a «Duplicar», que es lo que se quería. */
+export function preguntaCorregir(numero: number, conCargo: boolean): string {
+  return (
+    `Si guarda un cambio, se anula la firma${conCargo ? ' y la constancia de recepción' : ''} ` +
+    'y hay que volver a firmarlo. ¿Va a redactar otro parecido? Cancele y use «Duplicar». ' +
+    `Para corregir este, escriba su número (${numero}).`
+  )
+}
+
+/** ¿Lo escrito es el número del documento? «155», «0155» y «N.º 155» valen. */
+export function confirmaNumero(escrito: string | null, numero: number | null | undefined): boolean {
+  if (escrito == null || numero == null) return false
+  const digitos = escrito.replace(/\D/g, '')
+  return digitos !== '' && Number(digitos) === numero
+}

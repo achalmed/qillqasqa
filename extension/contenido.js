@@ -141,13 +141,7 @@
     const ver = (i) => i.offsetWidth || i.offsetHeight
     const claveEl = Array.from(document.querySelectorAll('input[type="password"]')).find(ver)
     if (!claveEl) return 0
-    const poner = (el, v) => {
-      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
-      if (desc && desc.set) desc.set.call(el, v); else el.value = v
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      el.dispatchEvent(new Event('change', { bubbles: true }))
-      el.style.outline = '2px solid #A67B10'
-    }
+    const poner = (el, v) => { escribir(el, v); el.style.outline = '2px solid #A67B10' }
     let n = 0
     if (clave) { poner(claveEl, clave); n++ }
     if (usuario) {
@@ -186,11 +180,137 @@
     t.remove()
   }
 
-  // Llena los campos VACÍOS que reconoce; devuelve cuántos. Mismas reglas que autocompletar.ts.
-  function rellenar(d) {
+  // Escribe un valor como lo haría una persona (2026-10-22, Edison: «el autocompletado no está enviando bien las
+  // tildes»): el texto en NFC (una «é» de un solo carácter; la pegada de Word o de la web trae «e» + tilde suelta,
+  // que las mesas en ISO-8859-1 mandan como «e?» y los filtros de letras borran), con el foco puesto y los eventos de
+  // teclado y de salida que esperan las máscaras y validaciones (mayúsculas, JSF, jQuery validate, Angular).
+  const nfc = (v) => String(v == null ? '' : v).normalize('NFC')
+  function escribir(el, valor) {
+    const v = nfc(valor)
+    try { el.focus({ preventScroll: true }) } catch { /* sin foco */ }
+    if (el.isContentEditable) {
+      el.textContent = v
+    } else {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value')
+      if (desc && desc.set) desc.set.call(el, v); else el.value = v
+    }
+    const ultima = v.slice(-1)
+    el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ultima }))
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: v }))
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ultima }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    try { el.blur() } catch { /* sin foco */ }
+  }
+  const marcar = (el) => { el.style.outline = '2px solid #A67B10'; el.style.outlineOffset = '1px' }
+
+  // La opción de una lista que corresponde a un valor: la igual, la que empieza por él y, si no, la más corta que
+  // lo contiene («Oficio» elige «OFICIO» y no «OFICIO MÚLTIPLE»). Nunca la opción vacía ni el «Seleccione».
+  const esRelleno = (o) => !o || !o.value || /^-*\s*(seleccion|elija|escoja|todos)/.test(norm(o.text))
+  function opcionPara(sel, valor) {
+    const v = norm(valor).trim()
+    if (!v) return null
+    const ops = Array.from(sel.options).filter((o) => !esRelleno(o))
+    const t = (o) => norm(o.text).trim()
+    return ops.find((o) => t(o) === v || norm(o.value) === v)
+      || ops.find((o) => t(o).startsWith(v))
+      || ops.filter((o) => t(o).includes(v)).sort((a, b) => t(a).length - t(b).length)[0]
+      || ops.filter((o) => t(o).length > 2 && v.includes(t(o))).sort((a, b) => t(b).length - t(a).length)[0]
+      || null
+  }
+
+  // Las personas de una lista múltiple (autores y adherentes de una moción, 2026-10-26). El STD puede escribirlas
+  // «APELLIDOS NOMBRES» y Qillqa «Nombres Apellidos»: se casan por palabras, sin orden ni tildes; gana la opción que
+  // contiene todas las palabras del nombre o, si ninguna, la que comparte más (al menos dos). Devuelve cuántas marcó.
+  const palabras = (s) => norm(s).split(/[^a-z0-9ñ]+/).filter((w) => w.length > 1)
+  function opcionPersona(sel, nombre) {
+    const buscadas = palabras(nombre)
+    if (!buscadas.length) return null
+    let mejor = null, puntos = 1
+    for (const o of Array.from(sel.options)) {
+      if (esRelleno(o)) continue
+      const tiene = new Set(palabras(o.text))
+      const comunes = buscadas.filter((w) => tiene.has(w)).length
+      const p = comunes === buscadas.length ? 100 + comunes : comunes
+      if (p > puntos) { mejor = o; puntos = p }
+    }
+    return mejor
+  }
+  function elegirVarios(sel, nombres) {
+    let n = 0
+    for (const nombre of nombres) {
+      const o = opcionPersona(sel, nombre)
+      if (o && !o.selected) { o.selected = true; n++ }
+    }
+    if (!n) return 0
+    // Las librerías (Select2, bootstrap-select, Chosen) se repintan con «change»; Chosen además con su propio evento.
+    sel.dispatchEvent(new Event('input', { bubbles: true }))
+    sel.dispatchEvent(new Event('change', { bubbles: true }))
+    sel.dispatchEvent(new Event('chosen:updated', { bubbles: true }))
+    return n
+  }
+
+  // Adjuntar el PDF firmado en el campo de archivo de la página (2026-10-26, la pestaña «Adjuntar Documentos» del STD):
+  // el «Archivo principal» si se reconoce, si no el primer campo de archivo visible. La página no lo sube hasta que la
+  // persona pulse su botón. Devuelve el nombre del archivo o '' si no hubo dónde ponerlo.
+  async function adjuntarFirmado() {
+    const campos = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !(raiz && raiz.contains(i)) && !i.disabled)
+    if (!campos.length) return ''
+    const contexto = (i) => norm(`${i.labels && i.labels[0] ? i.labels[0].textContent : ''} ${(i.closest('tr, .form-group, .row, div') || {}).textContent || ''} ${i.name || ''} ${i.id || ''}`)
+    const campo = campos.find((i) => /principal/.test(contexto(i))) || campos.find((i) => visible(i) || visible(i.parentElement)) || campos[0]
+    const r = await pedirAlFondo({ tipo: 'firmado' })
+    if (r.error) throw new Error(r.error)
+    const bytes = Uint8Array.from(atob(r.base64), (ch) => ch.charCodeAt(0))
+    const dt = new DataTransfer()
+    dt.items.add(new File([bytes], r.nombre, { type: 'application/pdf' }))
+    campo.files = dt.files
+    campo.dispatchEvent(new Event('input', { bubbles: true }))
+    campo.dispatchEvent(new Event('change', { bubbles: true }))
+    marcar(campo.parentElement || campo)
+    return r.nombre
+  }
+
+  // Una lista oculta por Select2, Chosen o bootstrap-select se ve por su reemplazo: también se llena (el cambio
+  // nativo lo recogen esas librerías, que escuchan «change»).
+  const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+  const visibleOEnvuelta = (el) => {
+    if (visible(el)) return true
+    if (el.tagName !== 'SELECT') return false
+    const vecino = el.nextElementSibling
+    return Boolean((vecino && /select2|chosen|bootstrap-select|dropdown|ui-select/.test(vecino.className || '') && visible(vecino))
+      || (el.parentElement && /bootstrap-select|ui-selectonemenu/.test(el.parentElement.className || '') && visible(el.parentElement)))
+  }
+
+  // Llena los campos VACÍOS que reconoce; devuelve cuántos. Mismas reglas que autocompletar.ts. Hace dos pasadas
+  // más (a los 0,7 y 1,6 s): las listas en cascada (departamento → provincia → distrito) y los bloques que la mesa
+  // dibuja al elegir una opción recién existen después del primer cambio.
+  function rellenar(d, alTerminar) {
+    document.querySelectorAll('[data-qillqa-lleno]').forEach((e) => { delete e.dataset.qillqaLleno })
+    let total = rellenarUnaVez(d)
+    let pendientes = 2
+    const otra = () => {
+      total += rellenarUnaVez(d)
+      if (--pendientes === 0 && alTerminar) alTerminar(total)
+    }
+    setTimeout(otra, 700)
+    setTimeout(otra, 1600)
+    return total
+  }
+  function rellenarUnaVez(d) {
     const pideIdentidad = Array.from(document.querySelectorAll('select')).some((s) =>
       Array.from(s.options).some((o) => /\bdni\b|identidad/.test(norm(o.text))))
     const reglas = [
+      // La moción en el STD de la Cámara (2026-10-26): «Tipo Moción», «Título», «Autor(es)», «Adherentes» y
+      // «Firmantes» van antes que las reglas comunes («Tipo Moción» no es el «Tipo Doc.»).
+      ...(d.mocion ? [
+        [/tipo (de )?mocion/, 'tipo_mocion'],
+        [/\btitulo\b/, 'titulo'],
+        [/adherente/, 'adherentes'],
+        [/autor/, 'autores'],
+        [/firmante/, 'firmantes'],
+      ] : []),
+      // Consultar el estado de un trámite (modo «seguimiento»): el código que dio la entidad va primero.
+      ...(d.modo === 'seguimiento' && d.seguimiento ? [[/codigo|seguimiento|expediente|hoja de ruta|tramite|registro|\bcut\b|\bnro\b|numero/, 'seguimiento']] : []),
       [/apellido paterno|primer apellido|ap\.? paterno/, 'apellido_paterno'],
       [/apellido materno|segundo apellido|ap\.? materno/, 'apellido_materno'],
       [/razon social|nombre completo|nombres? y apellidos|apellidos y nombres|remitente|solicitante/, 'nombre_completo'],
@@ -210,9 +330,13 @@
       [/distrito/, 'distrito'],
       [/folio/, 'folios'],
       [/asunto|sumilla/, 'asunto'],
+      // La descripción o el detalle de la solicitud (2026-10-22): el asunto, si la mesa no pide otra cosa.
+      [/descripcion|detalle|contenido|resumen|mensaje|fundamento|peticion/, 'descripcion'],
+      [/referencia/, 'referencia'],
+      [/motivo/, 'motivo'],
       [/clase de documento|tipo de tramite/, 'tipo'],
-      [/tipo de documento/, 'tipo_segun_opciones'],
-      [/\b(nro|numero|n)\b\.? ?[°º]? ?(de |del )?(documento|oficio|expediente)/, pideIdentidad ? 'dni' : 'numero'],
+      [/tipo de documento|tipo doc\b|tipo de doc\b/, 'tipo_segun_opciones'],
+      [/\b(nro|numero|n)\b\.? ?[°º]? ?(de |del )?(documento|doc\b|oficio|expediente)/, pideIdentidad ? 'dni' : 'numero'],
       [/fecha/, 'fecha'],
       [/cargo/, 'cargo'],
       [/entidad|institucion|organizacion/, 'entidad'],
@@ -222,22 +346,31 @@
     const descripcion = (el) => {
       const propias = []
       if (el.labels) Array.from(el.labels).forEach((l) => propias.push(l.textContent || ''))
-      for (const a of ['aria-label', 'placeholder', 'title']) propias.push(el.getAttribute(a) || '')
+      for (const a of ['aria-label', 'placeholder', 'title', 'data-placeholder']) propias.push(el.getAttribute(a) || '')
       const etiquetada = el.getAttribute('aria-labelledby')
       if (etiquetada) etiquetada.split(' ').forEach((i) => propias.push((document.getElementById(i) || {}).textContent || ''))
-      const tecnicas = ['name', 'id', 'formcontrolname'].map((a) => el.getAttribute(a) || '')
+      const tecnicas = ['name', 'id', 'formcontrolname', 'ng-model'].map((a) => el.getAttribute(a) || '')
       if (!propias.join('').trim()) {
         const previo = (el.closest('td') && el.closest('td').previousElementSibling) || el.previousElementSibling || (el.parentElement && el.parentElement.previousElementSibling)
         if (previo) propias.push((previo.textContent || '').slice(0, 80))
       }
-      const tec = tecnicas.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ')
+      // Una lista envuelta por su librería (Select2, bootstrap-select) no tiene vecino propio: la etiqueta de su fila
+      // (2026-10-26, «Autor(es)» y «Adherentes» del STD).
+      if (!propias.join('').trim() && el.tagName === 'SELECT') {
+        const fila = el.closest('.form-group, .form-row, .row, tr')
+        const etiqueta = fila && fila.querySelector('label')
+        if (etiqueta) propias.push((etiqueta.textContent || '').slice(0, 80))
+      }
+      const tec = tecnicas.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]/g, ' ')
       return norm(`${propias.join(' ')} ${tec}`)
     }
-    const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    const fechaEn = (valor, actual) => (/^\d{2}-\d{2}-\d{4}$/.test(actual || '') ? String(valor).replace(/\//g, '-') : valor)
     let llenos = 0
-    document.querySelectorAll('input, textarea, select').forEach((el) => {
+    const campos = [...document.querySelectorAll('input, textarea, select'), ...document.querySelectorAll('[contenteditable="true"], [contenteditable=""]')]
+    campos.forEach((el) => {
       if (raiz && raiz.contains(el)) return
-      if (el.disabled || el.readOnly || !visible(el)) return
+      if (el.dataset.qillqaLleno) return
+      if (el.disabled || el.readOnly || !visibleOEnvuelta(el)) return
       if (/^(hidden|checkbox|radio|file|submit|button|image|reset)$/.test(el.type)) return
       let clave = ''
       if (el.type === 'password') clave = 'clave'
@@ -246,7 +379,9 @@
         const ops = el.tagName === 'SELECT' ? Array.from(el.options).map((o) => norm(o.text)).join(' ') : ''
         clave = /\bdni\b|identidad|extranjeria|pasaporte/.test(ops) ? 'tipo_documento' : pideIdentidad && el.tagName !== 'SELECT' ? 'tipo_documento' : 'tipo'
       }
+      if (el.isContentEditable && !/^(asunto|descripcion|referencia)$/.test(clave)) return
       let valor = clave ? d[clave] : ''
+      if (clave === 'descripcion' && !valor) valor = d.asunto
       // Sin regla (o sin dato): lo aprendido de formularios anteriores de esta mesa, por etiqueta.
       if (!valor && d.aprendido) {
         const t = descripcion(el)
@@ -255,24 +390,41 @@
           if (e && (t === e || t.includes(e) || e.includes(t.slice(0, 40)) && t.length > 6)) { valor = v; break }
         }
       }
-      if (!valor) return
-      if (el.tagName === 'SELECT') {
-        const v = norm(valor)
-        const op = Array.from(el.options).find((o) => o.value && (norm(o.text) === v || norm(o.text).includes(v) || v.includes(norm(o.text))))
-        if (!op) return
-        el.value = op.value
+      if (!valor || (Array.isArray(valor) && !valor.length)) return
+      if (el.tagName === 'SELECT' && el.multiple) {
+        // Autores y adherentes: una lista de selección múltiple (la que dice «Seleccione una o más opciones»).
+        if (!elegirVarios(el, Array.isArray(valor) ? valor : [valor])) return
+      } else if (Array.isArray(valor)) {
+        if (el.value || el.isContentEditable) return
+        escribir(el, valor.join(', '))
+      } else if (el.tagName === 'SELECT') {
+        const op = opcionPara(el, valor)
+        if (!op || el.value === op.value) return
+        escribir(el, op.value)
+      } else if (el.isContentEditable) {
+        if ((el.textContent || '').trim()) return
+        escribir(el, valor)
       } else {
-        if (el.value) return
-        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
-        const desc = Object.getOwnPropertyDescriptor(proto, 'value')
-        if (desc && desc.set) desc.set.call(el, valor); else el.value = valor
+        // La fecha que la mesa ya trae puesta (hoy) se reemplaza por la del documento, en su mismo formato.
+        const fecha = clave === 'fecha' && el.value && /^\d{2}[/-]\d{2}[/-]\d{4}$/.test(el.value)
+        if (el.value && !fecha) return
+        const v = fecha ? fechaEn(valor, el.value) : valor
+        if (fecha && el.value === v) return
+        escribir(el, v)
       }
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      el.dispatchEvent(new Event('change', { bubbles: true }))
-      el.style.outline = '2px solid #A67B10'
-      el.style.outlineOffset = '1px'
+      el.dataset.qillqaLleno = '1'
+      marcar(el)
       llenos++
     })
+    // En el STD del Congreso, un documento a otra entidad se dirige como «Externo · Entidad»: se marca esa opción
+    // (la entidad misma se busca en su lista, que no es un campo común).
+    if (d.modo === 'std' && d.externo) {
+      const radio = Array.from(document.querySelectorAll('input[type="radio"]')).find((r) => {
+        const txt = norm(((r.labels && r.labels[0]) ? r.labels[0].textContent : '') || (r.parentElement ? r.parentElement.textContent : '') || r.value)
+        return /^\s*entidad\s*$/.test(txt) && visible(r)
+      })
+      if (radio && !radio.checked) { radio.click(); marcar(radio.parentElement || radio); llenos++ }
+    }
     return llenos
   }
 
@@ -382,16 +534,20 @@
       if (r.error) throw new Error(r.error)
       return r.clave
     }
-    const datos = { ...p.titular, ...p.documento, entidad: p.titular.entidad, cargo: p.titular.cargo, aprendido: p.aprendido || {} }
+    // Modos (2026-10-22): «mesa» (presentar en la mesa de partes de la entidad), «std» (registrar en el STD del
+    // Congreso: tipo y número como los pide su formulario) y «seguimiento» (consultar el trámite con su código).
+    const modo = p.modo || 'mesa'
+    const datos = { ...p.titular, ...p.documento, entidad: p.titular.entidad, cargo: p.titular.cargo, aprendido: p.aprendido || {}, modo,
+      ...(modo === 'std' && p.std ? p.std : {}) }
     const creds = p.credenciales || []
     const nAprendidos = Object.keys(p.aprendido || {}).length
 
     const cuerpo = el('div', { class: 'cuerpo' },
       el('div', { class: 'acciones' },
         el('button', { class: 'btn pri', on: { click: () => {
-          const n = rellenar(datos)
-          decir(n ? `${n} campo(s) llenados, con borde dorado. Revíselos antes de enviar.` : 'No se reconoció ningún campo vacío en esta página.', !n)
-        } } }, nAprendidos ? `Autocompletar formulario (+${nAprendidos} aprendidos)` : 'Autocompletar formulario'),
+          const contar = (n) => decir(n ? `${n} campo(s) llenados, con borde dorado. Revíselos antes de ${modo === 'seguimiento' ? 'consultar' : 'enviar'}.` : 'No se reconoció ningún campo vacío en esta página.', !n)
+          contar(rellenar(datos, contar))
+        } } }, modo === 'std' ? 'Autocompletar el STD' : modo === 'seguimiento' ? 'Autocompletar la consulta' : nAprendidos ? `Autocompletar formulario (+${nAprendidos} aprendidos)` : 'Autocompletar formulario'),
         el('div', { class: 'fila2' },
           p.firmado ? el('button', { class: 'btn sec', on: { click: async () => {
             const r = await pedirAlFondo({ tipo: 'firmado' })
@@ -430,6 +586,36 @@
       })
     }
 
+    // El código de seguimiento (2026-10-22, Edison: «que la extensión me muestre el código de seguimiento, así no
+    // pierdo tiempo buscándolo en el cargo»): el n.º de expediente que dio la entidad y el del STD, primero.
+    const seg = [['seguimiento', 'Código de seguimiento en la entidad'], ['std_numero', 'Expediente STD']].filter(([k]) => p.documento[k])
+    if (seg.length) {
+      const gs = grupo('Seguimiento')
+      seg.forEach(([k, e]) => gs.append(dato(e, p.documento[k])))
+    } else if (modo === 'seguimiento') {
+      grupo('Seguimiento', 'Aún no hay código: se lee del cargo de recepción al subirlo, o se escribe en el seguimiento del documento.')
+    }
+    if (modo === 'std' && p.std && p.std.mocion) {
+      // La moción (2026-10-26): los campos del «Registro Documento Enviado» en su orden; autores y adherentes, uno por
+      // fila para copiarlos si la lista no se deja llenar. Luego, en «Adjuntar Documentos», el firmado.
+      const gstd = grupo('Moción para el STD', 'Dirigido a: fijo en el STD (Área de Trámite Documentario)')
+      ;[['tipo', 'Tipo Doc.'], ['tipo_mocion', 'Tipo Moción'], ['fecha', 'Fecha Doc.'], ['titulo', 'Título'], ['firmantes', 'Firmantes']]
+        .filter(([k]) => p.std[k]).forEach(([k, e]) => gstd.append(dato(e, p.std[k])))
+      ;(p.std.autores || []).forEach((a, i) => gstd.append(dato(i ? 'Autor' : 'Autor principal', a)))
+      ;(p.std.adherentes || []).forEach((a) => gstd.append(dato('Adherente', a)))
+      if (p.firmado) gstd.append(el('button', { class: 'btn sec', on: { click: async () => {
+        try {
+          const nombre = await adjuntarFirmado()
+          decir(nombre ? `Adjuntado: ${nombre}. Revise «Firmar digitalmente» (el PDF ya va firmado) y pulse el botón de la página.`
+            : 'Esta página no tiene campo de archivo: grabe primero y abra «Adjuntar Documentos».', !nombre)
+        } catch (e) { decir(e.message, true) }
+      } } }, 'Adjuntar el firmado aquí'))
+    } else if (modo === 'std' && p.std) {
+      const gstd = grupo('Para el STD', 'Tipo, número y fecha como los pide su formulario')
+      ;[['tipo', 'Tipo Doc.'], ['numero', 'Nro. Doc.'], ['fecha', 'Fecha Doc.'], ['motivo', 'Motivo'], ['dirigido', 'Dirigido a']]
+        .filter(([k]) => p.std[k]).forEach(([k, e]) => gstd.append(dato(e, p.std[k])))
+    }
+
     const gd = grupo('Documento')
     DOC.filter(([k]) => p.documento[k]).forEach(([k, e]) => gd.append(dato(e, p.documento[k])))
     if (p.firmado) gd.append(dato('Archivo firmado', p.firmado.nombre))
@@ -439,7 +625,8 @@
     }
 
     const cab = el('div', { class: 'cab' },
-      el('div', { class: 't' }, el('small', {}, 'Qillqa · Mesa de partes'), el('strong', { title: p.documento.numero }, p.documento.numero)),
+      el('div', { class: 't' }, el('small', {}, modo === 'std' ? 'Qillqa · STD' : modo === 'seguimiento' ? 'Qillqa · Seguimiento' : 'Qillqa · Mesa de partes'),
+        el('strong', { title: p.documento.numero }, modo === 'seguimiento' && p.documento.seguimiento ? p.documento.seguimiento : p.documento.numero)),
       el('button', { title: 'Minimizar', on: { click: () => { sessionStorage.setItem('qillqa-mesa-min', '1'); pintar() } } }, '—'),
       el('button', { title: 'Cerrar en esta pestaña', on: { click: () => { pedirAlFondo({ tipo: 'ocultar' }); raiz.remove(); raiz = null } } }, '✕'),
     )

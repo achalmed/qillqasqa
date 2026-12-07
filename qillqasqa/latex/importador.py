@@ -93,7 +93,7 @@ def latex_a_texto(fragmento: str | None) -> str:
     if not fragmento:
         return ""
     t = fragmento
-    for macro in ("textbf", "textit", "emph", "underline"):
+    for macro in ("textbf", "textit", "emph", "underline", "underLine", "strikeThrough"):
         t = re.sub(rf"\\{macro}\{{(.*?)\}}", r"\1", t)
     reemplazos = {
         "``": "“", "''": "”", "\\\\": " ", "~": " ",

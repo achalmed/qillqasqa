@@ -2,8 +2,8 @@
 %%  classes/mocion.cls  --  Tipo documental: MOCION DE ORDEN DEL DIA
 %% ---------------------------------------------------------------------
 %%  Clase delgada del MDD sobre despacho.cls, con el ESQUEMA `mocion` del
-%%  ecosistema (Reglamento del Congreso art. 68, casos a-e; calibre-id
-%%  10086): sumilla, considerandos, propuesta de acuerdo, firmas.
+%%  ecosistema (Reglamento de la Camara de Diputados art. 99, casos
+%%  a-h; calibre-id 10090): sumilla, considerandos, propuesta de acuerdo, firmas.
 %%  Normativo: ~/Documents/prompts/00 metodo/ARQUITECTURA_DOCUMENTAL.md 5.14
 %% =====================================================================
 \NeedsTeXFormat{LaTeX2e}

@@ -7,13 +7,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
-import Chip from '@mui/material/Chip'
 import Typography from '@mui/material/Typography'
 import ButtonBase from '@mui/material/ButtonBase'
 import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined'
+import AgendaSemana from './AgendaSemana'
 import DialogoFila, { type Campo } from './DialogoFila'
 import DialogoPegarSemana from './DialogoPegarSemana'
 import { type Datos, type PropsSeccion, conMayuscula, diasDe, etiquetaDe, fechaLarga, lista, texto } from './modelo'
@@ -48,7 +48,7 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
   const pedidosDe = (codigo: string) => s.pedidos.filter((p) => p.datos.actividad === codigo).length
 
   const campos: Campo[] = [
-    { clave: 'titulo', etiqueta: 'Título', tipo: 'texto', ayuda: 'Como se leerá en el informe: «Visita de trabajo al IES …»' },
+    { clave: 'titulo', etiqueta: 'Título', tipo: 'texto', ayuda: 'Como se leerá en el informe: «Visita de trabajo al IES …». El título, el día, las horas y el lugar son los de la agenda: corregirlos aquí los corrige allí y en la rendición.' },
     { clave: 'fecha', etiqueta: 'Día', tipo: 'opcion', opciones: fechas.map((f) => ({ valor: f, etiqueta: fechaLarga(f) })) },
     { clave: 'tipo', etiqueta: 'Tipo', tipo: 'opcion', medio: true, opciones: voc.tipos_actividad },
     { clave: 'sector', etiqueta: 'Sector', tipo: 'opcion', medio: true, opciones: voc.sectores },
@@ -109,6 +109,7 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
         alManual={() => eleccion && nueva(eleccion.fecha)}
         alPrompt={() => setPegar(true)}
       />
+      <AgendaSemana s={s} recargar={recargar} avisar={avisar} />
       <DialogoPegarSemana abierto={pegar} s={s} textoInicial={textoPegar || undefined} alCerrar={() => { setPegar(false); alConsumirPegar?.() }} recargar={recargar} />
       {fechas.length === 0 && (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
@@ -133,15 +134,18 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
             <Box sx={{ display: 'grid', gap: 1 }}>
               {del.map((a) => {
                 const n = pedidosDe(a.codigo)
+                // De la agenda (2026-11-09): su estado allí; excluida, con su motivo (no va al informe ni a la rendición).
+                const agenda = a.datos.agenda as { estado_nombre?: string } | undefined
+                const excluida = a.datos.excluida as { motivo?: string } | undefined
                 return (
                   <ButtonBase
                     key={a.codigo}
                     onClick={() => setEditando({ codigo: a.codigo, datos: a.datos })}
-                    sx={{ display: 'block', textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', '&:hover': { borderColor: 'primary.light' } }}
+                    sx={{ display: 'block', textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', opacity: excluida ? 0.6 : 1, '&:hover': { borderColor: 'primary.light' } }}
                   >
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline', flexWrap: 'wrap' }}>
                       <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'primary.main' }}>{a.codigo}</Typography>
-                      <Typography sx={{ fontWeight: 600, fontSize: 14.5, flex: 1, minWidth: 200 }}>{texto(a.datos.titulo) || '(sin título)'}</Typography>
+                      <Typography sx={{ fontWeight: 600, fontSize: 14, flex: 1, minWidth: 200 }}>{texto(a.datos.titulo) || '(sin título)'}</Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap', mt: 0.5, color: 'text.secondary' }}>
                       {a.datos.hora_inicio ? (
@@ -156,12 +160,16 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
                           {texto(a.datos.distrito)}{a.datos.provincia ? ` (${texto(a.datos.provincia)})` : ''}
                         </Typography>
                       ) : null}
-                      <Chip size="small" variant="outlined" label={etiquetaDe(voc.tipos_actividad, a.datos.tipo) || 'sin tipo'} sx={{ height: 20, fontSize: 11 }} />
-                      <Chip size="small" variant="outlined" label={etiquetaDe(voc.sectores, a.datos.sector) || 'sin sector'} sx={{ height: 20, fontSize: 11 }} />
+                      <Typography variant="caption" color="text.secondary">{etiquetaDe(voc.tipos_actividad, a.datos.tipo) || 'sin tipo'} · {etiquetaDe(voc.sectores, a.datos.sector) || 'sin sector'}</Typography>
                       <Typography variant="caption">
                         {lista(a.datos.participantes).length} participantes · {lista(a.datos.hallazgos).length} hallazgos · {n} {n === 1 ? 'pedido' : 'pedidos'}
                       </Typography>
                     </Box>
+                    {(agenda || excluida) && (
+                      <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.25 }}>
+                        {excluida ? `Fuera del informe y de la rendición: ${texto(excluida.motivo)}` : `De la agenda · ${texto(agenda?.estado_nombre)}`}
+                      </Typography>
+                    )}
                   </ButtonBase>
                 )
               })}

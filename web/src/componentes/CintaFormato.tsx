@@ -22,12 +22,14 @@ import Typography from '@mui/material/Typography'
 import AddIcon from '@mui/icons-material/Add'
 import RemoveIcon from '@mui/icons-material/Remove'
 import FormatSizeIcon from '@mui/icons-material/FormatSize'
+import FitScreenOutlinedIcon from '@mui/icons-material/FitScreenOutlined'
 import FormatLineSpacingIcon from '@mui/icons-material/FormatLineSpacing'
 import FormatIndentIncreaseIcon from '@mui/icons-material/FormatIndentIncrease'
 import HeightIcon from '@mui/icons-material/Height'
 import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined'
 import BorderOuterIcon from '@mui/icons-material/BorderOuter'
 import TagIcon from '@mui/icons-material/Tag'
+import AbcOutlinedIcon from '@mui/icons-material/AbcOutlined'
 import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered'
 import SuperscriptIcon from '@mui/icons-material/Superscript'
 import AttachFileIcon from '@mui/icons-material/AttachFile'
@@ -49,7 +51,9 @@ const ICONOS: Record<string, ReactElement> = {
   fmt_tabla_tamano: <TableChartOutlinedIcon fontSize="small" />,
   fmt_margenes: <BorderOuterIcon fontSize="small" />,
   fmt_folio: <TagIcon fontSize="small" />,
+  fmt_siglas: <AbcOutlinedIcon fontSize="small" />,
   fmt_pie_forma: <FormatListNumberedIcon fontSize="small" />,
+  fmt_apertura: <FitScreenOutlinedIcon fontSize="small" />,
   fmt_notas_tamano: <SuperscriptIcon fontSize="small" />,
   fmt_pie_tamano: <AttachFileIcon fontSize="small" />,
   fmt_pie_espacio: <HeightIcon fontSize="small" />,
@@ -71,7 +75,9 @@ const ROTULO: Record<string, string> = {
   fmt_espacio_saludo: 'Saludo → texto',
   fmt_margenes: 'Márgenes',
   fmt_folio: 'Folio',
+  fmt_siglas: 'Siglas',
   fmt_pie_forma: 'Adj. y c.c.',
+  fmt_apertura: 'Apertura',
   fmt_notas_tamano: 'Notas',
   fmt_pie_tamano: 'Adj. e iniciales',
   fmt_pie_espacio: 'Aire sobre Adj.',
@@ -104,7 +110,7 @@ function Compacto({ c, valores, alCambiar, predeterminados, efectivos }: { c: Co
           variant="outlined"
           sx={{
             minWidth: 92,
-            '& .MuiInputBase-root': { height: 30, fontSize: 12.5, pl: 0.5, bgcolor: cambiado ? 'action.selected' : 'background.paper' },
+            '& .MuiInputBase-root': { height: 30, fontSize: 13, pl: 0.5, bgcolor: cambiado ? 'action.selected' : 'background.paper' },
             '& .MuiSelect-select': { py: 0, pl: 0.25, display: 'flex', alignItems: 'center', gap: 0.5 },
           }}
           SelectProps={{
@@ -128,7 +134,7 @@ function Compacto({ c, valores, alCambiar, predeterminados, efectivos }: { c: Co
             </MenuItem>
           ))}
         </TextField>
-        <Typography variant="caption" sx={{ fontSize: 10.5, lineHeight: 1.2, mt: 0.25, color: opEfectiva ? 'error.main' : 'text.secondary', fontWeight: opEfectiva ? 600 : 400, whiteSpace: 'nowrap' }}>
+        <Typography variant="caption" sx={{ fontSize: 11, lineHeight: 1.2, mt: 0.25, color: opEfectiva ? 'error.main' : 'text.secondary', fontWeight: opEfectiva ? 600 : 400, whiteSpace: 'nowrap' }}>
           {opEfectiva ? `PDF: ${corto(etiquetaOpcion(c.clave, opEfectiva, valores))}` : (ROTULO[c.clave] ?? c.etiqueta)}
         </Typography>
       </Box>
@@ -147,10 +153,10 @@ function FinoCompacto({ f, valores, alCambiar, efectivos }: { f: Fino; valores: 
         <Box sx={{ display: 'flex', alignItems: 'center', height: 30, border: '1px solid', borderColor: 'divider', borderRadius: 1, bgcolor: actual ? 'action.selected' : 'background.paper', px: 0.25 }}>
           <IconButton size="small" sx={{ p: 0.25 }} onClick={() => alCambiar(f.clave, moverFino(f, valores, f.subirResta ? 1 : -1))} aria-label={`Menos ${f.etiqueta}`}><RemoveIcon sx={{ fontSize: 16 }} /></IconButton>
           <Box component="span" sx={{ color: 'text.secondary', display: 'inline-flex', mr: 0.25 }}>{ICONOS[f.clave]}</Box>
-          <Typography component="span" sx={{ fontSize: 12.5, minWidth: 44, textAlign: 'center' }}>{valor}</Typography>
+          <Typography component="span" sx={{ fontSize: 13, minWidth: 44, textAlign: 'center' }}>{valor}</Typography>
           <IconButton size="small" sx={{ p: 0.25 }} onClick={() => alCambiar(f.clave, moverFino(f, valores, f.subirResta ? -1 : 1))} aria-label={`Más ${f.etiqueta}`}><AddIcon sx={{ fontSize: 16 }} /></IconButton>
         </Box>
-        <Typography variant="caption" sx={{ fontSize: 10.5, lineHeight: 1.2, mt: 0.25, color: distinto ? 'error.main' : 'text.secondary', fontWeight: distinto ? 600 : 400, whiteSpace: 'nowrap' }}>
+        <Typography variant="caption" sx={{ fontSize: 11, lineHeight: 1.2, mt: 0.25, color: distinto ? 'error.main' : 'text.secondary', fontWeight: distinto ? 600 : 400, whiteSpace: 'nowrap' }}>
           {distinto ? `PDF: ${efectivo.replace('cm', ' cm').replace('.', ',')}` : (ROTULO[f.clave] ?? f.etiqueta)}
         </Typography>
       </Box>
@@ -179,9 +185,12 @@ export default function CintaFormato({ grupos, valores, alCambiar, predeterminad
           sx={{
             display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 0.5,
             px: 1.25, py: 0.75, borderRight: i < grupos.length - 1 ? '1px solid' : 0, borderColor: 'divider',
+            // Un grupo nunca más ancho que la cinta: sus controles bajan de línea (2026-11-14: en una tableta horizontal el
+            // grupo «Firma» medía 506 px en una columna de 364 y la mitad quedaba escondida a la derecha).
+            maxWidth: '100%', minWidth: 0, boxSizing: 'border-box',
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75 }}>
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, flexWrap: 'wrap', rowGap: 1 }}>
             {g.controles.map((c) => (
               <Compacto key={c.clave} c={c} valores={valores} alCambiar={alCambiar} predeterminados={predeterminados} efectivos={efectivos} />
             ))}
@@ -189,7 +198,7 @@ export default function CintaFormato({ grupos, valores, alCambiar, predeterminad
               <FinoCompacto key={f.clave} f={f} valores={valores} alCambiar={alCambiar} efectivos={efectivos} />
             ))}
           </Box>
-          <Typography variant="caption" sx={{ textAlign: 'center', color: 'text.disabled', fontSize: 10.5, letterSpacing: 0.3, textTransform: 'uppercase' }}>
+          <Typography variant="caption" sx={{ textAlign: 'center', color: 'text.disabled', fontSize: 11, letterSpacing: 0.3, textTransform: 'uppercase' }}>
             {g.titulo}
           </Typography>
         </Box>

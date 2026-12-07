@@ -109,7 +109,8 @@ async def compilar_en_carpeta(
     # Los .tex se generan EN MEMORIA primero (2026-10-12): si el contenido no se puede
     # componer (NodoNoSoportado), nada de la carpeta se toca y la vista previa anterior sigue.
     metadata = generar_metadata(campos, numero, tipodoc, tipo_cfg)
-    tex = generar_maestro(clase, campos, cuerpo_json, anexos, encabezado, relacion)
+    tex = generar_maestro(clase, campos, cuerpo_json, anexos, encabezado, relacion,
+                          personal=bool((tipo_cfg or {}).get('personal')))
 
     # El PDF anterior se APARTA (no se borra) mientras se compila: si LaTeX falla, vuelve a su
     # sitio y el visor sigue mostrando la última versión buena. Antes se borraba al empezar y un

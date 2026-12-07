@@ -7,6 +7,9 @@ componente \\isrgrafico del LaTeX. La paleta se lee de tokens/colors.json.
 """
 from __future__ import annotations
 
+import functools
+import hashlib
+import json
 from pathlib import Path
 
 import matplotlib
@@ -39,6 +42,23 @@ def _estilo(pal):
     return ft, fd
 
 
+def _con_cache(dibujar):
+    """No vuelve a dibujar un gráfico cuyos datos, opciones y paleta no cambiaron (2026-11-12: guardar el informe
+    componía los seis gráficos en cada vista previa, ~3 s). La huella vive junto al PDF del gráfico (`.huella`)."""
+    @functools.wraps(dibujar)
+    def envoltura(pares, ruta: Path, **opciones):
+        huella = hashlib.sha1(json.dumps([dibujar.__name__, pares, opciones, config.paleta(), _fuentes()],
+                                         sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+        marca = ruta.with_suffix(".huella")
+        if ruta.exists() and marca.exists() and marca.read_text(encoding="utf-8") == huella:
+            return ruta
+        dibujar(pares, ruta, **opciones)
+        marca.write_text(huella, encoding="utf-8")
+        return ruta
+    return envoltura
+
+
+@_con_cache
 def barras_horizontales(pares: list[tuple[str, int | float]], ruta: Path, *, color=None,
                         alto_cm=None, sufijo="", ancho_cm=None) -> Path:
     """Barras horizontales ordenadas de mayor a menor con etiqueta directa."""
@@ -71,6 +91,7 @@ def barras_horizontales(pares: list[tuple[str, int | float]], ruta: Path, *, col
     return ruta
 
 
+@_con_cache
 def barras_verticales(pares: list[tuple[str, int | float]], ruta: Path, *, colores=None,
                       alto_cm=5.2, sufijo="", ancho_cm=None) -> Path:
     """Barras verticales en el orden dado (días, prioridades) con etiqueta directa."""

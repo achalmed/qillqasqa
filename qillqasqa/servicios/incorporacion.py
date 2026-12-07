@@ -39,7 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from qillqasqa.config import config
-from qillqasqa.latex.redaccion import normalizar_campos
+from qillqasqa.latex.redaccion import campos_en_texto, normalizar_campos
 from qillqasqa.modelos import Documento
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios import bitacora
@@ -82,8 +82,11 @@ def validar_pdf(contenido: bytes, nombre: str) -> None:
 def _campos_limpios(tipo: str, campos: dict) -> dict:
     """La misma normalización de redacción y el mismo orden de copias que
     aplican guardar/generar (api/documentos.py), para que la bandeja y la
-    verificación traten igual a un documento manual."""
+    verificación traten igual a un documento manual. Las listas, en texto
+    (`campos_en_texto`): incorporar recibe los campos en un formulario, no por
+    `DatosDocumento`."""
     cfg = TIPOS[tipo]
+    campos = campos_en_texto(campos)
     limpios = normalizar_campos(campos) if cfg.get("normalizar", True) else dict(campos)
     limpios.setdefault("lugar", config.lugar)
     if limpios.get("con_copia"):
@@ -112,6 +115,7 @@ async def incorporar(
     contenido_pdf: bytes | None,
     nombre_origen: str = "",
     motivo: str = "",
+    emisor_id: int | None = None,
 ) -> Documento:
     """Da de alta un documento con su número ya impreso.
 
@@ -124,6 +128,12 @@ async def incorporar(
         # error de tipo NO puede convertirse en silencio en otro tipo.
         raise HTTPException(422, f"Tipo de documento desconocido: {tipo}")
     cfg = TIPOS[tipo]
+    # Quién lo emitió (servicios/emisores.py): su serie es la del emisor (JPOF), con su propio correlativo.
+    from qillqasqa.servicios import emisores
+
+    if emisor_id and (emisores.de_id(emisor_id) is None or not emisores.admite_emisor(cfg)):
+        raise HTTPException(422, "Ese emisor no existe o este tipo lo emite siempre el despacho.")
+    serie = emisores.serie_de(cfg["serie"], emisor_id)
     if contenido_pdf is None and not motivo.strip():
         raise HTTPException(
             422,
@@ -141,7 +151,8 @@ async def incorporar(
         despacho_id=1,
         periodo=config.periodo,
         tipo=cfg["codigo"],
-        serie=cfg["serie"],
+        serie=serie,
+        emisor_id=emisor_id or None,
         numero=numero,
         estado="APROBADO" if contenido_pdf is not None else "ARCHIVADO",
         origen=ORIGEN,
@@ -164,10 +175,10 @@ async def incorporar(
         await sesion.rollback()
         raise HTTPException(
             409,
-            f"El número {numero:04d} de la serie {cfg['serie']} ya existe en "
+            f"El número {numero:04d} de la serie {serie} ya existe en "
             "el sistema.",
         )
-    etiqueta = f"{cfg['serie']}-{numero:04d}"
+    etiqueta = f"{serie}-{numero:04d}"
     if contenido_pdf is not None:
         await _escribir_pdf(doc, contenido_pdf)
         bitacora.registrar(

@@ -1,0 +1,1021 @@
+# marco_documental/config/latex-studio.yml — lo que LaTeX Studio puede configurar en los documentos del marco
+#
+# Contrato: latex-studio/docs/configuracion-de-documentos.md (version 1). LaTeX Studio lo encuentra subiendo desde la
+# carpeta del documento (las plantillas de templates/<tipo>/ lo alcanzan); un documento del archivo documental vive
+# fuera del marco y no lo encuentra por esa vía.
+#
+# Reparto de destinos (2026-11-08):
+#   - los DATOS van a metadata.tex como \setmeta{clave}{valor} (archivo: metadata.tex; sin él, el maestro);
+#   - las SELECCIONES van al preámbulo del maestro: \usarmembrete{…}, \setinterlineado{…}…, y los interruptores de
+#     mostrar u ocultar en la lista \mostrar{folio=true, marcaagua=false} (core/config/mostrar.tex), cuya omisión es
+#     el default de cada clase;
+#   - el sello va al maestro como \setmeta{sello}{si|no}, donde lo escribe Qillqa.
+# Nada del despacho aquí: los valores del titular vienen del perfil (MDD_PERFIL) y un campo vacío deja el del perfil.
+# Las anclas (&…/*…) solo evitan repetir campos idénticos entre tipos.
+version: 1
+marco: marco_documental
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Campos reutilizados (YAML: x-campos no lo lee LaTeX Studio; solo sirve de almacén de anclas)
+x-campos:
+  numero: &numero
+    clave: numero
+    etiqueta: Número
+    tipo: texto
+    ayuda: Número de la serie (lo asignan nuevo.sh o Qillqa; no se numera a mano). Sin número, la línea no sale.
+    omision: ""
+    destino: {orden: '\setmeta', clave: numero, archivo: metadata.tex}
+  anio: &anio
+    clave: anio
+    etiqueta: Año
+    tipo: texto
+    ayuda: Año o periodo del número (p. ej. 2026 o 2026-2027). Vacío, el año en curso.
+    omision: ""
+    destino: {orden: '\setmeta', clave: anio, archivo: metadata.tex}
+  siglas: &siglas
+    clave: siglas
+    etiqueta: Siglas
+    tipo: texto
+    ayuda: Siglas tras el número (N° 02-2026/SIGLAS). Vacío, las del perfil.
+    omision: ""
+    destino: {orden: '\setmeta', clave: siglas, archivo: metadata.tex}
+  numerocompleto: &numerocompleto
+    clave: numerocompleto
+    etiqueta: Número completo
+    tipo: texto
+    ayuda: Numeración no estándar, impresa tal cual (p. ej. un oficio múltiple). Vacío, se compone tipo + número-año/siglas.
+    omision: ""
+    destino: {orden: '\setmeta', clave: numerocompleto, archivo: metadata.tex}
+  tipodoc: &tipodoc
+    clave: tipodoc
+    etiqueta: Tipo impreso
+    tipo: texto
+    ayuda: La palabra del tipo en el número (p. ej. Oficio Múltiple). Vacío, la de la clase.
+    omision: ""
+    destino: {orden: '\setmeta', clave: tipodoc, archivo: metadata.tex}
+  lugar: &lugar
+    clave: lugar
+    etiqueta: Lugar
+    tipo: texto
+    ayuda: Ciudad de la fecha. Vacío, la del perfil.
+    omision: ""
+    destino: {orden: '\setmeta', clave: lugar, archivo: metadata.tex}
+  fecha: &fecha
+    clave: fecha
+    etiqueta: Fecha
+    tipo: texto
+    ayuda: Fecha escrita como se imprime (p. ej. 30 de julio del 2026). Vacío, la fecha de compilación.
+    omision: ""
+    destino: {orden: '\setmeta', clave: fecha, archivo: metadata.tex}
+  firmante: &firmante
+    clave: firmante
+    etiqueta: Firmante
+    tipo: texto
+    ayuda: Quien firma si no es el titular (personal del despacho). Vacío, el titular del perfil.
+    omision: ""
+    destino: {orden: '\setmeta', clave: firmante, archivo: metadata.tex}
+  cargofirmante: &cargofirmante
+    clave: cargofirmante
+    etiqueta: Cargo del firmante
+    tipo: texto
+    ayuda: Cargo bajo la firma. Vacío, el cargo del titular.
+    omision: ""
+    destino: {orden: '\setmeta', clave: cargofirmante, archivo: metadata.tex}
+  sumilla: &sumilla
+    clave: sumilla
+    etiqueta: Sumilla del PDF
+    tipo: texto
+    ayuda: Descripción breve que nombra el PDF (TIPO N°XXXX-AAAA - Sumilla.pdf). No se imprime.
+    omision: ""
+    destino: {orden: '\setmeta', clave: sumilla, archivo: metadata.tex}
+  nombrearchivo: &nombrearchivo
+    clave: nombrearchivo
+    etiqueta: Nombre del PDF a medida
+    tipo: texto
+    ayuda: Nombre exacto del PDF, sin extensión; manda sobre la sumilla.
+    omision: ""
+    destino: {orden: '\setmeta', clave: nombrearchivo, archivo: metadata.tex}
+  serie: &serie
+    clave: serie
+    etiqueta: Serie del PDF
+    tipo: texto
+    ayuda: Sigla corta de la serie para el nombre del PDF (OF, OM, MEM…). Vacío, las iniciales del tipo.
+    omision: ""
+    destino: {orden: '\setmeta', clave: serie, archivo: metadata.tex}
+  # --- titular y membrete (vacío = el del perfil) ---
+  autor: &autor
+    clave: autor
+    etiqueta: Titular
+    tipo: texto
+    ayuda: Nombre del titular en el membrete y la firma. Vacío, el del perfil.
+    omision: ""
+    destino: {orden: '\setmeta', clave: autor, archivo: metadata.tex}
+  cargo: &cargo
+    clave: cargo
+    etiqueta: Cargo del titular
+    tipo: texto
+    omision: ""
+    ayuda: Vacío, el del perfil.
+    destino: {orden: '\setmeta', clave: cargo, archivo: metadata.tex}
+  lema: &lema
+    clave: lema
+    etiqueta: Lema del año
+    tipo: texto
+    ayuda: Denominación oficial del año bajo el membrete. Vacío, la del perfil.
+    omision: ""
+    destino: {orden: '\setmeta', clave: lema, archivo: metadata.tex}
+  decenio: &decenio
+    clave: decenio
+    etiqueta: Lema del decenio
+    tipo: texto
+    ayuda: Línea sobre el lema del año (membretes congreso y camara). Vacío, no sale.
+    omision: ""
+    destino: {orden: '\setmeta', clave: decenio, archivo: metadata.tex}
+  # --- quién emite (otra organización con las mismas plantillas) ---
+  emisor: &emisor
+    clave: emisor
+    etiqueta: Emisor
+    tipo: texto
+    ayuda: La caja del membrete dice esto en vez de titular y cargo (membretes congreso y despacho).
+    omision: ""
+    destino: {orden: '\setmeta', clave: emisor, archivo: metadata.tex}
+  emisorlinea: &emisorlinea
+    clave: emisorlinea
+    etiqueta: Segunda línea del emisor
+    tipo: texto
+    omision: ""
+    destino: {orden: '\setmeta', clave: emisorlinea, archivo: metadata.tex}
+  logoemisor: &logoemisor
+    clave: logoemisor
+    etiqueta: Logo del emisor
+    tipo: archivo
+    ayuda: Sustituye el logo institucional del membrete.
+    omision: ""
+    destino: {orden: '\setmeta', clave: logoemisor, archivo: metadata.tex}
+  escudoemisor: &escudoemisor
+    clave: escudoemisor
+    etiqueta: Escudo del emisor
+    tipo: archivo
+    ayuda: Sustituye el escudo del membrete.
+    omision: ""
+    destino: {orden: '\setmeta', clave: escudoemisor, archivo: metadata.tex}
+  sinescudo: &sinescudo
+    clave: sinescudo
+    etiqueta: Sin escudo
+    tipo: opcion
+    opciones: ["", si]
+    ayuda: «si» quita el escudo del membrete.
+    omision: ""
+    destino: {orden: '\setmeta', clave: sinescudo, archivo: metadata.tex}
+  # --- pie institucional (vacío = el del perfil; un dato vacío en el perfil no sale) ---
+  direccion: &direccion
+    clave: direccion
+    etiqueta: Dirección
+    tipo: texto
+    omision: ""
+    destino: {orden: '\setmeta', clave: direccion, archivo: metadata.tex}
+  correo: &correo
+    clave: correo
+    etiqueta: Correo
+    tipo: texto
+    omision: ""
+    destino: {orden: '\setmeta', clave: correo, archivo: metadata.tex}
+  celular: &celular
+    clave: celular
+    etiqueta: Celular
+    tipo: texto
+    omision: ""
+    destino: {orden: '\setmeta', clave: celular, archivo: metadata.tex}
+  telefono: &telefono
+    clave: telefono
+    etiqueta: Teléfono
+    tipo: texto
+    omision: ""
+    destino: {orden: '\setmeta', clave: telefono, archivo: metadata.tex}
+  # --- sello ---
+  sello: &sello
+    clave: sello
+    etiqueta: Sello
+    tipo: opcion
+    opciones: ["", si, no]
+    ayuda: «no» apaga todas las variantes del sello en el documento; vacío, el de la clase.
+    omision: ""
+    destino: {orden: '\setmeta', clave: sello}
+  sellotamano: &sellotamano
+    clave: sellotamano
+    etiqueta: Alto del sello
+    tipo: texto
+    ayuda: Longitud (p. ej. 1.20cm, el de la clase).
+    omision: ""
+    destino: {orden: '\setsellotamano'}
+  selloajuste: &selloajuste
+    clave: selloajuste
+    etiqueta: Ajuste vertical del sello
+    tipo: texto
+    ayuda: Excepcional; negativo sube, positivo baja (p. ej. -0.3cm).
+    omision: ""
+    destino: {orden: '\setselloajuste'}
+  selloimagen: &selloimagen
+    clave: selloimagen
+    etiqueta: Imagen del sello
+    tipo: archivo
+    ayuda: PNG con la opacidad horneada. Vacío, la del perfil.
+    omision: ""
+    destino: {orden: '\setselloimagen'}
+  # --- mostrar u ocultar (lista \mostrar; la omisión es el default de la clase) ---
+  ver_membrete: &ver_membrete
+    clave: ver_membrete
+    etiqueta: Membrete
+    tipo: interruptor
+    ayuda: Apagado, página sin membrete (\sinmembrete).
+    omision: true
+    destino: {lista: '\mostrar', clave: membrete}
+  ver_filete: &ver_filete
+    clave: ver_filete
+    etiqueta: Filete bajo el membrete
+    tipo: interruptor
+    omision: true
+    destino: {lista: '\mostrar', clave: filete}
+  ver_marcaagua_si: &ver_marcaagua_si
+    clave: ver_marcaagua
+    etiqueta: Marca de agua
+    tipo: interruptor
+    omision: true
+    destino: {lista: '\mostrar', clave: marcaagua}
+  ver_marcaagua_no: &ver_marcaagua_no
+    clave: ver_marcaagua
+    etiqueta: Marca de agua
+    tipo: interruptor
+    omision: false
+    destino: {lista: '\mostrar', clave: marcaagua}
+  ver_folio_si: &ver_folio_si
+    clave: ver_folio
+    etiqueta: Folio «Pág. x de y»
+    tipo: interruptor
+    omision: true
+    destino: {lista: '\mostrar', clave: folio}
+  ver_folio_no: &ver_folio_no
+    clave: ver_folio
+    etiqueta: Folio «Pág. x de y»
+    tipo: interruptor
+    omision: false
+    destino: {lista: '\mostrar', clave: folio}
+  ver_pie: &ver_pie
+    clave: ver_pie
+    etiqueta: Pie institucional
+    tipo: interruptor
+    ayuda: Apagado, página sin pie (también sin folio).
+    omision: true
+    destino: {lista: '\mostrar', clave: pie}
+  # --- membrete y marca de agua ---
+  marcaaguaarchivo: &marcaaguaarchivo
+    clave: marcaaguaarchivo
+    etiqueta: Imagen de la marca de agua
+    tipo: archivo
+    ayuda: PNG con la opacidad horneada (scripts/generar-marca-agua.py).
+    omision: ""
+    destino: {orden: '\setmarcaagua'}
+  marcaaguaancho: &marcaaguaancho
+    clave: marcaaguaancho
+    etiqueta: Ancho de la marca de agua
+    tipo: texto
+    ayuda: Longitud (12cm por omisión).
+    omision: ""
+    destino: {orden: '\setmarcaaguaancho'}
+  anchocaja: &anchocaja
+    clave: anchocaja
+    etiqueta: Ancho de la caja del nombre
+    tipo: texto
+    ayuda: Longitud; el lema se centra respecto a ella (7.6cm por omisión).
+    omision: ""
+    destino: {orden: '\setanchocajamembrete'}
+  # --- composición del cuerpo ---
+  escala: &escala
+    clave: escala
+    etiqueta: Tamaño del cuerpo (pt)
+    tipo: numero
+    ayuda: De 10 a 12 en medios puntos; tablas y notas siguen en proporción. Vacío, el de la clase.
+    omision: ""
+    destino: {orden: '\setescala'}
+  interlineado: &interlineado
+    clave: interlineado
+    etiqueta: Interlineado
+    tipo: numero
+    ayuda: 1, 1.05, 1.15 (oficio), 1.5, 2.
+    omision: ""
+    destino: {orden: '\setinterlineado'}
+  espacioparrafos: &espacioparrafos
+    clave: espacioparrafos
+    etiqueta: Espacio entre párrafos
+    tipo: texto
+    ayuda: Longitud (p. ej. 4pt).
+    omision: ""
+    destino: {orden: '\setespacioparrafos'}
+  sangria: &sangria
+    clave: sangria
+    etiqueta: Sangría de párrafo
+    tipo: texto
+    ayuda: Longitud (p. ej. 1.27cm; 0pt, párrafos en bloque).
+    omision: ""
+    destino: {orden: '\setsangriaparrafo'}
+  particion: &particion
+    clave: particion
+    etiqueta: Partición de palabras
+    tipo: opcion
+    opciones: ["", si, no]
+    ayuda: «no», sin guiones a fin de línea (estilo oficio, el de siempre).
+    omision: ""
+    destino: {orden: '\setparticionpalabras'}
+  espaciocuerpo: &espaciocuerpo
+    clave: espaciocuerpo
+    etiqueta: Espacio antes del cuerpo
+    tipo: numero
+    ayuda: En líneas, entre la cabecera (asunto o sumilla) y el primer párrafo; 0 a 2.
+    omision: ""
+    destino: {orden: '\setespacioantescuerpo'}
+  margenizq: &margenizq
+    clave: margenizq
+    etiqueta: Margen izquierdo
+    tipo: texto
+    ayuda: Longitud (2.54cm por omisión).
+    omision: ""
+    destino: {lista: '\geometry', clave: left}
+  margender: &margender
+    clave: margender
+    etiqueta: Margen derecho
+    tipo: texto
+    ayuda: Longitud (2.54cm por omisión).
+    omision: ""
+    destino: {lista: '\geometry', clave: right}
+  # --- partes: destinatario, copias, pie y notas ---
+  tamdest: &tamdest
+    clave: tamdest
+    etiqueta: Letra del destinatario
+    tipo: texto
+    ayuda: Orden de tamaño, p. ej. \small, \footnotesize o \fontsize{10}{12}\selectfont. Vacío, la del cuerpo.
+    omision: ""
+    destino: {orden: '\settamdestinatario'}
+  interdest: &interdest
+    clave: interdest
+    etiqueta: Interlineado del destinatario
+    tipo: numero
+    omision: ""
+    destino: {orden: '\setinterlineadodest'}
+  tamcopia: &tamcopia
+    clave: tamcopia
+    etiqueta: Letra de las copias
+    tipo: texto
+    ayuda: Orden de tamaño (\small por omisión).
+    omision: ""
+    destino: {orden: '\settamcopia'}
+  intercopia: &intercopia
+    clave: intercopia
+    etiqueta: Interlineado de las copias
+    tipo: numero
+    omision: ""
+    destino: {orden: '\setinterlineadocopia'}
+  tampie: &tampie
+    clave: tampie
+    etiqueta: Letra de Adj. e iniciales
+    tipo: texto
+    ayuda: Orden de tamaño (\small por omisión).
+    omision: ""
+    destino: {orden: '\settampie'}
+  espaciopie: &espaciopie
+    clave: espaciopie
+    etiqueta: Aire sobre Adj.
+    tipo: numero
+    ayuda: En líneas (0.8 por omisión).
+    omision: ""
+    destino: {orden: '\setespaciopie'}
+  tamnotas: &tamnotas
+    clave: tamnotas
+    etiqueta: Letra de las notas al pie
+    tipo: texto
+    ayuda: Orden de tamaño, p. ej. \fontsize{8}{9.6}\selectfont.
+    omision: ""
+    destino: {orden: '\settamnotas'}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Secciones comunes a los administrativos (oficio, memorando, informe, solicitud, acta)
+x-secciones:
+  lugarfecha: &s_lugarfecha
+    titulo: Lugar y fecha
+    icono: view-calendar-day
+    campos: [*lugar, *fecha]
+  firma: &s_firma
+    titulo: Firma
+    icono: document-sign
+    descripcion: Sin firmante, firma el titular del perfil.
+    campos: [*firmante, *cargofirmante]
+  pdf: &s_pdf
+    titulo: Nombre del PDF
+    icono: document-save-as
+    descripcion: Lo lee scripts/build.sh al compilar; no se imprime.
+    campos: [*sumilla, *nombrearchivo, *serie]
+  marca: &s_marca
+    titulo: Marca de agua y caja del membrete
+    icono: insert-image
+    campos: [*marcaaguaarchivo, *marcaaguaancho, *anchocaja]
+  composicion: &s_composicion
+    titulo: Composición del cuerpo
+    icono: format-line-spacing-normal
+    descripcion: Compactar para caber en una hoja se hace aquí, nunca en el núcleo.
+    campos: [*escala, *interlineado, *espacioparrafos, *sangria, *particion, *espaciocuerpo, *margenizq, *margender]
+  partes: &s_partes
+    titulo: Pie, copias y notas
+    icono: format-text-bold
+    campos: [*tampie, *espaciopie, *tamcopia, *intercopia, *tamnotas]
+  sello: &s_sello
+    titulo: Sello
+    icono: draw-freehand
+    campos: [*sello, *sellotamano, *selloajuste, *selloimagen]
+  titular: &s_titular
+    titulo: Titular y lema
+    icono: user-identity
+    descripcion: Vienen del perfil del despacho (MDD_PERFIL); escribir aquí solo lo que cambie en este documento.
+    campos: [*autor, *cargo, *lema, *decenio]
+  emisor: &s_emisor
+    titulo: Quién emite
+    icono: x-office-address-book
+    descripcion: Solo si el documento lo emite otra organización con estas plantillas (membretes congreso y despacho).
+    campos: [*emisor, *emisorlinea, *logoemisor, *escudoemisor, *sinescudo]
+  contacto: &s_contacto
+    titulo: Pie institucional
+    icono: mail-message
+    descripcion: Datos de contacto del pie; vacío, los del perfil.
+    campos: [*direccion, *correo, *celular, *telefono]
+
+documentos:
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Oficio
+    clases: [oficio]
+    generica: false
+    secciones:
+      - titulo: Número
+        icono: document-properties
+        campos: [*numero, *anio, *siglas, *numerocompleto, *tipodoc]
+      - *s_lugarfecha
+      - *s_firma
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_no, *ver_pie]
+      - titulo: Membrete
+        icono: insert-image
+        campos:
+          - &membrete_congreso
+            clave: membrete
+            etiqueta: Membrete
+            tipo: opcion
+            opciones: [congreso, despacho, camara]
+            ayuda: congreso (escudo + logo, el oficial), despacho (logo de la Cámara), camara (blanco y negro).
+            omision: congreso
+            destino: {orden: '\usarmembrete'}
+          - *marcaaguaarchivo
+          - *marcaaguaancho
+          - *anchocaja
+      - titulo: Cabecera del oficio
+        icono: format-indent-more
+        campos:
+          - clave: destinatarioinstitucion
+            etiqueta: Institución del destinatario
+            tipo: texto
+            ayuda: Cuarta línea del bloque destinatario, bajo el cargo. Vacío, no sale.
+            omision: ""
+            destino: {orden: '\setdestinatarioinstitucion'}
+          - clave: sangriaasunto
+            etiqueta: Sangría de asunto y referencia
+            tipo: texto
+            ayuda: Longitud desde el margen hasta el texto (7.96cm por omisión, la mitad de la hoja).
+            omision: ""
+            destino: {orden: '\setsangriaasunto'}
+          - clave: espaciopartes
+            etiqueta: Aire entre las partes
+            tipo: numero
+            ayuda: En líneas, entre fecha, número, destinatario y asunto (0.20 por omisión).
+            omision: ""
+            destino: {orden: '\setespaciopartes'}
+          - clave: espaciosaludo
+            etiqueta: Aire antes del saludo
+            tipo: numero
+            ayuda: En líneas (0.10 por omisión).
+            omision: ""
+            destino: {orden: '\setespaciosaludo'}
+          - clave: espaciocopiadest
+            etiqueta: Aire antes de «Con copia a»
+            tipo: numero
+            ayuda: En líneas (0.15 por omisión).
+            omision: ""
+            destino: {orden: '\setespaciocopiadest'}
+          - *tamdest
+          - *interdest
+      - *s_composicion
+      - *s_partes
+      - *s_sello
+      - *s_pdf
+      - *s_titular
+      - *s_emisor
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Memorando
+    clases: [memorando]
+    generica: false
+    secciones:
+      - &s_numero_admin
+        titulo: Número
+        icono: document-properties
+        campos: [*numero, *anio, *siglas, *numerocompleto, *tipodoc]
+      - *s_lugarfecha
+      - *s_firma
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_no, *ver_pie]
+      - &s_membrete_admin
+        titulo: Membrete
+        icono: insert-image
+        campos: [*membrete_congreso, *marcaaguaarchivo, *marcaaguaancho, *anchocaja]
+      - *s_composicion
+      - *s_partes
+      - *s_sello
+      - *s_pdf
+      - *s_titular
+      - *s_emisor
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Informe
+    clases: [informe]
+    generica: false
+    secciones:
+      - *s_numero_admin
+      - *s_lugarfecha
+      - *s_firma
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_si, *ver_pie]
+      - *s_membrete_admin
+      - *s_composicion
+      - *s_partes
+      - *s_sello
+      - *s_pdf
+      - *s_titular
+      - *s_emisor
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Solicitud
+    clases: [solicitud]
+    generica: false
+    secciones:
+      - titulo: Registro
+        icono: document-properties
+        descripcion: La solicitud no imprime número; se conserva para el nombre del PDF y el registro.
+        campos: [*numero, *anio]
+      - *s_lugarfecha
+      - *s_firma
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_no, *ver_pie]
+      - *s_membrete_admin
+      - titulo: Cabecera de la solicitud
+        icono: format-indent-more
+        campos:
+          - clave: anchosumilla
+            etiqueta: Ancho de la sumilla SOLICITO
+            tipo: texto
+            ayuda: Longitud (7.2cm por omisión).
+            omision: ""
+            destino: {orden: '\setanchosumilla'}
+          - *tamdest
+          - *interdest
+      - *s_composicion
+      - *s_partes
+      - *s_sello
+      - *s_pdf
+      - *s_titular
+      - *s_emisor
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Acta de sesión
+    clases: [acta]
+    generica: false
+    secciones:
+      - *s_numero_admin
+      - *s_lugarfecha
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_si, *ver_pie]
+      - *s_membrete_admin
+      - *s_composicion
+      - *s_partes
+      - *s_pdf
+      - *s_titular
+      - *s_emisor
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Documento público (comunicado, pronunciamiento, nota de prensa, anuncio)
+    clases: [comunicado]
+    generica: false
+    secciones:
+      - titulo: Documento
+        icono: document-properties
+        campos:
+          - clave: tipodoc
+            etiqueta: Género
+            tipo: opcion
+            opciones: [Comunicado, Pronunciamiento, Nota de Prensa, Anuncio]
+            ayuda: La palabra grande de la cabecera.
+            omision: Comunicado
+            destino: {orden: '\setmeta', clave: tipodoc, archivo: metadata.tex}
+          - *numero
+          - *anio
+          - *siglas
+      - *s_lugarfecha
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos:
+          - *ver_membrete
+          - *ver_marcaagua_si
+          - *ver_folio_no
+          - clave: ver_bandaprensa
+            etiqueta: Banda de prensa
+            tipo: interruptor
+            ayuda: Apagada, el pie institucional normal en su lugar.
+            omision: true
+            destino: {lista: '\mostrar', clave: bandaprensa}
+          - clave: ver_fotobanda
+            etiqueta: Retrato de la banda
+            tipo: interruptor
+            omision: true
+            destino: {lista: '\mostrar', clave: fotobanda}
+          - clave: ver_consignabanda
+            etiqueta: Consigna de la banda
+            tipo: interruptor
+            omision: true
+            destino: {lista: '\mostrar', clave: consignabanda}
+      - titulo: Membrete y banda
+        icono: insert-image
+        campos:
+          - clave: membrete
+            etiqueta: Membrete
+            tipo: opcion
+            opciones: [prensa, congreso, despacho, camara]
+            ayuda: prensa (emblemas centrados, lema y doble filete; trae la banda al pie) es el de la clase.
+            omision: prensa
+            destino: {orden: '\usarmembrete'}
+          - clave: bandafoto
+            etiqueta: Retrato de la banda
+            tipo: archivo
+            ayuda: PNG con fondo transparente (alfa real). Vacío, el del perfil.
+            omision: ""
+            destino: {orden: '\setbandafoto'}
+          - clave: bandafotoaltura
+            etiqueta: Alto del retrato
+            tipo: texto
+            ayuda: Longitud (4.50cm por omisión; más que la banda, sobresale).
+            omision: ""
+            destino: {orden: '\setbandafotoaltura'}
+          - clave: bandaaltura
+            etiqueta: Alto de la banda
+            tipo: texto
+            ayuda: Longitud (2.90cm por omisión).
+            omision: ""
+            destino: {orden: '\setbandaaltura'}
+          - clave: bandaconsigna
+            etiqueta: Arte de la consigna
+            tipo: archivo
+            ayuda: Vacío, el del perfil.
+            omision: ""
+            destino: {orden: '\setbandaconsigna'}
+          - *marcaaguaarchivo
+          - *marcaaguaancho
+      - titulo: Contacto de prensa
+        icono: mail-message
+        descripcion: Lo usa \contactoprensa en las notas de prensa; vacío, el correo y el celular del perfil.
+        campos:
+          - clave: prensanombre
+            etiqueta: Oficina de prensa
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: prensanombre, archivo: metadata.tex}
+          - clave: prensacorreo
+            etiqueta: Correo de prensa
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: prensacorreo, archivo: metadata.tex}
+          - clave: prensacelular
+            etiqueta: Celular de prensa
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: prensacelular, archivo: metadata.tex}
+      - *s_composicion
+      - *s_pdf
+      - titulo: Titular y banda
+        icono: user-identity
+        descripcion: Vienen del perfil del despacho (MDD_PERFIL); escribir aquí solo lo que cambie en este documento.
+        campos:
+          - *autor
+          - clave: autorbanda
+            etiqueta: Nombre en la banda
+            tipo: texto
+            ayuda: Forma corta del nombre para la banda. Vacío, la del perfil.
+            omision: ""
+            destino: {orden: '\setmeta', clave: autorbanda, archivo: metadata.tex}
+          - *cargo
+          - clave: distrito
+            etiqueta: Circunscripción
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: distrito, archivo: metadata.tex}
+          - *lema
+          - *correo
+          - *celular
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Agenda diaria
+    clases: [agenda]
+    generica: false
+    secciones:
+      - titulo: Día
+        icono: view-calendar-day
+        campos: [*fecha, *lugar, *nombrearchivo]
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_no, *ver_folio_si, *ver_pie]
+      - *s_membrete_admin
+      - *s_composicion
+      - *s_titular
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Proyecto de ley
+    clases: [proyecto-de-ley]
+    generica: false
+    secciones:
+      - &s_numero_leg
+        titulo: Número
+        icono: document-properties
+        campos: [*numero, *anio]
+      - *s_lugarfecha
+      - titulo: Autoría y firma
+        icono: document-sign
+        campos:
+          - &grupo
+            clave: grupo
+            etiqueta: Grupo parlamentario
+            tipo: texto
+            ayuda: Lo cita la presentación (\meta{grupo}).
+            omision: ""
+            destino: {orden: '\setmeta', clave: grupo, archivo: metadata.tex}
+          - *firmante
+          - *cargofirmante
+      - titulo: Mostrar u ocultar
+        icono: view-visible
+        descripcion: El pie del Congreso no lleva folio; membrete y pie son los de las proposiciones.
+        campos: [*ver_marcaagua_no]
+      - titulo: Membrete
+        icono: insert-image
+        campos:
+          - clave: membrete
+            etiqueta: Membrete
+            tipo: opcion
+            opciones: [camara, congreso, despacho]
+            ayuda: camara (blanco y negro, barra gris) es el de las proposiciones; su pie y franja guinda no cambian.
+            omision: camara
+            destino: {orden: '\usarmembrete'}
+          - *anchocaja
+      - &s_forma_leg
+        titulo: Forma parlamentaria
+        icono: format-indent-more
+        campos:
+          - clave: separadorarticulo
+            etiqueta: Separador del artículo
+            tipo: texto
+            ayuda: Entre número y epígrafe; «.\ » (Manual, por omisión) o «.-\ » (Cámara de Diputados).
+            omision: ""
+            destino: {orden: '\setseparadorarticulo'}
+          - clave: separadordisposicion
+            etiqueta: Separador de la disposición
+            tipo: texto
+            ayuda: «.\ » por omisión; «. -\ » como PRIMERA. -
+            omision: ""
+            destino: {orden: '\setseparadordisposicion'}
+      - *s_composicion
+      - *s_pdf
+      - *s_titular
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Dictamen
+    clases: [dictamen]
+    generica: false
+    secciones:
+      - *s_numero_leg
+      - *s_lugarfecha
+      - titulo: Comisión y firma
+        icono: document-sign
+        campos:
+          - clave: comision
+            etiqueta: Comisión
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comision, archivo: metadata.tex}
+          - clave: periodo
+            etiqueta: Periodo de sesiones
+            tipo: texto
+            ayuda: p. ej. Período Anual de Sesiones 2026-2027.
+            omision: ""
+            destino: {orden: '\setmeta', clave: periodo, archivo: metadata.tex}
+          - *firmante
+          - *cargofirmante
+      - &s_mostrar_leg
+        titulo: Mostrar u ocultar
+        icono: view-visible
+        campos: [*ver_membrete, *ver_filete, *ver_marcaagua_si, *ver_folio_si, *ver_pie]
+      - *s_membrete_admin
+      - *s_forma_leg
+      - *s_composicion
+      - *s_pdf
+      - *s_titular
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  - nombre: Moción de orden del día
+    clases: [mocion]
+    generica: false
+    secciones:
+      - *s_numero_leg
+      - *s_lugarfecha
+      - titulo: Autoría y firma
+        icono: document-sign
+        campos: [*grupo, *firmante, *cargofirmante]
+      - *s_mostrar_leg
+      - *s_membrete_admin
+      - *s_forma_leg
+      - *s_composicion
+      - *s_pdf
+      - *s_titular
+      - *s_contacto
+
+  # -------------------------------------------------------------------------------------------------------------------
+  # La genera Qillqa desde la rendición (sus cambios se pierden al regenerarla); los campos sirven a la plantilla y a
+  # una rendición hecha a mano. Sin membrete, marca de agua ni sello: es el formato de la institución.
+  - nombre: Rendición de viáticos (Anexos 3 y 4)
+    clases: [rendicion-viaticos]
+    generica: false
+    secciones:
+      - titulo: Comisionado (Anexo 3)
+        icono: user-identity
+        descripcion: Un dato vacío sale como renglón para llenar a mano.
+        campos:
+          - clave: comisionado
+            etiqueta: Comisionado
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comisionado, archivo: metadata.tex}
+          - clave: dnicomisionado
+            etiqueta: DNI
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: dnicomisionado, archivo: metadata.tex}
+          - clave: cargocomisionado
+            etiqueta: Cargo
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: cargocomisionado, archivo: metadata.tex}
+          - clave: unidad
+            etiqueta: Unidad
+            tipo: texto
+            ayuda: Vacío, «despacho del» cargo y titular del perfil.
+            omision: ""
+            destino: {orden: '\setmeta', clave: unidad, archivo: metadata.tex}
+          - clave: lugarfirma
+            etiqueta: Lugar de la firma
+            tipo: texto
+            ayuda: Vacío, el lugar del perfil.
+            omision: ""
+            destino: {orden: '\setmeta', clave: lugarfirma, archivo: metadata.tex}
+          - clave: fechadeclaracion
+            etiqueta: Fecha de la declaración
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: fechadeclaracion, archivo: metadata.tex}
+      - titulo: Comisión de servicio (Anexo 4)
+        icono: view-calendar-day
+        campos:
+          - clave: documentoviaje
+            etiqueta: Documento que autoriza el viaje
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: documentoviaje, archivo: metadata.tex}
+          - clave: documentoviajefecha
+            etiqueta: Fecha del documento
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: documentoviajefecha, archivo: metadata.tex}
+          - clave: lugarcomision
+            etiqueta: Lugar de la comisión
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: lugarcomision, archivo: metadata.tex}
+          - clave: periodo
+            etiqueta: Periodo
+            tipo: texto
+            ayuda: p. ej. del día 24 de agosto al día 28 de agosto de 2026.
+            omision: ""
+            destino: {orden: '\setmeta', clave: periodo, archivo: metadata.tex}
+          - clave: dias
+            etiqueta: Días
+            tipo: texto
+            ayuda: En letras y cifras, p. ej. CINCO (05).
+            omision: ""
+            destino: {orden: '\setmeta', clave: dias, archivo: metadata.tex}
+          - clave: motivo
+            etiqueta: Motivo
+            tipo: texto_largo
+            omision: ""
+            destino: {orden: '\setmeta', clave: motivo, archivo: metadata.tex}
+          - clave: fecharendicion
+            etiqueta: Fecha de la rendición
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: fecharendicion, archivo: metadata.tex}
+      - titulo: Pagos (Anexo 4)
+        icono: document-properties
+        descripcion: Vacíos, las cajas quedan en blanco para llenarlas a mano.
+        campos:
+          - clave: siaf
+            etiqueta: SIAF
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: siaf, archivo: metadata.tex}
+          - clave: comprobantepago
+            etiqueta: Comprobante de pago N.°
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comprobantepago, archivo: metadata.tex}
+          - clave: comprobantepagodia
+            etiqueta: Comprobante — día
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comprobantepagodia, archivo: metadata.tex}
+          - clave: comprobantepagomes
+            etiqueta: Comprobante — mes
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comprobantepagomes, archivo: metadata.tex}
+          - clave: comprobantepagoanio
+            etiqueta: Comprobante — año
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: comprobantepagoanio, archivo: metadata.tex}
+          - clave: solicitudefectivo
+            etiqueta: Solicitud de dinero en efectivo N.°
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: solicitudefectivo, archivo: metadata.tex}
+          - clave: solicitudefectivodia
+            etiqueta: Solicitud — día
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: solicitudefectivodia, archivo: metadata.tex}
+          - clave: solicitudefectivomes
+            etiqueta: Solicitud — mes
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: solicitudefectivomes, archivo: metadata.tex}
+          - clave: solicitudefectivoanio
+            etiqueta: Solicitud — año
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: solicitudefectivoanio, archivo: metadata.tex}
+      - titulo: Cabecera y pie del formato
+        icono: format-text-bold
+        descripcion: Textos de la directiva; vacíos, los de la estructura.
+        campos:
+          - clave: directiva
+            etiqueta: Directiva (cabecera)
+            tipo: texto_largo
+            omision: ""
+            destino: {orden: '\setmeta', clave: directiva, archivo: metadata.tex}
+          - clave: pieformato
+            etiqueta: Procedencia (pie)
+            tipo: texto
+            omision: ""
+            destino: {orden: '\setmeta', clave: pieformato, archivo: metadata.tex}
+      - titulo: Composición
+        icono: format-line-spacing-normal
+        campos: [*escala, *interlineado, *espacioparrafos]
+      - titulo: Titular
+        icono: user-identity
+        descripcion: Vacíos, los del perfil.
+        campos: [*autor, *cargo, *lugar]
+
+  # -------------------------------------------------------------------------------------------------------------------
+  # El informe de Semana de Representación lo GENERA generadores/informe-sr desde los YAML del expediente: no se
+  # configura a mano (se editan los datos del expediente). Sin secciones ni la sección genérica.
+  - nombre: Informe de Semana de Representación (generado)
+    clases: [informe-sr]
+    generica: false
+    secciones: []

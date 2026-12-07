@@ -22,7 +22,10 @@ import { tituloSeccion } from './modelo'
 import { PALETA, Marco } from '@qillqa/tiqsi'
 import { HojaInferior } from '@qillqa/tiqsi/estilo'
 
-export default function EspacioWord({ modulo, titulo, volver, acciones, editorActivo, controlActivo, contextoReferencias = 'documento', secciones, activo, notas, alIr, alNota, alNuevo, rotuloLista, textoNuevo, menuSeccion, alMoverSeccion, panelExtra, tituloBarra, vacio, alAncho, archivo, herramientas, formato, alImprimir, alHistorial, imagen, enlaceCompartir, alAviso, icono, children }: {
+/** Ancho del panel de documentos dentro del lienzo (escritorio). */
+const ANCHO_PANEL = 260
+
+export default function EspacioWord({ modulo, titulo, volver, acciones, editorActivo, controlActivo, contextoReferencias = 'documento', secciones, activo, notas, alIr, alNota, alNuevo, rotuloLista, textoNuevo, menuSeccion, alMoverSeccion, panelExtra, filtrosLista, tituloBarra, vacio, alAncho, archivo, herramientas, formato, alImprimir, alHistorial, imagen, enlaceCompartir, alAviso, icono, children }: {
   modulo: string
   titulo: ReactNode
   volver: string
@@ -45,6 +48,8 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
   alMoverSeccion?: (id: number, destino: number) => void
   /** Lo que el módulo pone bajo la estructura (comentarios, historial…). */
   panelExtra?: ReactNode
+  /** Los filtros de la lista de documentos (Míos o todos, tipo, etapa; 2026-10-27). */
+  filtrosLista?: ReactNode
   /** Rótulo del estilo «Título» del módulo («Artículo o apartado»); sin él, «Título». */
   tituloBarra?: string
   /** Lo que se muestra cuando no hay secciones. */
@@ -77,12 +82,24 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
   useEffect(() => {
     const el = principal.current
     if (!el) return
-    const medir = () => alAncho(Math.max(300, Math.min(angosta ? 794 : Math.round(794 * zoom / 100), el.clientWidth - (angosta ? 16 : 48))))
+    // El panel de documentos va dentro del lienzo, a la izquierda de la hoja (como Google Docs): resta su ancho.
+    const lateral = !angosta && estructura ? ANCHO_PANEL : 0
+    const medir = () => alAncho(Math.max(300, Math.min(angosta ? 794 : Math.round(794 * zoom / 100), el.clientWidth - lateral - (angosta ? 16 : 48))))
     medir()
     const ro = new ResizeObserver(medir)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [angosta, alAncho, zoom])
+  }, [angosta, alAncho, zoom, estructura])
+  // Alto de la barra (fija arriba): el panel se queda pegado justo debajo al desplazar la hoja.
+  const barra = useRef<HTMLDivElement | null>(null)
+  const [altoBarra, setAltoBarra] = useState(0)
+  useEffect(() => {
+    const el = barra.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setAltoBarra(el.offsetHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const alZoom = (z: number) => { setZoom(z); try { localStorage.setItem('qillqa_word_zoom', String(z)) } catch { /* sin almacenamiento */ } }
   const alEstructura = () => {
     if (angosta) { setHoja(true); return }
@@ -100,15 +117,18 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
     : null
   const panel = (
     <>
-      <PanelEstructura secciones={secciones} activo={activo} notas={notas} alIr={(id) => { alIr(id); setHoja(false) }} alNota={(p) => { alNota(p); setHoja(false) }} alNuevo={alNuevo ?? (() => {})} sinNuevo={!alNuevo} rotulo={rotuloLista} textoNuevo={textoNuevo} menuDe={menuSeccion} alMover={alMoverSeccion} compacto={angosta} />
+      <PanelEstructura secciones={secciones} activo={activo} notas={notas} alIr={(id) => { alIr(id); setHoja(false) }} alNota={(p) => { alNota(p); setHoja(false) }} alNuevo={alNuevo ?? (() => {})} sinNuevo={!alNuevo} rotulo={rotuloLista} textoNuevo={textoNuevo} menuDe={menuSeccion} alMover={alMoverSeccion} compacto={angosta} filtros={filtrosLista} />
       {panelExtra}
     </>
   )
   return (
     <Marco modulo={modulo} titulo={titulo} volver={volver} sinBarraInferior acciones={acciones}>
       <Box sx={{ flex: '1 1 0', minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-        {!angosta && estructura && <Box sx={{ width: 280, flexShrink: 0, borderRight: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', overflowY: 'auto' }}>{panel}</Box>}
+        {/* La barra (título, menús, herramientas) ocupa todo el ancho y debajo, sobre el fondo gris, el panel de
+            documentos a la izquierda de la hoja, sin caja propia: como Google Docs (Edison 2026-10-26). Antes era una
+            columna blanca de alto completo, al lado de la barra. */}
         <Box ref={principal} sx={{ flex: 1, minWidth: 0, overflowY: 'auto', bgcolor: PALETA.fondo, position: 'relative' }}>
+          <Box ref={barra} sx={{ position: 'sticky', top: 0, zIndex: 3 }}>
           <BarraWord
             editor={editorActivo}
             documento={documento}
@@ -129,15 +149,23 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
             enlaceCompartir={enlaceCompartir}
             alAviso={alAviso}
           />
-          <Box sx={{ px: { xs: 1, md: 3 }, py: 2 }}>
-            {/* Los hijos se pintan SIEMPRE (traen los menús y diálogos del módulo: «Añadir» vive ahí); el
-                estado vacío se suma cuando no hay secciones (2026-10-19: sin esto, «Añadir» no abría nada). */}
-            {secciones.length === 0 && vacio}
-            {children}
+          </Box>
+          <Box sx={{ display: 'flex', alignItems: 'flex-start' }}>
+            {!angosta && estructura && (
+              <Box sx={{ width: ANCHO_PANEL, flexShrink: 0, position: 'sticky', top: altoBarra, maxHeight: `calc(100dvh - ${altoBarra + 120}px)`, overflowY: 'auto', pt: 2, pl: 1 }}>
+                {panel}
+              </Box>
+            )}
+            <Box sx={{ flex: 1, minWidth: 0, px: { xs: 1, md: 3 }, py: 2 }}>
+              {/* Los hijos se pintan SIEMPRE (traen los menús y diálogos del módulo: «Añadir» vive ahí); el
+                  estado vacío se suma cuando no hay secciones (2026-10-19: sin esto, «Añadir» no abría nada). */}
+              {secciones.length === 0 && vacio}
+              {children}
+            </Box>
           </Box>
           {controlActivo && <PopupReferencias editor={editorActivo} control={controlActivo} contexto={contextoReferencias} />}
           {angosta && (
-            <Fab color="primary" size="medium" aria-label="Secciones y notas" onClick={() => setHoja(true)} sx={{ position: 'fixed', right: 16, bottom: 'max(16px, env(safe-area-inset-bottom))', zIndex: 4 }}>
+            <Fab size="medium" aria-label="Secciones y notas" onClick={() => setHoja(true)} sx={{ position: 'fixed', right: 16, bottom: 'max(16px, env(safe-area-inset-bottom))', zIndex: 4 }}>
               <ListAltIcon />
             </Fab>
           )}

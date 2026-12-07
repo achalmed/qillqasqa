@@ -60,7 +60,8 @@ import { ETIQUETA_ESTADO, sxEstado } from '../../estados'
 import DialogoFila, { type Campo } from './DialogoFila'
 import { type Datos, type Fila, type PropsSeccion, conMayuscula, fechaLarga, lista, texto } from './modelo'
 import { actividadesOrdenadas } from './fotosSemana'
-import { api, PALETA, confirmar, pedirTexto, ElegirEntrada } from '@qillqa/tiqsi'
+import { sugerirEntidades } from './entidades'
+import { api, PALETA, confirmar, pedirTexto, ElegirEntrada, TablaDesplazable } from '@qillqa/tiqsi'
 
 const VACIO: Datos = {}
 
@@ -76,9 +77,7 @@ interface MiembroEquipo {
   rol: string
 }
 
-const sugerirEntidades = async (q: string) =>
-  (await api<{ nombre: string; siglas: string }[]>(`/api/directorio/instituciones?q=${encodeURIComponent(q)}&limite=12`))
-    .map((i) => i.siglas || i.nombre)
+// Las entidades del Directorio: las mismas que se sugieren en las fotos (entidades.ts, 2026-11-12).
 
 // --- El siguiente paso de un pedido -------------------------------------------------------
 
@@ -187,6 +186,27 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
   useEffect(() => {
     api<MiembroEquipo[]>('/api/documentos/equipo').then(setEquipo).catch(() => setEquipo([]))
   }, [])
+  // Los pedidos que se repiten de visita en visita (2026-10-22): se proponen para unirlos y hacer UN oficio.
+  const [parecidos, setParecidos] = useState<Record<string, string[]>>({})
+  useEffect(() => {
+    api<Record<string, string[]>>(`/api/semanas/${s.id}/pedidos-parecidos`).then(setParecidos).catch(() => setParecidos({}))
+  }, [s.id, s.pedidos])
+  const unidosA = (codigo: string) => s.pedidos.filter((x) => texto(x.datos.grupo) === codigo && x.codigo !== codigo).map((x) => x.codigo)
+  const unir = (codigo: string, con: string[]) =>
+    accion(async () => {
+      setMenu(null)
+      if (!(await confirmar(`¿Unir ${con.join(', ')} a ${codigo}? Se derivan con un solo oficio; cada pedido conserva su texto, su actividad y sus fotos.`, { aceptar: 'Unir' }))) return
+      await api(`/api/semanas/${s.id}/pedidos/${codigo}/unir`, { method: 'POST', body: JSON.stringify({ con }) })
+      await recargar()
+      avisar('success', `Unidos a ${codigo}: ${con.join(', ')}.`)
+    })
+  const separar = (codigo: string) =>
+    accion(async () => {
+      setMenu(null)
+      await api(`/api/semanas/${s.id}/pedidos/${codigo}/separar`, { method: 'POST' })
+      await recargar()
+      avisar('success', `${codigo}: separado.`)
+    })
   const setVista = (v: Vista) => {
     setVistaBase(v)
     try {
@@ -322,7 +342,8 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
   const derivar = (codigo: string) =>
     accion(async () => {
       setMenu(null)
-      if (!(await confirmar(`¿Crear oficio en borrador para ${codigo}?`, { aceptar: 'Crear oficio' }))) return
+      const grupo = unidosA(codigo)
+      if (!(await confirmar(grupo.length ? `¿Crear UN oficio en borrador para ${[codigo, ...grupo].join(', ')}?` : `¿Crear oficio en borrador para ${codigo}?`, { aceptar: 'Crear oficio' }))) return
       const r = await api<{ documento_id: number }>(`/api/semanas/${s.id}/pedidos/${codigo}/derivar`, { method: 'POST' })
       navegar(`/documentos/${r.documento_id}`)
     })
@@ -371,6 +392,8 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
   /** La acción principal del paso en que está el pedido. */
   const accionPrincipal = (p: Fila) => {
     const e = etapaDe(p)
+    // Unido a otro: se deriva con su grupo, desde el principal.
+    if (e === 'por_derivar' && texto(p.datos.grupo) && texto(p.datos.grupo) !== p.codigo) return null
     if (e === 'por_derivar') return <Button size="small" variant="outlined" startIcon={<SendOutlinedIcon />} onClick={() => derivar(p.codigo)}>Generar oficio</Button>
     // 2026-10-06: en 'preparacion' no hay botón «Abrir oficio»; repetía el chip del oficio de la tarjeta.
     if (e === 'esperando') return <Button size="small" startIcon={<MarkEmailReadOutlinedIcon />} onClick={() => cambiar(p, { estado: 'respondido' }, `${p.codigo}: respondido.`)}>Respondido</Button>
@@ -404,7 +427,7 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
       <Box key={p.codigo} sx={{ p: 1.25, borderRadius: 2, border: '1px solid', borderColor: venc ? PALETA.error : 'divider', bgcolor: 'background.paper', display: 'flex', flexDirection: 'column', gap: 0.5, minWidth: 0 }}>
         <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'flex-start' }}>
           <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', flex: 1, minWidth: 0, minHeight: 26 }}>
-          <Typography sx={{ fontSize: 12.5, fontWeight: 700, color: 'primary.main' }}>{p.codigo}</Typography>
+          <Typography sx={{ fontSize: 13, fontWeight: 700, color: 'primary.main' }}>{p.codigo}</Typography>
           <Box component="span" sx={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.3, color: COLOR_PRIO[prio] ?? PALETA.textoTenue }}>{prio || '—'}</Box>
           {vista !== 'paso' && <Chip size="small" label={e.corto} sx={{ height: 20, fontSize: 11, fontWeight: 600, color: e.color, bgcolor: `${e.color}1A` }} />}
           {texto(d.plazo) && (
@@ -412,6 +435,16 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
               <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, fontSize: 12, color: venc ? PALETA.error : 'text.secondary', fontWeight: venc ? 700 : 400 }}>
                 <EventOutlinedIcon sx={{ fontSize: 14 }} />{texto(d.plazo)}
               </Box>
+            </Tooltip>
+          )}
+          {texto(d.grupo) && texto(d.grupo) !== p.codigo && (
+            <Tooltip title={`Se deriva con ${texto(d.grupo)} en un solo oficio`}>
+              <Chip size="small" label={`unido a ${texto(d.grupo)}`} sx={{ height: 20, fontSize: 11, bgcolor: PALETA.superficieMedia }} />
+            </Tooltip>
+          )}
+          {texto(d.grupo) === p.codigo && unidosA(p.codigo).length > 0 && (
+            <Tooltip title={`Un solo oficio para ${[p.codigo, ...unidosA(p.codigo)].join(', ')}`}>
+              <Chip size="small" label={`une ${unidosA(p.codigo).length + 1} pedidos`} sx={{ height: 20, fontSize: 11, bgcolor: PALETA.superficieMedia }} />
             </Tooltip>
           )}
           {nFotos > 0 && (
@@ -430,6 +463,12 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
         <ButtonBase onClick={() => abrir(p)} sx={{ display: 'block', textAlign: 'left', borderRadius: 1, '&:hover': { bgcolor: PALETA.guindaSuave } }}>
           <Typography sx={{ fontSize: 14, lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{texto(d.pedido)}</Typography>
         </ButtonBase>
+        {(parecidos[p.codigo]?.length ?? 0) > 0 && !p.documento && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+            <Typography variant="caption" sx={{ color: PALETA.aviso }}>Parecido a {parecidos[p.codigo].join(', ')}</Typography>
+            <Button size="small" sx={{ minWidth: 0, py: 0, fontSize: 12 }} onClick={() => unir(texto(d.grupo) || p.codigo, parecidos[p.codigo])}>Unir</Button>
+          </Box>
+        )}
         {!sinEntidad && !entidadAlPie && entidad}
         {sinEntidad && otras.length > 0 && <Typography variant="caption" color="text.secondary">También: {otras.join(' · ')}</Typography>}
         {/* Pie en UNA fila (Edison 2026-10-06: «se ve feo… espacio en blanco»):
@@ -453,7 +492,7 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
                 {p.documento && (
                   <Chip size="small" clickable icon={<DescriptionOutlinedIcon />} onClick={() => navegar(`/documentos/${p.documento!.id}`)}
                     label={`${p.documento.codigo ?? 'Oficio sin número'} · ${(ETIQUETA_ESTADO[p.documento.estado] ?? p.documento.estado).toLowerCase()}`}
-                    sx={{ height: 22, fontSize: 11.5, ...sxEstado(p.documento.estado), '& .MuiChip-icon': { color: 'inherit' } }} />
+                    sx={{ height: 22, fontSize: 12, ...sxEstado(p.documento.estado), '& .MuiChip-icon': { color: 'inherit' } }} />
                 )}
                 {accion}
               </Box>
@@ -492,8 +531,8 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
               // 2026-10-19: sin barra de color arriba; la etapa se señala con un punto junto al título.
               sx={{ display: 'block', textAlign: 'center', py: 0.75, px: 0.25, borderRadius: 2, border: '1px solid', borderColor: activo ? 'primary.main' : 'divider',
                     bgcolor: activo ? PALETA.guindaSuave : 'background.paper' }}>
-              <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 19 } }}>{cuentaEtapa(e.clave)}</Typography>
-              <Typography sx={{ fontSize: { xs: 10.5, sm: 12 }, lineHeight: 1.2, color: 'text.secondary', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5 }}>
+              <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 20 } }}>{cuentaEtapa(e.clave)}</Typography>
+              <Typography sx={{ fontSize: { xs: 11, sm: 12 }, lineHeight: 1.2, color: 'text.secondary', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5 }}>
                 <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: e.color, flexShrink: 0 }} />
                 {e.titulo}
               </Typography>
@@ -553,8 +592,8 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
 
       {vista === 'tabla' ? (
         filtrados.length > 0 && (
-          <Box sx={{ overflowX: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 2, bgcolor: 'background.paper' }}>
-            <Table size="small" stickyHeader sx={{ minWidth: 980, '& td, & th': { fontSize: 12.5, px: 1 } }}>
+          <TablaDesplazable soloHorizontal etiqueta="Pedidos de la Semana" sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, bgcolor: 'background.paper' }}>
+            <Table size="small" stickyHeader sx={{ minWidth: 980, '& td, & th': { fontSize: 13, px: 1 } }}>
               <TableHead>
                 <TableRow>
                   {['Código', 'Pedido', 'Institución', 'Actividad', 'Distrito', 'Prioridad', 'Paso', 'Oficio', 'Responsable', 'Plazo'].map((t) => <TableCell key={t}>{t}</TableCell>)}
@@ -584,7 +623,7 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
                 })}
               </TableBody>
             </Table>
-          </Box>
+          </TablaDesplazable>
         )
       ) : (
         grupos.map((g) => {
@@ -593,8 +632,8 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
             <Box key={g.clave} sx={{ mb: 2 }}>
               <Box onClick={() => plegar(g.clave)} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, py: 0.5, mb: 0.75, cursor: 'pointer', borderBottom: `2px solid ${g.color ?? PALETA.borde}`, minWidth: 0 }}>
                 {plegado ? <ChevronRightIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
-                <Typography noWrap sx={{ fontSize: 15, fontWeight: 700, color: g.color ?? PALETA.texto, minWidth: 0 }}>{g.titulo}</Typography>
-                <Chip size="small" label={g.items.length} sx={{ height: 20, fontSize: 11.5 }} />
+                <Typography noWrap sx={{ fontSize: 16, fontWeight: 700, color: g.color ?? PALETA.texto, minWidth: 0 }}>{g.titulo}</Typography>
+                <Chip size="small" label={g.items.length} sx={{ height: 20, fontSize: 12 }} />
                 {g.detalle && <Typography variant="caption" color="text.secondary" noWrap sx={{ display: { xs: 'none', sm: 'block' }, minWidth: 0 }}>{g.detalle}</Typography>}
               </Box>
               {!plegado && (g.sub ? g.sub.map((sub) => (
@@ -622,6 +661,10 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
             ] : []),
             <MenuItem key="v" onClick={() => vincular(menu.p.codigo)}><LinkIcon fontSize="small" sx={{ mr: 1 }} />Enlazar oficio existente</MenuItem>,
             <Divider key="s1" />,
+          ] : []),
+          ...(texto(menu.p.datos.grupo) ? [
+            <MenuItem key="sep" onClick={() => separar(menu.p.codigo)}>{texto(menu.p.datos.grupo) === menu.p.codigo ? 'Deshacer el grupo' : 'Separar del grupo'}</MenuItem>,
+            <Divider key="s3" />,
           ] : []),
           <ListSubheader key="h1" sx={{ lineHeight: '28px' }}>Estado</ListSubheader>,
           ...voc.estados_pedido.filter((e) => !(

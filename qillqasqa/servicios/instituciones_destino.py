@@ -105,15 +105,30 @@ def sin_cargo(texto: str) -> str:
 class Indice:
     """Instituciones del directorio por siglas y por nombre plano."""
 
-    def __init__(self, filas: list[tuple[str, str]]):
+    def __init__(self, filas: list[tuple[str, str]], fichas: list | None = None):
         self.por_siglas: dict[str, tuple[str, str]] = {}
         self.por_nombre: dict[str, tuple[str, str]] = {}
-        for nombre, siglas in filas:
+        # La ficha completa (tipo, nivel de gobierno, lugar…) por nombre plano: las etiquetas automáticas (2026-10-29).
+        self.ficha_por_nombre: dict[str, object] = {}
+        # (nombre, siglas) de cada institución ACTIVA por su número: el destinatario elegido del Directorio se muestra
+        # con lo que dice hoy el Directorio (2026-11-12, servicios/destinatario_vinculo.py).
+        self.por_id: dict[int, tuple[str, str]] = {}
+        for i, (nombre, siglas) in enumerate(filas):
             par = (nombre_propio((nombre or "").strip()), (siglas or "").strip())
             if par[1]:
                 self.por_siglas.setdefault(plano(par[1]), par)
             if par[0]:
                 self.por_nombre.setdefault(plano(par[0]), par)
+                if fichas is not None:
+                    self.ficha_por_nombre.setdefault(plano(par[0]), fichas[i])
+            ficha = fichas[i] if fichas is not None else None
+            if ficha is not None and getattr(ficha, "id", None) and getattr(ficha, "activo", True):
+                self.por_id[int(ficha.id)] = par
+
+    def ficha(self, texto: str):
+        """La ficha del directorio de una institución destino (por su nombre o sus siglas), o None."""
+        nombre, _ = normalizar(texto, self)
+        return self.ficha_por_nombre.get(plano(nombre))
 
 
 _CACHE: tuple[float, Indice] | None = None
@@ -128,7 +143,8 @@ async def indice(sesion: AsyncSession) -> Indice:
     from qillqasqa import puertos
 
     # El directorio es de la plataforma: por «directorio.v1» (Qillqasqa Q4c).
-    _CACHE = (time.monotonic(), Indice([(i.nombre, i.siglas) for i in await puertos.instituciones()]))
+    todas = await puertos.instituciones()
+    _CACHE = (time.monotonic(), Indice([(i.nombre, i.siglas) for i in todas], fichas=todas))
     return _CACHE[1]
 
 
@@ -155,7 +171,10 @@ def normalizar(texto: str, idx: Indice | None = None) -> tuple[str, str]:
     return t, siglas
 
 
+def mostrar_par(nombre: str, siglas: str) -> str:
+    return f"{nombre} ({siglas})" if siglas and nombre and plano(siglas) != plano(nombre) else nombre
+
+
 def mostrar(texto: str, idx: Indice | None = None) -> str:
     """La forma única para la bandeja: «Nombre (SIGLAS)» o «Nombre»."""
-    nombre, siglas = normalizar(texto, idx)
-    return f"{nombre} ({siglas})" if siglas and nombre and plano(siglas) != plano(nombre) else nombre
+    return mostrar_par(*normalizar(texto, idx))

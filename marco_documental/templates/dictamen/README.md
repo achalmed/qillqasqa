@@ -2,7 +2,7 @@
 tipo: readme
 estado: activo
 ---
-# dictamen/ — plantilla del dictamen de comisión: esquema `dictamen` del ecosistema (art. 70; Manual §XI, anexos A–F)
+# dictamen/ — plantilla del dictamen de comisión: esquema `dictamen` del ecosistema (Reglamento de la Cámara de Diputados, arts. 136-139; Manual §XI, anexos A–F)
 
 `\documentclass{dictamen}`; el esquema (`escritura/esquemas/dictamen.tex`) lo carga la clase y el
 compilador lo exige (`\componente{clave}`). Variantes de formato del Manual: aprobación en sus
@@ -17,7 +17,7 @@ términos, texto sustitutorio, no aprobación… No entra a Qillqa web.
 ## Componentes (en orden)
 
 `sumilla` (`\sumilla{…}`) · `encabezado` · `presentacion` · `situacion` (`procedimentales`,
-`parlamentarios`) · `contenido` · `marco` (`nacional`; opcionales `comparada`, `convencional`) ·
+`parlamentarios`) · `contenido` · `problema` (art. 137 a) · `objetivos` (art. 137 b) · `marco` (`nacional`; opcionales `comparada`, `convencional`) ·
 `opiniones` · `analisis` (`tecnico`, `necesidad`, `efecto`, `analisis-opiniones`, `costo-beneficio`) ·
 `conclusion` · `formula` (solo con `aprobacion`) · `estilo` (`\formuladeestilo`) · `firmas`
 (`\firmaslegislativas`).

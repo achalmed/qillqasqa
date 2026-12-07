@@ -25,6 +25,7 @@ router = APIRouter(prefix="/api/ajustes", tags=["ajustes"])
 
 # Solo claves de formato (lista blanca): nada de contenido en la plantilla.
 _CLAVES_FMT = "fmt_"
+_FIRMA_DOCUMENTO = {"fmt_firma_personal", "fmt_firmantes_personales"}
 
 
 def _clave(tipo: str) -> str:
@@ -34,7 +35,7 @@ def _clave(tipo: str) -> str:
 async def formato_defecto(sesion: AsyncSession, tipo: str) -> dict:
     """Los fmt_* predeterminados del tipo ({} si no se definieron)."""
     fila = await sesion.get(AjusteQillqasqa, _clave(tipo))
-    return dict(fila.valor) if fila else {}
+    return {k: v for k, v in fila.valor.items() if k not in _FIRMA_DOCUMENTO} if fila else {}
 
 
 class FormatoDefecto(BaseModel):
@@ -66,7 +67,7 @@ async def guardar(
     valores = {
         k: v
         for k, v in datos.valores.items()
-        if k.startswith(_CLAVES_FMT) and isinstance(v, str) and v.strip()
+        if k.startswith(_CLAVES_FMT) and k not in _FIRMA_DOCUMENTO and isinstance(v, str) and v.strip()
     }
     fila = await sesion.get(AjusteQillqasqa, _clave(tipo))
     if fila is None:
@@ -92,6 +93,7 @@ _COLS_VALIDAS = {
     "numero", "tipo", "asunto", "destinatario", "institucion", "estado",
     "folios", "firmado", "recepcion", "std", "tramite", "responsable",
     "anexos", "procesado", "fecha", "acciones",
+    "plazo",   # el plazo de respuesta (2026-10-22); «procesado» queda por lo guardado antes (hoy es la columna fija «Por»)
 }
 
 
@@ -347,7 +349,7 @@ async def guardar_notas_normativas(
     from qillqasqa.servicios import notas_normativas
 
     validas = {n["clave"] for n in notas_normativas.NOTAS}
-    redactables = {cod for cod, cfg in TIPOS.items() if not cfg.get("externo")}
+    redactables = {cod for cod, cfg in TIPOS.items() if not cfg.get("externo") and not cfg.get("solo_personal")}
     valor = {k: [t for t in dict.fromkeys(v) if t in redactables] for k, v in datos.items() if k in validas and isinstance(v, list)}
     fila = await sesion.get(AjusteQillqasqa, notas_normativas.CLAVE_AJUSTE)
     if fila is None:
@@ -356,3 +358,42 @@ async def guardar_notas_normativas(
         fila.valor = {**(fila.valor or {}), **valor}
     await sesion.commit()
     return notas_normativas.catalogo(await notas_normativas.tipos_vigentes(sesion))
+
+
+async def _saludos(sesion: AsyncSession) -> dict:
+    """El ajuste de las mociones de saludo programadas, con quién las recibe y lo ya creado (clave → documento)."""
+    from qillqasqa import puertos
+    from qillqasqa.servicios import saludos_aniversario as saludos
+
+    cfg = await saludos.ajuste(sesion)
+    quien = await saludos._encargado(cfg.get("encargado_id"))
+    return {**cfg, "encargado": getattr(quien, "nombre_completo", "") if quien else "",
+            "cuentas": [{"id": c.id, "nombre": c.nombre_completo} for c in await puertos.cuentas(solo_activas=True)
+                        if c.rol != "invitado"],
+            "hechos": await saludos.hechos(sesion)}
+
+
+@router.get("/saludos-aniversario")
+async def ver_saludos(
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Mociones de saludo por aniversario de distrito (2026-10-27): si están encendidas, cuántos días antes y para quién."""
+    return await _saludos(sesion)
+
+
+@router.put("/saludos-aniversario")
+async def guardar_saludos(
+    datos: dict,
+    usuario: Usuario = Depends(solo_administrador),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Enciende o apaga, cambia los días de anticipación o la cuenta que recibe los borradores. Solo administrador."""
+    from qillqasqa.servicios import saludos_aniversario as saludos
+
+    nuevo = await saludos.guardar_ajuste(sesion, datos)
+    bitacora.registrar(sesion, None, usuario, "ajustes",
+                       f"Mociones de saludo por aniversario: {'encendidas' if nuevo['activo'] else 'apagadas'}, "
+                       f"{nuevo['dias_antes']} días antes")
+    await sesion.commit()
+    return await _saludos(sesion)

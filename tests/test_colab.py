@@ -94,3 +94,54 @@ def test_salas_de_presencia():
         assert colab.es_sala(bueno), bueno
     for malo in ("sala:sr", "sala:x:1", "sala:doc:1:2", "doc:1:2", "sala:doc:abc", ""):
         assert not colab.es_sala(malo), malo
+
+
+# --- Los datos del formulario entre Word y el formulario (2026-10-29) ---------------------------------------------
+
+_GUARDADOS = {"destinatario_nombre": "Juan Pérez", "destinatario_cargo": "Director Regional", "asunto": "Visita"}
+
+
+def test_word_cambia_el_cargo_y_el_formulario_viejo_no_lo_devuelve():
+    # El caso de Edison: Word guardó el cargo nuevo; el formulario, abierto antes, guarda el cuerpo con sus datos
+    # viejos. Como el formulario no tocó el cargo, queda el de Word.
+    tras_word = colab.fusionar_campos(_GUARDADOS, _GUARDADOS, {**_GUARDADOS, "destinatario_cargo": "Directora General"})
+    assert tras_word["destinatario_cargo"] == "Directora General"
+    tras_formulario = colab.fusionar_campos(tras_word, _GUARDADOS, dict(_GUARDADOS))
+    assert tras_formulario["destinatario_cargo"] == "Directora General"
+
+
+def test_cada_pantalla_aplica_solo_lo_que_cambio():
+    # Word cambió el cargo; el formulario, con la base de antes, cambió el asunto: quedan los dos.
+    tras_word = colab.fusionar_campos(_GUARDADOS, _GUARDADOS, {**_GUARDADOS, "destinatario_cargo": "Jefa"})
+    tras_formulario = colab.fusionar_campos(tras_word, _GUARDADOS, {**_GUARDADOS, "asunto": "Visita de trabajo"})
+    assert tras_formulario == {**_GUARDADOS, "destinatario_cargo": "Jefa", "asunto": "Visita de trabajo"}
+
+
+def test_vaciar_un_campo_tambien_cuenta():
+    assert colab.fusionar_campos(_GUARDADOS, _GUARDADOS, {**_GUARDADOS, "asunto": ""})["asunto"] == ""
+    sin_clave = {k: v for k, v in _GUARDADOS.items() if k != "asunto"}
+    assert colab.fusionar_campos(_GUARDADOS, _GUARDADOS, sin_clave)["asunto"] == ""
+
+
+def test_ausente_y_vacio_valen_lo_mismo():
+    # La base sin la clave y lo que llega con la clave vacía: no es un cambio, se conserva lo guardado.
+    assert colab.fusionar_campos({"referencia": "Oficio 12"}, {}, {"referencia": ""}) == {"referencia": "Oficio 12"}
+
+
+def test_campo_nuevo_entra():
+    assert colab.fusionar_campos({}, {}, {"con_copia": "Oficialía Mayor"}) == {"con_copia": "Oficialía Mayor"}
+
+
+def test_sin_base_reemplaza_todo_como_antes():
+    assert colab.fusionar_campos(_GUARDADOS, None, {"asunto": "Otro"}) == {"asunto": "Otro"}
+
+
+
+def test_cuerpo_vacio():
+    from qillqasqa.servicios.colab import cuerpo_vacio
+
+    parrafo = {"type": "paragraph", "attrs": {"textAlign": "justify"}}
+    assert cuerpo_vacio({"type": "doc", "content": [parrafo]}) and cuerpo_vacio(None) and cuerpo_vacio({"type": "doc", "content": []})
+    assert cuerpo_vacio({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "  "}]}]})
+    assert not cuerpo_vacio({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Hola"}]}]})
+    assert not cuerpo_vacio({"type": "doc", "content": [{"type": "table", "content": []}]})      # una tabla no es «nada»

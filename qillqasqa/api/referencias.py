@@ -5,6 +5,8 @@
 - `GET  /api/referencias?origen=doc:12` las relaciones genéricas de algo.
 - `POST /api/referencias/texto` registra la cita insertada en un área de texto plano (los
   textos del informe SR); se depura sola al guardar la semana si el texto ya no aparece.
+- `POST /api/referencias/normas` las normas que cita lo que se redacta (campos y cuerpo, aún sin guardar) con lo que
+  Inteligencia Legislativa sabe de cada una, por «normas.v1» (servicios/normas_citadas.py; 2026-11-14).
 - `GET  /api/documentos/{id}/informe-sr` ¿este oficio presenta un informe SR? candidatos.
 - `POST /api/documentos/{id}/informe-sr` asocia el informe elegido (relación + adjunto).
 - `DELETE /api/documentos/{id}/informe-sr/{semana_id}` deshace la asociación.
@@ -28,8 +30,10 @@ from qillqasqa.db import obtener_sesion_qillqasqa
 from qillqasqa.modelos import Documento, Relacion, SemanaSR
 from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios import bitacora
+from qillqasqa.servicios import normas_citadas
 from qillqasqa.servicios import referencias as ref
 from qillqasqa.servicios import relaciones
+from qillqasqa.servicios import visibilidad as svc_vis
 
 router = APIRouter(prefix="/api/referencias", tags=["referencias"])
 router_asociaciones = APIRouter(prefix="/api", tags=["referencias"])
@@ -46,7 +50,7 @@ async def buscar(
     que coinciden con lo escrito («Ley 2779», «Oficio 95», «@huamanga»), en grupos."""
     if not q.strip().lstrip("@").strip() and not q.startswith("@"):
         return []
-    return await relaciones.buscar(sesion, q, contexto, ver_ocultos=usuario.rol == "administrador")
+    return await relaciones.buscar(sesion, q, contexto, ver_ocultos=usuario.rol == "administrador", usuario=usuario)
 
 
 @router.get("")
@@ -87,12 +91,25 @@ async def registrar_en_texto(
     return {"id": fila.id, "destino": destino}
 
 
+class TextoQueCita(BaseModel):
+    campos: dict = Field(default_factory=dict)
+    # El cuerpo como lo tiene el editor (TipTap) o como texto.
+    cuerpo: dict | list | str | None = None
+
+
+@router.post("/normas")
+async def normas_que_cita(datos: TextoQueCita, usuario: Usuario = Depends(usuario_actual)) -> dict:
+    """Las normas que cita lo que se está redactando, con su vigencia, su alerta y cuántos estudios, cuadernos y
+    análisis hay de cada una en Inteligencia Legislativa. Solo lee; sin ella, `disponible` es False."""
+    return await normas_citadas.de_documento(datos.campos, datos.cuerpo, usuario.id)
+
+
 # --- el informe SR y su oficio de presentación --------------------------------------------
 
 
 async def _documento(sesion: AsyncSession, documento_id: int, usuario: Usuario) -> Documento:
     doc = await sesion.get(Documento, documento_id)
-    if doc is None or (doc.oculto and usuario.rol != "administrador"):
+    if doc is None or not svc_vis.visible_para(doc, usuario):
         raise HTTPException(404, "El documento no existe.")
     return doc
 

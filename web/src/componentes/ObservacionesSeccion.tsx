@@ -18,27 +18,30 @@
  *   · `MarcaObservacion` es el botoncito de comentario que se pone junto a
  *     un campo o al título de una sección (con el conteo de pendientes);
  *     abre un globo para escribir la observación anclada ahí.
- *   · `PendientesSeccion` pinta, debajo del campo, las observaciones abiertas
- *     de esa parte, con el botón de «atendido».
+ *   · Lo pendiente de una parte se lee en su propia marca, flotando al costado
+ *     (antes iba pegado debajo del campo y estiraba el formulario).
  *   · `ConObservaciones` envuelve un campo con las dos cosas de arriba.
  *
  * La regla de quién puede observar y si eso mueve el estado sigue en el
  * servidor (`servicios/revision.py`): aquí solo se ELIGE el lugar.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
-import Alert from '@mui/material/Alert'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Badge from '@mui/material/Badge'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import IconButton from '@mui/material/IconButton'
+import ListSubheader from '@mui/material/ListSubheader'
+import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import Popover from '@mui/material/Popover'
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
 import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
+import { alpha } from '@mui/material/styles'
 import CommentOutlinedIcon from '@mui/icons-material/CommentOutlined'
 import DoneAllIcon from '@mui/icons-material/DoneAll'
+import LowPriorityIcon from '@mui/icons-material/LowPriority'
 import { ETIQUETA_ESTADO } from '../estados'
 import { api, esSinServidor } from '@qillqa/tiqsi'
 import { SE_GUARDARA, cuerpoDe, encolarEscritura, useEnEspera } from './qillqasqa/apoyo'
@@ -109,6 +112,8 @@ export interface Comentarios {
   levantar: (c: Comentario) => Promise<void>
   /** Quien observó revisa la subsanación: 'conforme' o 'pendiente' (reabre). */
   conformidad: (c: Comentario, valor: 'conforme' | 'pendiente') => Promise<void>
+  /** Lleva la observación a otra parte del documento: el ajuste a mano de lo que la IA colocó mal. */
+  mover: (c: Comentario, seccion: string) => Promise<void>
 }
 
 export const fechaCorta = (iso: string | null): string =>
@@ -205,6 +210,25 @@ export function useComentarios(
     [documentoId, recargar, alAvisar, alEstado],
   )
 
+  /** La revisión con IA acierta casi siempre con la parte, pero cuando no, hay que poder moverla: todo
+   *  automatismo lleva su ajuste a mano. No toca el texto ni al autor; solo dónde se lee. */
+  const mover = useCallback(
+    async (c: Comentario, seccion: string) => {
+      if (c.id < 0) return alAvisar?.('info', SE_GUARDARA)
+      try {
+        await api(`/api/documentos/${documentoId}/comentarios/${c.id}/seccion`, {
+          method: 'PUT',
+          body: JSON.stringify({ seccion }),
+        })
+        await recargar()
+        alAvisar?.('success', `La observación quedó en «${ETIQUETA_SECCION[seccion] ?? seccion}».`)
+      } catch (e) {
+        alAvisar?.('error', e instanceof Error ? e.message : 'No se pudo mover la observación.')
+      }
+    },
+    [documentoId, recargar, alAvisar],
+  )
+
   const conformidad = useCallback(
     async (c: Comentario, valor: 'conforme' | 'pendiente') => {
       if (c.id < 0) return alAvisar?.('info', SE_GUARDARA)
@@ -249,8 +273,8 @@ export function useComentarios(
   const pendientes = useMemo(() => listaCompleta.filter((c) => !c.resuelto), [listaCompleta])
 
   return useMemo(
-    () => ({ lista: listaCompleta, pendientes, recargar, agregar, levantar, conformidad }),
-    [listaCompleta, pendientes, recargar, agregar, levantar, conformidad],
+    () => ({ lista: listaCompleta, pendientes, recargar, agregar, levantar, conformidad, mover }),
+    [listaCompleta, pendientes, recargar, agregar, levantar, conformidad, mover],
   )
 }
 
@@ -261,37 +285,111 @@ export const ComentariosContext = createContext<Comentarios | null>(null)
 export function MarcaObservacion({
   seccion,
   sx,
+  cita,
+  zona,
 }: {
   seccion: string
   sx?: object
+  /** Lo que está resaltado en esta parte, si lo hay: la observación lo cita y queda anclada a ese tramo
+   *  (Edison, 2026-11-28: «en todos los formularios, cuando resalte me debe dar la opción de observar»). */
+  cita?: () => string
+  /** Zona cuyo paso del puntero también asoma lo pendiente: el campo entero, no solo esta marca (Edison,
+   *  2026-11-28: «cuando pase por el formulario debe mostrar la observación sin hacer clic»). */
+  zona?: React.RefObject<HTMLElement | null>
 }) {
   const com = useContext(ComentariosContext)
   const [ancla, setAncla] = useState<HTMLElement | null>(null)
+  const boton = useRef<HTMLButtonElement | null>(null)
+  // Abierta con el puntero (se cierra al salir) o FIJADA con un clic (se queda, que dentro se escribe)
+  // (Edison, 2026-11-28: «cuando pase el puntero por ahí que se abran las observaciones, sin hacer clic»).
+  const [fijada, setFijada] = useState(false)
+  const cierre = useRef(0)
   const [texto, setTexto] = useState('')
   const [tipo, setTipo] = useState('observacion')
   const [enviando, setEnviando] = useState(false)
+  useEffect(() => () => window.clearTimeout(cierre.current), [])
+  // El paso del puntero por el CAMPO asoma lo pendiente, anclado igualmente a la marca, que es donde la
+  // tarjeta se lee sin tapar lo que se escribe. Solo si hay algo que mostrar; escribir no abre nada.
+  const hayPendientes = (com?.pendientes.filter((c) => c.seccion === seccion).length ?? 0) > 0
+  useEffect(() => {
+    const el = zona?.current
+    if (!el || !hayPendientes) return
+    const entra = () => {
+      window.clearTimeout(cierre.current)
+      setAncla((previa) => previa ?? boton.current)
+    }
+    const sale = () => {
+      window.clearTimeout(cierre.current)
+      cierre.current = window.setTimeout(() => setFijada((f) => { if (!f) setAncla(null); return f }), 220)
+    }
+    el.addEventListener('mouseenter', entra)
+    el.addEventListener('mouseleave', sale)
+    return () => { el.removeEventListener('mouseenter', entra); el.removeEventListener('mouseleave', sale) }
+  }, [zona, hayPendientes])
   if (!com) return null
-  const n = com.pendientes.filter((c) => c.seccion === seccion).length
+  const propias = com.pendientes.filter((c) => c.seccion === seccion)
+  const n = propias.length
   const etiqueta = ETIQUETA_SECCION[seccion] ?? seccion
+
+  const quedarse = () => window.clearTimeout(cierre.current)
+  // Un respiro antes de cerrar: el puntero cruza el hueco entre la marca y la tarjeta sin perderla.
+  const irse = () => {
+    if (fijada) return
+    quedarse()
+    cierre.current = window.setTimeout(() => setAncla(null), 220)
+  }
+  const cerrar = () => {
+    quedarse()
+    setAncla(null)
+    setFijada(false)
+  }
+
+  const resaltado = (cita?.() ?? '').trim()
 
   const enviar = async () => {
     setEnviando(true)
-    await com.agregar(texto, tipo, seccion)
+    // Con algo resaltado, la observación lo cita: así se lee a qué tramo se refiere y, en el cuerpo, se
+    // ancla a él. Es el mismo formato que `MargenRevision` reconoce.
+    await com.agregar(resaltado ? `«${resaltado}»\n${texto}` : texto, tipo, seccion)
     setEnviando(false)
     setTexto('')
-    setAncla(null)
+    cerrar()
   }
 
   return (
     <>
-      <Tooltip title={n ? `${n} pendiente(s) en «${etiqueta}». Clic para observar esta parte.` : `Observar «${etiqueta}»`}>
+      {/* Con la tarjeta abierta NO hay globo: se tapaban el uno al otro, y lo que el globo contaba ya está
+          escrito dentro (Edison, 2026-11-28: «que no se tapen»). Un título vacío apaga el globo. */}
+      <Tooltip title={ancla !== null ? '' : resaltado ? `Observar lo resaltado en «${etiqueta}»`
+        : n ? `${n} pendiente(s) en «${etiqueta}». Clic para observar esta parte.` : `Observar «${etiqueta}»`}>
         <IconButton
+          ref={boton}
           size="small"
-          onClick={(e) => setAncla(e.currentTarget)}
+          // `data-qinti`: su aviso lo dice la compañera y no un recuadro negro, que se montaba sobre la
+          // tarjeta. Donde ella no esté (el celular, oculta, en concentración), vuelve el recuadro.
+          data-qinti=""
+          onClick={(e) => { quedarse(); setAncla(e.currentTarget); setFijada(true) }}
+          onMouseEnter={(e) => { quedarse(); if (n) setAncla(e.currentTarget) }}
+          onMouseLeave={irse}
+          onFocus={(e) => { if (n) setAncla(e.currentTarget) }}
           aria-label={`Observar ${etiqueta}`}
           sx={{ color: n ? 'warning.main' : 'text.disabled', ...sx }}
         >
-          <Badge badgeContent={n} color="warning" overlap="circular">
+          {/* La insignia tapaba doce de los dieciocho píxeles del icono (Edison, 2026-11-28: «uno está
+              encima de otro»): más pequeña, algo más afuera y con un aro del color del fondo, para que el
+              icono se siga leyendo y el número siga siendo suyo. */}
+          <Badge
+            badgeContent={n}
+            color="warning"
+            overlap="circular"
+            sx={{
+              '& .MuiBadge-badge': {
+                height: 16, minWidth: 16, px: 0.5, fontSize: 11, fontWeight: 700,
+                transform: 'translate(65%, -55%)',
+                boxShadow: (t) => `0 0 0 2px ${t.palette.background.paper}`,
+              },
+            }}
+          >
             <CommentOutlinedIcon sx={{ fontSize: 18 }} />
           </Badge>
         </IconButton>
@@ -299,14 +397,44 @@ export function MarcaObservacion({
       <Popover
         open={ancla !== null}
         anchorEl={ancla}
-        onClose={() => setAncla(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-        slotProps={{ paper: { sx: { p: 1.5, width: 360, maxWidth: '90vw' } } }}
+        onClose={cerrar}
+        // Abierta con el puntero no roba el foco ni tapa el clic de lo que hay debajo; fijada con un clic, sí
+        // atiende el ratón, que es cuando se escribe dentro.
+        disableAutoFocus={!fijada}
+        disableEnforceFocus={!fijada}
+        disableRestoreFocus={!fijada}
+        hideBackdrop={!fijada}
+        sx={fijada ? undefined : { pointerEvents: 'none' }}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+        slotProps={{ paper: {
+          onMouseEnter: quedarse,
+          onMouseLeave: irse,
+          sx: { p: 1.5, ml: 1, width: 360, maxWidth: '90vw', maxHeight: '70vh', pointerEvents: 'auto' },
+        } }}
       >
         <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 1 }}>
           Sobre «{etiqueta}»
         </Typography>
+        {/* Lo resaltado, a la vista: quien escribe ve exactamente sobre qué va a observar. */}
+        {resaltado && (
+          <Typography sx={{
+            display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden',
+            mb: 1.5, pl: 1.5, borderLeft: '3px solid', borderColor: 'warning.main',
+            fontSize: 13, lineHeight: 1.5, color: 'text.secondary',
+          }}>«{resaltado}»</Typography>
+        )}
+        {/* LO PENDIENTE DE ESTA PARTE, aquí y flotando al costado, ya no pegado debajo del campo
+            (Edison, 2026-11-28: «la observación debe estar a la derecha como la del cuerpo, flotando;
+            todas las observaciones deben ser flotantes»). Así el formulario no se estira cada vez que
+            llega una observación y se lee igual que al margen del cuerpo. */}
+        {propias.length > 0 && (
+          <Box sx={{ mb: 1.5 }}>
+            {propias.map((c) => (
+              <TarjetaComentario key={c.id} c={c} alLevantar={(x) => void com.levantar(x)} />
+            ))}
+          </Box>
+        )}
         <Stack spacing={1}>
           <TextField
             select
@@ -333,7 +461,7 @@ export function MarcaObservacion({
             }}
           />
           <Stack direction="row" spacing={1} justifyContent="flex-end">
-            <Button size="small" onClick={() => setAncla(null)}>
+            <Button size="small" onClick={cerrar}>
               Cancelar
             </Button>
             <Button
@@ -352,6 +480,29 @@ export function MarcaObservacion({
 }
 
 /** Una observación pendiente, compacta, con su botón de «atendido». */
+/**
+ * El rótulo de la etiqueta y el texto que queda debajo. «Revisión con IA: …» lleva su origen en las
+ * primeras palabras: sube al rótulo, que es donde se dice de qué va, y deja de robarle la entrada a lo
+ * que la observación realmente dice.
+ */
+export function titularComentario(texto: string, tipoNombre: string): { titulo: string; cuerpo: string; ia: boolean } {
+  const marca = texto.match(/^Revisión con IA\s*:\s*/)
+  if (!marca) return { titulo: tipoNombre || 'Observación', cuerpo: texto, ia: false }
+  const resto = texto.slice(marca[0].length).trim()
+  return { titulo: 'Revisión con IA', cuerpo: resto.charAt(0).toLocaleUpperCase('es') + resto.slice(1), ia: true }
+}
+
+/**
+ * UNA OBSERVACIÓN, con la forma de las etiquetas del documento (Edison, 2026-11-28: «quiero que esta
+ * tarjeta de observación sea tipo etiqueta visualmente», «todas las observaciones, sean de la IA o
+ * manuales, deben tener el mismo formato»): tinte tenue del tono sobre papel opaco, punto de color,
+ * rótulo breve, el texto y, al pie, quién y cuándo.
+ *
+ * Antes era un `Alert`: su marco y su icono de admiración competían con el texto, el tipo y el autor se
+ * leían como un pie de página y el rótulo «Revisión con IA:» se comía la primera línea de lo observado.
+ * La pinta esta función y nadie más, para que la observación se vea igual junto al campo, en el panel de
+ * seguimiento, en el modo Word y al margen del editor.
+ */
 export function TarjetaComentario({
   c,
   alLevantar,
@@ -361,41 +512,65 @@ export function TarjetaComentario({
   alLevantar?: (c: Comentario) => void
   conSeccion?: boolean
 }) {
+  const com = useContext(ComentariosContext)
+  const [menu, setMenu] = useState<HTMLElement | null>(null)
+  const { titulo, cuerpo, ia } = titularComentario(c.texto, c.tipo_nombre)
+  // La de la IA se distingue por el tono, no por la forma: azul la automática, arena la de una persona.
+  const clave = ia || c.tipo !== 'observacion' ? 'info' : 'warning'
   return (
-    <Alert
-      severity={c.tipo === 'observacion' ? 'warning' : 'info'}
-      sx={{ mb: 0.75, py: 0, '& .MuiAlert-message': { py: 0.5 } }}
-      action={
-        alLevantar && (
+    <Box
+      sx={{
+        p: 1.5,
+        mb: 0.75,
+        borderRadius: 2.5,
+        bgcolor: 'background.paper',
+        backgroundImage: (t) => {
+          const tinte = alpha(t.palette[clave].main, 0.1)
+          return `linear-gradient(${tinte}, ${tinte})`
+        },
+      }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75 }}>
+        <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: `${clave}.main`, flexShrink: 0 }} />
+        <Typography sx={{ flex: 1, minWidth: 0, fontSize: 11, fontWeight: 600, letterSpacing: 0.1, color: `${clave}.main` }}>
+          {titulo}
+          {conSeccion && c.seccion_nombre ? ` · ${c.seccion_nombre}` : ''}
+        </Typography>
+        {/* EL AJUSTE A MANO de lo que la IA colocó mal (Edison, 2026-11-28: «deben estar en su formulario
+            correspondiente»). El prompt ya exige acertar la parte, pero lo automático lleva siempre su
+            corrección, y las observaciones ya guardadas no se recolocan solas. */}
+        {com?.mover && !c.resuelto && (
+          <Tooltip title="Llevar esta observación a la parte del documento que le corresponde">
+            <IconButton size="small" sx={{ m: -0.5 }} aria-label="Mover a otra parte del documento"
+              onClick={(e) => setMenu(e.currentTarget)}>
+              <LowPriorityIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        )}
+        {alLevantar && (
           <Tooltip title="Marcar como subsanada: avisa a quien observó para que revise la nueva versión">
-            <IconButton size="small" onClick={() => alLevantar(c)}>
+            <IconButton size="small" sx={{ m: -0.5 }} aria-label="Marcar como subsanada" onClick={() => alLevantar(c)}>
               <DoneAllIcon fontSize="small" />
             </IconButton>
           </Tooltip>
-        )
-      }
-    >
-      <Typography variant="body2">{c.texto}</Typography>
-      <Typography variant="caption" color="text.secondary">
-        {c.tipo_nombre}
-        {conSeccion && c.seccion ? ` sobre «${c.seccion_nombre}»` : ''} de {c.autor}
+        )}
+        <Menu anchorEl={menu} open={menu !== null} onClose={() => setMenu(null)}>
+          <ListSubheader sx={{ lineHeight: '28px', fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            Mover a
+          </ListSubheader>
+          {Object.entries(ETIQUETA_SECCION).map(([valor, nombre]) => (
+            <MenuItem key={valor || 'general'} dense selected={valor === (c.seccion || '')}
+              onClick={() => { setMenu(null); if (valor !== (c.seccion || '')) void com?.mover(c, valor) }}>
+              {nombre}
+            </MenuItem>
+          ))}
+        </Menu>
+      </Box>
+      <Typography sx={{ fontSize: 14, lineHeight: 1.55 }}>{cuerpo}</Typography>
+      <Typography sx={{ mt: 0.75, fontSize: 11, color: 'text.secondary' }}>
+        {c.autor}
         {c.dirigido_a ? ` para ${c.dirigido_a}` : ''} · {fechaCorta(c.creado_en)}
       </Typography>
-    </Alert>
-  )
-}
-
-/** Las observaciones abiertas de una parte, debajo del campo. */
-export function PendientesSeccion({ seccion }: { seccion: string }) {
-  const com = useContext(ComentariosContext)
-  if (!com) return null
-  const propias = com.pendientes.filter((c) => c.seccion === seccion)
-  if (propias.length === 0) return null
-  return (
-    <Box sx={{ mt: 0.5 }}>
-      {propias.map((c) => (
-        <TarjetaComentario key={c.id} c={c} alLevantar={(x) => void com.levantar(x)} />
-      ))}
     </Box>
   )
 }
@@ -430,9 +605,27 @@ export function Canal({ children, sx }: { children: React.ReactNode; sx?: object
 }
 
 /**
- * Envuelve un campo del formulario: el botón de observar (y, si lo hay, el
- * de formato) en el canal derecho, y las pendientes debajo. Sin contexto
- * devuelve el campo tal cual.
+ * Lo que está RESALTADO dentro de un trozo de página. En un `<input>` o un `<textarea>` la selección no
+ * sale en `window.getSelection()`, hay que leerla del propio campo; fuera de ellos, sí. Pura salvo por
+ * mirar el DOM. Es lo que permite observar sobre lo resaltado desde cualquier campo del formulario.
+ */
+function resaltadoEn(raiz: HTMLElement): string {
+  const activo = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null
+  if (activo && raiz.contains(activo) && typeof activo.selectionStart === 'number' && activo.selectionEnd !== null
+    && activo.selectionEnd > (activo.selectionStart ?? 0)) {
+    return activo.value.slice(activo.selectionStart ?? 0, activo.selectionEnd).trim()
+  }
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return ''
+  return raiz.contains(sel.anchorNode) && raiz.contains(sel.focusNode) ? sel.toString().trim() : ''
+}
+
+/**
+ * Envuelve un campo del formulario: el botón de observar (y, si lo hay, el de formato) en el canal
+ * derecho. Lo pendiente se lee en la marca, flotando al costado. Sin contexto devuelve el campo tal cual.
+ *
+ * Si hay texto resaltado dentro del campo, la marca observa SOBRE ESE TRAMO y lo cita (Edison,
+ * 2026-11-28: «en todos los formularios, cuando resalte me debe dar la opción de observar»).
  */
 export function ConObservaciones({
   seccion,
@@ -445,17 +638,27 @@ export function ConObservaciones({
   extra?: React.ReactNode
 }) {
   const com = useContext(ComentariosContext)
+  const campo = useRef<HTMLDivElement>(null)
+  // Lo resaltado se GUARDA al resaltarlo, no se relee al pintar: al abrir la tarjeta el foco deja el campo
+  // y la selección se pierde, así que leerla entonces daría vacío. Se mira al soltar el ratón o el teclado,
+  // no en cada render, que un campo se escribe sin parar. Dura hasta que se resalte otra cosa ahí.
+  const [resaltado, setResaltado] = useState('')
+  const mirar = () => {
+    const ahora = campo.current ? resaltadoEn(campo.current) : ''
+    setResaltado((antes) => (antes === ahora ? antes : ahora))
+  }
   if (!com) return <>{children}</>
   return (
     <Box>
       <Box sx={{ display: 'flex', alignItems: 'flex-start' }}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+        <Box ref={campo} onMouseUp={mirar} onKeyUp={mirar} onSelect={mirar} sx={{ flex: 1, minWidth: 0 }}>
+          {children}
+        </Box>
         <Canal sx={{ mt: 1.25 }}>
           {extra}
-          <MarcaObservacion seccion={seccion} />
+          <MarcaObservacion seccion={seccion} zona={campo} cita={resaltado ? () => resaltado : undefined} />
         </Canal>
       </Box>
-      <PendientesSeccion seccion={seccion} />
     </Box>
   )
 }
@@ -489,7 +692,6 @@ export function TituloSeccion({
       >
         {children}
       </Titulo>
-      <PendientesSeccion seccion={seccion} />
     </Box>
   )
 }

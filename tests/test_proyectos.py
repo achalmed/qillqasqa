@@ -31,9 +31,20 @@ def test_menciones():
 
 def test_avance_y_codigo():
     a = r.avance(["hecha", "en_curso", "omitida"], [("aprobada", True), ("borrador", True), ("borrador", False)], ["hecha", "por_hacer"])
-    assert a == {"fases_hechas": 1, "fases_total": 2, "partes_aprobadas": 1, "partes_total": 2, "tareas_abiertas": 1}
+    assert a == {"fases_hechas": 1, "fases_total": 2, "partes_aprobadas": 1, "partes_total": 2, "tareas_abiertas": 1,
+                 "partes_en_uso": 2, "partes_escritas": 1, "partes_listas": 1, "texto": 50}
     assert r.codigo_siguiente("PL", 2026, ["PL-2026-001", "PL-2026-007", "PL-2025-010"]) == "PL-2026-008"
     assert r.codigo_siguiente("PL", 2027, []) == "PL-2027-001"
+
+
+def test_avance_del_texto_cuenta_lo_escrito():
+    # 2026-11-18: PL-2026-007 con sus 18 partes escritas y ninguna aprobada decía «0 %».
+    escritas = [("borrador", True, True), ("borrador", True, True)] + [("borrador", False, True)] * 16 + [("borrador", False, False)] * 3
+    a = r.avance([], escritas, [])
+    assert (a["partes_en_uso"], a["partes_escritas"], a["partes_listas"], a["texto"]) == (18, 18, 0, 50)
+    todas = r.avance([], [("aprobada", True, True)] * 2 + [("aprobada", False, True)] * 16, [])
+    assert todas["texto"] == 100
+    assert r.avance([], [("borrador", True, False), ("borrador", True, False)], [])["texto"] == 0
 
 
 def test_plantillas_coherentes():

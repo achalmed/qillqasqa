@@ -4,9 +4,9 @@ Un solo lugar define QUÉ transiciones son válidas y QUIÉN puede
 hacerlas. La API valida contra esta matriz; el frontend pide las
 transiciones permitidas para pintar solo los botones que aplican.
 
-Nota (Fase 2): hoy todas las cuentas son 'administrador' (admin/admin),
-que puede todo. La matriz por rol queda lista para cuando existan
-cuentas personales de secretaria, asesor y diputado.
+Numerar (generar el oficial) no es una transición de la matriz: lo pide
+cualquiera del equipo por /generar (`puede_numerar`, 2026-11-14); el
+invitado solo lee.
 """
 
 # Estados del ciclo de vida (orden lógico).
@@ -101,9 +101,15 @@ def transiciones_para(origen: str, rol: str) -> list[str]:
     ]
 
 
-def puede_aprobar(rol: str) -> bool:
-    """Aprobar (= numerar oficialmente) vía /generar."""
-    return rol in _ROLES_DIPUTADO
+def puede_numerar(usuario_o_rol) -> bool:
+    """¿Genera el documento oficial (número por /generar) y escribe su contenido?
+
+    Todo el equipo de la entidad, no solo el diputado o el administrador (Edison 2026-11-14: «que TODO usuario del
+    equipo pueda generar el documento oficial y numerarlo»). El invitado no: es una cuenta de solo lectura. La
+    numeración sigue siendo la del contador transaccional de /generar; esto solo dice QUIÉN puede pedirla.
+    """
+    rol = getattr(usuario_o_rol, "rol", usuario_o_rol)
+    return bool(rol) and rol != "invitado"
 
 
 def ve_autoria(usuario_o_rol) -> bool:

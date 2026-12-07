@@ -24,7 +24,6 @@ import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
 import Dialog from '@mui/material/Dialog'
-import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
 import DialogTitle from '@mui/material/DialogTitle'
 import Divider from '@mui/material/Divider'
@@ -44,6 +43,7 @@ import SearchIcon from '@mui/icons-material/Search'
 import UndoIcon from '@mui/icons-material/Undo'
 import RedoIcon from '@mui/icons-material/Redo'
 import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined'
+import TranslateIcon from '@mui/icons-material/Translate'
 import SpellcheckIcon from '@mui/icons-material/Spellcheck'
 import FormatPaintOutlinedIcon from '@mui/icons-material/FormatPaintOutlined'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
@@ -82,6 +82,8 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight'
 import CheckIcon from '@mui/icons-material/Check'
 import NotesIcon from '@mui/icons-material/Notes'
 import TableChartIcon from '@mui/icons-material/TableChart'
+import { BarraTabla, ManijasTabla } from '@qillqa/tiqsi/hoja/editor'
+import { textoATabla } from '@qillqa/tiqsi/hoja'
 import InsertPageBreakIcon from '@mui/icons-material/InsertPageBreak'
 import FindReplaceIcon from '@mui/icons-material/FindReplace'
 import StrikethroughSIcon from '@mui/icons-material/StrikethroughS'
@@ -103,11 +105,12 @@ import TitleIcon from '@mui/icons-material/Title'
 import SortByAlphaIcon from '@mui/icons-material/SortByAlpha'
 import TrackChangesIcon from '@mui/icons-material/TrackChanges'
 import { Boton, editorVivo, lista, ponerEnlace, useHerramientasEditor } from '../BarraFormato'
-import type { SangriaTipo } from '../../extensiones/SangriaParrafo'
+import MenuFlotante from '../MenuFlotante'
+import { TIPOS_SANGRIA } from '../../extensiones/SangriaParrafo'
 import { COLORES_TEXTO } from '../../extensiones/ColorTexto'
 import { ETIQUETA_ESTADO, sxEstado } from '../../estados'
 import { ESTILOS_PARRAFO, fechaLarga } from './modelo'
-import { INTERLINEADOS, SEPARADOR, TAMANOS, ZOOMS, buscarEnMenus, leerOrtografia, pasoTamano, type ItemMenu, type MenuDef } from './menus'
+import { INTERLINEADOS, SEPARADOR, TAMANOS, ZOOMS, aplicarIdioma, buscarEnMenus, leerIdioma, leerOrtografia, pasoTamano, type ItemMenu, type MenuDef } from './menus'
 import { PALETA } from '@qillqa/tiqsi'
 
 /** El tamaño de letra y el interlineado de la sección activa (campos del PDF); sin esto, la plantilla manda. */
@@ -179,7 +182,7 @@ function Desplegable({ etiqueta, icono, titulo, items, deshabilitado = false, an
     <>
       <Tooltip title={titulo} disableInteractive>
         <span>
-          <Button size="small" color="inherit" disabled={deshabilitado} onClick={(e) => setAncla(e.currentTarget)} aria-label={titulo} sx={{ minWidth: ancho ?? 0, px: 0.5, py: 0.25, fontSize: 13.5, fontWeight: 400, textTransform: 'none', whiteSpace: 'nowrap', color: 'text.primary', justifyContent: 'space-between', gap: 0.25 }}>
+          <Button size="small" color="inherit" disabled={deshabilitado} onClick={(e) => setAncla(e.currentTarget)} aria-label={titulo} sx={{ minWidth: ancho ?? 0, px: 0.5, py: 0.25, fontSize: 14, fontWeight: 400, textTransform: 'none', whiteSpace: 'nowrap', color: 'text.primary', justifyContent: 'space-between', gap: 0.25 }}>
             {icono}
             {etiqueta && <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{etiqueta}</Box>}
             <ArrowDropDownIcon fontSize="small" sx={{ ml: -0.25, color: 'text.secondary' }} />
@@ -201,7 +204,7 @@ function BuscarMenus({ menus, angosta }: { menus: MenuDef[]; angosta: boolean })
   return (
     <>
       <Tooltip title="Buscar en los menús (Alt+/)" disableInteractive>
-        <Button size="small" color="inherit" onClick={(e) => setAncla(e.currentTarget)} aria-label="Buscar en los menús" sx={{ minWidth: 0, px: 0.75, py: 0.25, gap: 0.5, textTransform: 'none', fontWeight: 400, color: 'text.secondary', fontSize: 13.5 }}>
+        <Button size="small" color="inherit" onClick={(e) => setAncla(e.currentTarget)} aria-label="Buscar en los menús" sx={{ minWidth: 0, px: 0.75, py: 0.25, gap: 0.5, textTransform: 'none', fontWeight: 400, color: 'text.secondary', fontSize: 14 }}>
           <SearchIcon fontSize="small" />
           {!angosta && 'Menús'}
         </Button>
@@ -213,7 +216,7 @@ function BuscarMenus({ menus, angosta }: { menus: MenuDef[]; angosta: boolean })
           {resultados.map((r) => (
             <ListItemButton key={r.ruta} onClick={() => ejecutar(r.item.accion)}>
               {r.item.icono && <ListItemIcon sx={{ minWidth: 32 }}>{r.item.icono}</ListItemIcon>}
-              <ListItemText primary={r.item.texto} secondary={r.ruta} secondaryTypographyProps={{ noWrap: true, fontSize: 11.5 }} />
+              <ListItemText primary={r.item.texto} secondary={r.ruta} secondaryTypographyProps={{ noWrap: true, fontSize: 12 }} />
             </ListItemButton>
           ))}
         </List>
@@ -271,12 +274,13 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
   const [atajos, setAtajos] = useState(false)
   const [nota, setNota] = useState<string | null>(null)
   const [ocultas, setOcultas] = useState(() => { try { return localStorage.getItem('qillqa_word_menus') === 'no' } catch { return false } })
-  // El corrector del navegador: se apaga y se prende para todos los editores (se recuerda).
+  // El corrector de Qillqa: se apaga y se prende para todos los editores (se recuerda). El del navegador queda
+  // apagado mientras el nuestro marca; si el servidor no tuviera Hunspell, useEditorWord devuelve el del navegador.
   const [ortografia, setOrtografia] = useState(leerOrtografia)
+  const [idioma, setIdioma] = useState(leerIdioma)
   useEffect(() => {
     if (!editor) return
-    editor.view.dom.spellcheck = ortografia
-    editor.view.dom.setAttribute('spellcheck', ortografia ? 'true' : 'false')
+    editor.commands.ponerOrtografia(ortografia)
   }, [editor, ortografia])
   // Modo «Vista»: el editor se cierra y se recuerda cómo estaba para volver.
   const vista = useRef<{ editor: Editor; antes: boolean } | null>(null)
@@ -338,8 +342,8 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
   const alineaciones: ItemMenu[] = ([['justify', 'Justificar (normal)'], ['left', 'Alinear a la izquierda'], ['center', 'Centrar'], ['right', 'Alinear a la derecha']] as const).map(([v, t]) => ({
     texto: t, icono: ICONO_ALINEACION[v], activo: est?.alineacion === v, deshabilitado: !hay, accion: puede((x) => x.chain().focus().setTextAlign(v).run()),
   }))
-  const sangrias: ItemMenu[] = (['completa', 'primera', 'francesa'] as SangriaTipo[]).map((tipo) => ({
-    texto: { completa: 'Sangría de bloque (todo el párrafo)', primera: 'Sangría de primera línea', francesa: 'Sangría francesa (colgante)' }[tipo], activo: est?.tipoSangria === tipo, deshabilitado: !hay,
+  const sangrias: ItemMenu[] = TIPOS_SANGRIA.map(([tipo, nombre]) => ({
+    texto: nombre, activo: est?.tipoSangria === tipo, deshabilitado: !hay,
     accion: puede((x) => x.chain().focus().fijarTipoSangria(tipo).run()),
   }))
   const interlineados: ItemMenu[] = INTERLINEADOS.map((i) => ({ texto: i.etiqueta, activo: (formato?.interlineado || '1') === i.valor, deshabilitado: !formato, accion: () => formato?.alInterlineado(i.valor === '1' ? '' : i.valor) }))
@@ -384,6 +388,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
     { clave: 'insertar', titulo: 'Insertar', items: [
       { texto: 'Imagen', icono: <ImageOutlinedIcon fontSize="small" />, deshabilitado: !imagen, accion: imagen ? () => document.querySelector<HTMLButtonElement>('[aria-label="Insertar fotografía"]')?.click() : undefined },
       { texto: 'Tabla (3 × 3)', icono: <TableChartIcon fontSize="small" />, deshabilitado: !hay || est?.tabla, accion: puede((x) => x.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()) },
+      { texto: 'Convertir el texto seleccionado en tabla', icono: <TableChartIcon fontSize="small" />, deshabilitado: !hay || est?.tabla, accion: puede((x) => { const r = textoATabla(x); if (r) aviso('info', r) }) },
       { texto: 'Enlace', icono: <InsertLinkIcon fontSize="small" />, deshabilitado: !hay, accion: puede((x) => void ponerEnlace(x)) },
       { texto: 'Nota al pie', icono: <NotesIcon fontSize="small" />, deshabilitado: !hay, accion: h.abrirNota },
       { texto: 'Comentario', icono: <AddCommentOutlinedIcon fontSize="small" />, deshabilitado: !alComentar, accion: alComentar },
@@ -421,12 +426,20 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
     ] },
     { clave: 'herramientas', titulo: 'Herramientas', items: [
       { texto: 'Ortografía (corrector del navegador)', icono: <SpellcheckIcon fontSize="small" />, activo: ortografia, accion: () => { setOrtografia((v) => { try { localStorage.setItem('qillqa_ortografia', v ? 'no' : 'si') } catch { /* sin almacenamiento */ } return !v }) } },
+      { texto: `Idioma del texto: ${idioma === 'es' ? 'español' : 'inglés'}`, icono: <TranslateIcon fontSize="small" />, hijos: [
+        { texto: 'Español', activo: idioma === 'es', accion: () => { aplicarIdioma('es', true); setIdioma('es') } },
+        { texto: 'Inglés', activo: idioma === 'en', accion: () => { aplicarIdioma('en', true); setIdioma('en') } },
+      ] },
       { texto: 'Contar palabras', icono: <TextFieldsIcon fontSize="small" />, deshabilitado: !hay, accion: () => setContar(true) },
       SEPARADOR,
       { texto: 'Sugerir cambios (modo sugerencias)', icono: <TrackChangesIcon fontSize="small" />, activo: modo === 'sugerir', deshabilitado: !hay, accion: () => ponerModo(modo === 'sugerir' ? 'edicion' : 'sugerir') },
       { texto: `Sugerencias pendientes${est?.cambios ? ` (${est.cambios})` : ''}`, icono: <RateReviewOutlinedIcon fontSize="small" />, deshabilitado: !hay, accion: h.abrirCambios },
       SEPARADOR,
-      { texto: 'Ordenar texto pegado de Word', icono: <AutoFixHighIcon fontSize="small" />, deshabilitado: !est?.editable, accion: () => h.ordenar() },
+      // El formato de las listas escritas: lo hace solo al terminar cada línea, y aquí está su control a mano
+      // y el interruptor que lo apaga (2026-12-02; antes era una franja sobre el texto).
+      { texto: 'Dar formato a las listas escritas («1.», «1.1.», «I.», viñetas)', icono: <AutoFixHighIcon fontSize="small" />, deshabilitado: !est?.editable, accion: () => { h.formatearListas() } },
+      { texto: 'Darlo automáticamente al terminar cada línea', icono: <AutoFixHighIcon fontSize="small" />, activo: h.autoListas, accion: h.alternarAutoListas },
+      { texto: 'Ordenar todo lo pegado de Word (notas, listas, vacíos)', icono: <AutoFixHighIcon fontSize="small" />, deshabilitado: !est?.editable, accion: () => h.ordenar() },
       ...(herramientas.length ? [SEPARADOR, ...herramientas] : []),
     ] },
     { clave: 'ayuda', titulo: 'Ayuda', items: [
@@ -451,16 +464,25 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
           <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0.75, md: 1.25 }, px: { xs: 1, md: 1.5 }, pt: { xs: 0.75, md: 1 } }}>
             <Box sx={{ color: 'text.primary', display: 'flex', flexShrink: 0 }}>{icono ?? <DescriptionOutlinedIcon sx={{ fontSize: { xs: 28, md: 36 } }} />}</Box>
             <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography noWrap component="h2" sx={{ fontSize: { xs: 15.5, md: 18 }, fontWeight: 400, lineHeight: 1.25, color: documento ? 'text.primary' : 'text.secondary' }}>
+              <Typography noWrap component="h2" sx={{ fontSize: { xs: 16, md: 20 }, fontWeight: 400, lineHeight: 1.25, color: documento ? 'text.primary' : 'text.secondary' }}>
                 {documento ? documento.titulo : 'Sin documento activo'}
               </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0, mt: 0.25 }}>
                 {documento?.rotulo && !angosta && <Typography variant="caption" noWrap sx={{ color: 'text.secondary' }}>{documento.rotulo}</Typography>}
-                {estadoDoc && <Chip size="small" label={ETIQUETA_ESTADO[estadoDoc] ?? estadoDoc} sx={{ height: 18, fontSize: 10.5, ...sxEstado(estadoDoc) }} />}
+                {estadoDoc && <Chip size="small" label={ETIQUETA_ESTADO[estadoDoc] ?? estadoDoc} sx={{ height: 18, fontSize: 11, ...sxEstado(estadoDoc) }} />}
                 {documento && !documento.cargando && (
                   <Typography variant="caption" noWrap sx={{ color: documento.sucio ? 'warning.main' : 'text.secondary' }}>
                     {documento.sucio ? 'Sin guardar' : 'Guardado'}{hay && !angosta ? ` · ${palabras.toLocaleString('es-PE')} palabra${palabras === 1 ? '' : 's'}` : ''}
                   </Typography>
+                )}
+                {/* Lo que queda por ordenar y no se hace solo: aquí, tenue, y no en una franja encima del
+                    texto (Edison, 2026-12-02: «ocupa espacio y distrae»). Un clic lo ordena. */}
+                {h.pendiente?.resumen && (
+                  <Tooltip title={`${h.pendiente.frase} Ctrl+Z lo deshace.`} disableInteractive>
+                    <Typography variant="caption" noWrap onClick={() => h.ordenar()} sx={{ color: 'text.secondary', cursor: 'pointer' }}>
+                      · {h.pendiente.resumen}
+                    </Typography>
+                  </Tooltip>
                 )}
               </Box>
             </Box>
@@ -564,7 +586,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
         )}
         <Tooltip title="Modo: Edición, Sugerencias (lo escrito queda para aceptar o rechazar) o Vista (solo lectura)" disableInteractive>
           <span>
-            <Button size="small" color="inherit" disabled={!hay} onClick={(e) => setModoAncla(e.currentTarget)} startIcon={iconoModo} endIcon={<ArrowDropDownIcon fontSize="small" />} aria-label="Modo" sx={{ textTransform: 'none', fontWeight: 400, fontSize: 13.5, color: modo === 'sugerir' ? PALETA.exito : 'text.primary', bgcolor: 'background.paper', borderRadius: 20, px: 1.25, py: 0.25, whiteSpace: 'nowrap', '& .MuiButton-startIcon': { mr: compacta ? 0 : 0.5 } }}>
+            <Button size="small" color="inherit" disabled={!hay} onClick={(e) => setModoAncla(e.currentTarget)} startIcon={iconoModo} endIcon={<ArrowDropDownIcon fontSize="small" />} aria-label="Modo" sx={{ textTransform: 'none', fontWeight: 400, fontSize: 14, color: modo === 'sugerir' ? PALETA.exito : 'text.primary', bgcolor: 'background.paper', borderRadius: 20, px: 1.25, py: 0.25, whiteSpace: 'nowrap', '& .MuiButton-startIcon': { mr: compacta ? 0 : 0.5 } }}>
               {!compacta && nombreModo}
             </Button>
           </span>
@@ -576,8 +598,15 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
           </IconButton>
         </Tooltip>
       </Box>
-      {h.avisoWord && <Box sx={{ px: { xs: 1, md: 1.5 }, pb: 1 }}>{h.avisoWord}</Box>}
+      {/* La tabla como hoja de cálculo (2026-11-12): con el cursor en una tabla, su barra (fórmulas y menús) y sus manijas. */}
+      {editorVivo(editor) && editor.isEditable && <Box sx={{ px: { xs: 1, md: 1.5 }, pb: 0.5, display: 'flex', flexWrap: 'wrap' }}><BarraTabla editor={editor} /></Box>}
+      {editorVivo(editor) && <ManijasTabla editor={editor} />}
       <Box sx={{ px: { xs: 1, md: 1.5 } }}>{h.dialogos}</Box>
+      {/* Junto al texto (2026-10-22): la barrita al seleccionar (con «Comentar») y el «+» de las líneas vacías. */}
+      {editorVivo(editor) && editor.isEditable && (
+        <MenuFlotante editor={editor} nivelTitulo={2} conTitulo alEnlace={() => void ponerEnlace(editor)} alNota={h.abrirNota}
+          alLista={(t) => lista(editor, t)} alComentar={alComentar} />
+      )}
       <Dialog open={contar} onClose={() => setContar(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Contar palabras</DialogTitle>
         <DialogContent dividers>
@@ -585,7 +614,6 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
           <Typography variant="body2">Caracteres: <b>{(extra?.caracteres ?? 0).toLocaleString('es-PE')}</b></Typography>
           <Typography variant="caption" color="text.secondary">Las notas al pie no cuentan. Es la sección activa.</Typography>
         </DialogContent>
-        <DialogActions><Button onClick={() => setContar(false)}>Cerrar</Button></DialogActions>
       </Dialog>
       <Dialog open={atajos} onClose={() => setAtajos(false)} maxWidth="xs" fullWidth>
         <DialogTitle>Atajos de teclado</DialogTitle>
@@ -597,7 +625,6 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
             </Box>
           ))}
         </DialogContent>
-        <DialogActions><Button onClick={() => setAtajos(false)}>Cerrar</Button></DialogActions>
       </Dialog>
       <Snackbar open={nota !== null} autoHideDuration={5000} onClose={() => setNota(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity="info" onClose={() => setNota(null)}>{nota}</Alert>

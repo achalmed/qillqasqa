@@ -185,7 +185,7 @@ export function ArmarExpediente({
   // La ventana «Qué entra en el expediente» (2026-10-18): cada pieza con su casilla.
   const [eligiendo, setEligiendo] = useState(false)
   const [marcadas, setMarcadas] = useState<Set<number>>(new Set())
-  const cargos = piezas.filter((p) => p.categoria === 'recepcion').sort((a, b) => a.id - b.id)
+  const cargos = piezas.filter((p) => p.categoria === 'recepcion' || p.categoria === 'recepcion_copia').sort((a, b) => a.id - b.id)
   const respuestas = piezas.filter((p) => p.categoria === 'respuesta').sort((a, b) => a.id - b.id)
   const esPdf = (p: Pieza) => /\.pdf$/i.test(p.nombre)
   const abrir = () => {
@@ -264,11 +264,11 @@ export function ArmarExpediente({
         </Button>
       </Box>
       {e.existe && e.desactualizado && (
-        <Alert severity="warning" sx={{ mt: 0.75, py: 0, fontSize: 12.5 }}>
+        <Alert severity="warning" sx={{ mt: 0.75, py: 0, fontSize: 13 }}>
           {avisoDesactualizado(e)} No lo envíe ni lo registre así.
         </Alert>
       )}
-      <Box component="ol" sx={{ m: 0, mt: 0.75, pl: 4.5, fontSize: 12.5, color: 'text.secondary', '& li': { py: 0.1 } }}>
+      <Box component="ol" sx={{ m: 0, mt: 0.75, pl: 4.5, fontSize: 13, color: 'text.secondary', '& li': { py: 0.1 } }}>
         <li>
           Documento {firmado ? 'firmado' : (
             <Box component="span" sx={{ color: 'warning.main' }}>
@@ -279,7 +279,7 @@ export function ArmarExpediente({
         {/* Armado: lo que lleva; sin armar, lo que entraría de fábrica. */}
         {(e.existe && e.piezas ? e.piezas.map((x) => ({ id: x.id, texto: x.etiqueta })) : entran.map((p) => ({ id: p.id, texto: nombre(p) }))).map((x) => {
           const cat = piezas.find((p) => p.id === x.id)?.categoria
-          return <li key={x.id}>{cat === 'recepcion' ? 'Cargo' : cat === 'respuesta' ? 'Respuesta' : 'Adjunto'}: {x.texto}</li>
+          return <li key={x.id}>{cat === 'recepcion' ? 'Cargo' : cat === 'recepcion_copia' ? 'Cargo de copia' : cat === 'respuesta' ? 'Respuesta' : 'Adjunto'}: {x.texto}</li>
         })}
       </Box>
       <Dialog open={eligiendo} onClose={() => setEligiendo(false)} fullWidth maxWidth="xs" fullScreen={celular}>

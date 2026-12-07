@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from qillqasqa.config import config
 from qillqasqa.latex.generador import numero_completo
 from qillqasqa.modelos import Documento
+from qillqasqa.servicios import emisores, personal
 from qillqasqa.tipos import tipo_config
 
 _SQL_SIGUIENTE = text(
@@ -54,6 +55,22 @@ def tipodoc(doc: Documento) -> str:
     return tipo_config(doc.tipo)["tipodoc"]
 
 
+def cfg_de(doc: Documento) -> dict:
+    """La configuración del tipo con la identidad de quien emite (servicios/emisores.py): la serie del documento y,
+    si el emisor las declara, sus siglas y la forma de su número."""
+    if personal.es_personal(doc):
+        # El espacio personal (2026-11-18): su serie propia (PSOL…), su año y sin siglas; nunca un emisor.
+        cfg = dict(tipo_config(doc.tipo), **personal.identidad_numero())
+        cfg.update(serie=doc.serie, periodo=doc.periodo, sin_siglas=True, emisor_id=None)
+        return cfg
+    return emisores.cfg_documento(tipo_config(doc.tipo), getattr(doc, "emisor_id", None), doc.serie)
+
+
+def _congelar(doc: Documento) -> None:
+    """Guarda el número tal como se imprime al numerar: editar después el emisor no lo cambia (2026-10-29)."""
+    doc.numero_impreso = numero_completo(doc.numero, doc.periodo, config.siglas, tipodoc(doc), cfg_de(doc))
+
+
 def numero_mostrado(doc: Documento) -> str:
     """Los heredados conservan su numeración impresa original (p. ej.
     «Oficio Múltiple N°0001-…» o «Oficio S/N-ABC-2026-L»)."""
@@ -61,10 +78,19 @@ def numero_mostrado(doc: Documento) -> str:
         original = doc.campos.get("numero_completo_original")
         if original:
             return original
-    return numero_completo(
-        doc.numero, doc.periodo, config.siglas, tipodoc(doc),
-        tipo_config(doc.tipo),
-    )
+    if doc.numero is not None and getattr(doc, "numero_impreso", None):
+        return doc.numero_impreso
+    return numero_completo(doc.numero, doc.periodo, config.siglas, tipodoc(doc), cfg_de(doc))
+
+
+async def numero_siguiente(sesion: AsyncSession, doc: Documento) -> str:
+    """El número que recibiría AHORA el documento, para mostrarlo antes de numerar (2026-10-26). Solo lee y sin
+    bloqueo: es un aviso, no una reserva; el que vale lo da `asignar_siguiente` al generar."""
+    ultimo = (await sesion.execute(
+        text("SELECT ultimo FROM contadores WHERE despacho_id = :despacho AND serie = :serie AND periodo = :periodo"),
+        {"despacho": doc.despacho_id, "serie": doc.serie, "periodo": doc.periodo},
+    )).scalar()
+    return numero_completo((ultimo or 0) + 1, doc.periodo, config.siglas, tipodoc(doc), cfg_de(doc))
 
 
 def numero_de(doc: Documento) -> str:
@@ -75,12 +101,15 @@ def numero_de(doc: Documento) -> str:
 
 
 async def asignar_siguiente(sesion: AsyncSession, doc: Documento) -> int:
-    """Toma el siguiente número de la serie del documento (transaccional)."""
+    """Toma el siguiente número de la serie del documento (transaccional) y deja en el documento el número impreso."""
     resultado = await sesion.execute(
         _SQL_SIGUIENTE,
         {"despacho": doc.despacho_id, "serie": doc.serie, "periodo": doc.periodo},
     )
-    return resultado.scalar_one()
+    numero = resultado.scalar_one()
+    doc.numero = numero
+    _congelar(doc)
+    return numero
 
 
 _SQL_BLOQUEAR = text(
@@ -148,6 +177,8 @@ async def asignar_declarado(sesion: AsyncSession, doc: Documento, numero: int) -
     if numero != ultimo + 1:
         raise NumeroNoConsecutivo(doc.serie, numero, ultimo)
     await sesion.execute(_SQL_FIJAR, {**parametros, "numero": numero, "ultimo": ultimo})
+    doc.numero = numero
+    _congelar(doc)
 
 
 _SQL_RECONCILIAR = text(

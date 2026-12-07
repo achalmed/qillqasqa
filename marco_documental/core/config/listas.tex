@@ -16,6 +16,9 @@
 %% 2pt fijo que no seguía al ajuste. enumitem evalúa la clave al abrir cada
 %% lista, así que toma el \parskip vigente. topsep=0pt: LaTeX ya pone el
 %% \parskip antes y después de la lista; con topsep=\parskip se duplicaba.
+%% align=left (Edison 2026-11-28): enumitem alinea las etiquetas a la DERECHA por omision, asi
+%% que en una lista romana la «I.» quedaba mas adentro que la «II.» y no arrancaban parejas. A la
+%% izquierda todas empiezan en el mismo punto, como en la pantalla del editor.
 \setlist{
   topsep=0pt,
   itemsep=\parskip,
@@ -23,6 +26,7 @@
   labelindent=\parindent,
   leftmargin=*,
   labelsep=0.5em,
+  align=left,
 }
 \setlist[itemize,1]{label={\small\textcolor{tinta}{\rule[0.06em]{0.55em}{0.55em}}}}
 \setlist[itemize,2]{label={\footnotesize$\circ$},
@@ -33,3 +37,26 @@
 %% el nivel 2 quedaba muy a la derecha, porque en enumitem la sangria
 %% anidada se mide desde el margen del item padre, no desde la pagina).
 \setlist[enumerate,2]{label=\alph*), labelindent=0pt}
+
+%% ORDINALES ESCRITOS (Qillqa, 2026-11-28): una lista cuyos elementos se numeran con palabras
+%% («PRIMERO:», «SEGUNDO:»), que es como se ordenan los acuerdos y las disposiciones. El editor
+%% guarda el NUMERO y aqui se vuelve a escribir la palabra, asi que reordenar la lista la renumera
+%% sola. Fuera de 1..20 cae al numero, que es mejor que no escribir nada.
+%%
+%% Se registran con \AddEnumerateCounter, que es como enumitem admite una numeracion propia: a
+%% partir de ahi «\ordinalqillqa*» vale en una etiqueta igual que «\arabic*», y enumitem sabe de
+%% que contador tirar y cuanto mide la etiqueta mas ancha (de ahi sale el margen de la lista).
+\newcommand\ordinalqillqanum[1]{%
+  \ifcase#1\or
+  PRIMERO\or SEGUNDO\or TERCERO\or CUARTO\or QUINTO\or SEXTO\or SÉPTIMO\or OCTAVO\or NOVENO\or DÉCIMO\or
+  UNDÉCIMO\or DUODÉCIMO\or DECIMOTERCERO\or DECIMOCUARTO\or DECIMOQUINTO\or DECIMOSEXTO\or
+  DECIMOSÉPTIMO\or DECIMOCTAVO\or DECIMONOVENO\or VIGÉSIMO\else \number#1\fi}
+\newcommand\ordinalaqillqanum[1]{%
+  \ifcase#1\or
+  PRIMERA\or SEGUNDA\or TERCERA\or CUARTA\or QUINTA\or SEXTA\or SÉPTIMA\or OCTAVA\or NOVENA\or DÉCIMA\or
+  UNDÉCIMA\or DUODÉCIMA\or DECIMOTERCERA\or DECIMOCUARTA\or DECIMOQUINTA\or DECIMOSEXTA\or
+  DECIMOSÉPTIMA\or DECIMOCTAVA\or DECIMONOVENA\or VIGÉSIMA\else \number#1\fi}
+\newcommand\ordinalqillqa[1]{\expandafter\ordinalqillqanum\csname c@#1\endcsname}
+\newcommand\ordinalaqillqa[1]{\expandafter\ordinalaqillqanum\csname c@#1\endcsname}
+\AddEnumerateCounter{\ordinalqillqa}{\ordinalqillqanum}{DECIMOSÉPTIMO}
+\AddEnumerateCounter{\ordinalaqillqa}{\ordinalaqillqanum}{DECIMOSÉPTIMA}

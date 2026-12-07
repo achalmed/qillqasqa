@@ -24,7 +24,7 @@ const CIERRE_REINICIO = 4205
 const ESPERA_MS = 8000
 
 // Tonos apagados (2026-10-19): el cursor de cada persona se distingue sin colores vivos.
-const COLORES = ['#5E5E63', '#6A7A94', '#6F8A72', '#B5484D', '#9A7A3C', '#7D6A60', '#5E7A7B', '#7A6A8C']
+const COLORES = ['#5E5E63', '#64748E', '#5E7A62', '#AD4146', '#806121', '#7D6A60', '#5E7A7B', '#7A6A8C']
 /** Color estable del cursor de una persona (el mismo en todas las pantallas). */
 export const colorDe = (nombre: string) => COLORES[[...nombre].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORES.length]
 

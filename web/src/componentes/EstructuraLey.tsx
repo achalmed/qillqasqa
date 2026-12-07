@@ -18,7 +18,6 @@ import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined'
 import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
 import { FORMAS_TITULO, NIVELES_LEY, PARTES_ARTICULADO, PARTES_DISPOSICIONES, insertar, partirTitulo, renumerar } from '../estructuraLey'
-import { PALETA } from '@qillqa/tiqsi'
 
 /** Menú «Estructura»: los niveles del Manual con su número y «Renumerar». */
 export function MenuEstructura({ editor, clave, separador, alAvisar }: {
@@ -26,6 +25,8 @@ export function MenuEstructura({ editor, clave, separador, alAvisar }: {
 }) {
   const [ancla, setAncla] = useState<HTMLElement | null>(null)
   const articulado = PARTES_ARTICULADO.includes(clave)
+  // El título preliminar numera sus artículos en romanos (Manual, cap. VI, p. 61).
+  const preliminar = clave === 'preliminar'
   const disposiciones = PARTES_DISPOSICIONES.includes(clave)
   if (!editor || (!articulado && !disposiciones)) return null
   const cerrar = () => setAncla(null)
@@ -35,30 +36,31 @@ export function MenuEstructura({ editor, clave, separador, alAvisar }: {
         Estructura
       </Button>
       <Menu anchorEl={ancla} open={Boolean(ancla)} onClose={cerrar}>
-        <ListSubheader sx={{ lineHeight: '30px', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+        <ListSubheader sx={{ lineHeight: '30px', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.5 }}>
           Insertar con su número
         </ListSubheader>
         {articulado &&
           NIVELES_LEY.map((n) => (
-            <MenuItem key={n.nivel} onClick={() => { cerrar(); insertar(editor, n.nivel, separador) }} sx={{ pl: 2 + n.profundidad * 1.25 }}>
-              <ListItemText primary={n.texto} secondary={n.ejemplo} primaryTypographyProps={{ fontWeight: n.nivel === 'articulo' ? 700 : 500, fontSize: 14 }} secondaryTypographyProps={{ fontSize: 11.5 }} />
+            <MenuItem key={n.nivel} onClick={() => { cerrar(); insertar(editor, n.nivel, clave, separador) }} sx={{ pl: 2 + n.profundidad * 1.25 }}>
+              {/* El ejemplo dice la verdad de ESTA parte: en el preliminar el artículo va en romanos (Manual, cap. VI, p. 61). */}
+              <ListItemText primary={n.texto} secondary={n.nivel === 'articulo' && preliminar ? 'Artículo I.- Epígrafe' : n.ejemplo} primaryTypographyProps={{ fontWeight: n.nivel === 'articulo' ? 700 : 400, fontSize: 14 }} secondaryTypographyProps={{ fontSize: 12 }} />
             </MenuItem>
           ))}
         {disposiciones && (
-          <MenuItem onClick={() => { cerrar(); insertar(editor, 'disposicion', separador) }}>
-            <ListItemText primary="Disposición" secondary="PRIMERA.- Epígrafe (ÚNICA si es una sola)" primaryTypographyProps={{ fontWeight: 700, fontSize: 14 }} secondaryTypographyProps={{ fontSize: 11.5 }} />
+          <MenuItem onClick={() => { cerrar(); insertar(editor, 'disposicion', clave, separador) }}>
+            <ListItemText primary="Disposición" secondary="PRIMERA.- Epígrafe (ÚNICA si es una sola)" primaryTypographyProps={{ fontWeight: 700, fontSize: 14 }} secondaryTypographyProps={{ fontSize: 12 }} />
           </MenuItem>
         )}
         <Divider />
         <MenuItem
           onClick={() => {
             cerrar()
-            const n = renumerar(editor)
+            const n = renumerar(editor, clave)
             alAvisar(n ? 'success' : 'info', n ? `Numeración rehecha: ${n} cambio${n > 1 ? 's' : ''}. Guarde para conservarla.` : 'La numeración ya estaba en orden.')
           }}
         >
           <FormatListNumberedIcon fontSize="small" sx={{ mr: 1.5, color: 'text.secondary' }} />
-          <ListItemText primary="Renumerar todo" secondary="Artículos seguidos; capítulos desde I en cada título" primaryTypographyProps={{ fontSize: 14 }} secondaryTypographyProps={{ fontSize: 11.5 }} />
+          <ListItemText primary="Renumerar todo" secondary={preliminar ? 'Artículos en romanos: I, II, III…' : 'Artículos seguidos; capítulos desde I en cada título'} primaryTypographyProps={{ fontSize: 14 }} secondaryTypographyProps={{ fontSize: 12 }} />
         </MenuItem>
       </Menu>
     </>
@@ -92,8 +94,10 @@ export function EditorTitulo({ inicial, editable, alGuardar }: {
       <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 1.5 }}>
         Elija la forma del título y complete lo que sigue.
       </Typography>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '240px 1fr' }, gap: 1.5, alignItems: 'start' }}>
-        <TextField select label="Forma del título" value={prefijo} onChange={(e) => setPrefijo(e.target.value)} disabled={!editable} helperText={ayuda}>
+      {/* Una debajo de la otra (2026-11-29): la columna del editor es angosta aunque la pantalla sea ancha, y lado a
+          lado «Lo que sigue» quedaba en una tira de tres palabras por renglón. */}
+      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr', gap: 1.5, alignItems: 'start' }}>
+        <TextField select size="small" sx={{ maxWidth: 320 }} label="Forma del título" value={prefijo} onChange={(e) => setPrefijo(e.target.value)} disabled={!editable} helperText={ayuda}>
           {FORMAS_TITULO.map((f) => <MenuItem key={f.prefijo} value={f.prefijo}>{f.prefijo}…</MenuItem>)}
         </TextField>
         <TextField
@@ -102,14 +106,13 @@ export function EditorTitulo({ inicial, editable, alGuardar }: {
           onChange={(e) => setResto(e.target.value)}
           disabled={!editable}
           multiline
-          minRows={2}
+          minRows={3}
+          fullWidth
+          InputProps={{ sx: { fontSize: 14, lineHeight: 1.5 } }}
           placeholder={prefijo === 'Ley que' ? 'crea el registro nacional de…' : prefijo.endsWith('de') ? 'fomento a la producción…' : 'la Ley 27972, Ley Orgánica de Municipalidades, respecto de…'}
         />
       </Box>
-      <Box sx={{ mt: 2, p: 1.5, borderRadius: 1.5, bgcolor: PALETA.superficieTenue, border: '1px solid', borderColor: 'divider' }}>
-        <Typography variant="caption" color="text.secondary">Así saldrá en el PDF</Typography>
-        <Typography sx={{ fontWeight: 700, textTransform: 'uppercase', textAlign: 'center', mt: 0.5, lineHeight: 1.4 }}>{completo || '—'}</Typography>
-      </Box>
+      {/* Sin «Así saldrá en el PDF»: la vista previa del PDF está al lado y la repetía. */}
       {editable && (
         <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1.5 }}>
           <Button

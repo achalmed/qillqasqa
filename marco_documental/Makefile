@@ -1,22 +1,30 @@
 # =====================================================================
 #  Makefile  --  Atajos del Marco Documental del Despacho
 # ---------------------------------------------------------------------
-#  make plantillas   compila las 12 plantillas (los "tests" del sistema); requiere MDD_PERFIL
+#  make plantillas   compila las plantillas (los "tests" del sistema); requiere MDD_PERFIL
 #  make DOC=documentos/oficios/2026-.../oficio.tex build
 #  make clean        borra auxiliares en templates/ y documentos/
 # =====================================================================
 
 BUILD := scripts/build.sh
 
-.PHONY: plantillas oficio memorando informe comunicado informe-sr acta solicitud agenda proyecto-de-ley dictamen mocion rendicion-viaticos build clean
+.PHONY: plantillas oficio memorando informe comunicado informe-sr acta solicitud agenda proyecto-de-ley dictamen mocion rendicion-viaticos declaracion-jurada hoja build clean
 
-plantillas: oficio memorando informe comunicado informe-sr acta solicitud agenda proyecto-de-ley dictamen mocion rendicion-viaticos
+plantillas: oficio memorando informe comunicado informe-sr acta solicitud agenda proyecto-de-ley dictamen mocion rendicion-viaticos declaracion-jurada hoja
 
 acta:
 	$(BUILD) templates/acta/acta.tex
 
 solicitud:
 	$(BUILD) templates/solicitud/solicitud.tex
+
+# Declaracion jurada (2026-11-18; la usa el espacio personal de Qillqa).
+declaracion-jurada:
+	$(BUILD) templates/declaracion-jurada/declaracion-jurada.tex
+
+# Hoja del despacho (2026-11-19; el modulo Hojas de Qillqa): el papel con cualquier texto.
+hoja:
+	$(BUILD) templates/hoja/hoja.tex
 
 agenda:
 	$(BUILD) templates/agenda/agenda.tex
@@ -39,6 +47,7 @@ rendicion-viaticos:
 # generadores/informe-sr/). La plantilla es el "test" de la clase.
 informe-sr:
 	$(BUILD) templates/informe-sr/informe-sr.tex
+	$(BUILD) templates/informe-sr/portadas-catalogo.tex
 
 oficio:
 	$(BUILD) templates/oficio/oficio.tex

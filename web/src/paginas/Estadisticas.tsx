@@ -9,6 +9,8 @@ import Tooltip from '@mui/material/Tooltip'
 import CircularProgress from '@mui/material/CircularProgress'
 import Alert from '@mui/material/Alert'
 import RefreshIcon from '@mui/icons-material/Refresh'
+import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore'
+import UnfoldLessIcon from '@mui/icons-material/UnfoldLess'
 import HubOutlinedIcon from '@mui/icons-material/HubOutlined'
 import { COLOR_ESTADO, ETIQUETA_ESTADO } from '../estados'
 import { PALETA, api, Marco } from '@qillqa/tiqsi'
@@ -145,13 +147,13 @@ function Columnas({
   const max = Math.max(1, ...datos.map((d) => d.valor))
   // Con muchas columnas (30 días) en pantalla angosta, las etiquetas se
   // pisarían: se rotula una de cada tres (el valor sigue en el tooltip).
-  const salto = datos.length > 14 ? 3 : 1
+  const salto = datos.length > 14 ? Math.max(3, Math.ceil(datos.length / 12)) : 1
   return (
     <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: { xs: 0.25, sm: 0.75 }, height: 120 }}>
       {datos.map((d, i) => (
         <Tooltip key={d.clave} title={tituloDe(d.clave, d.valor)}>
           <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.25, minWidth: 0 }}>
-            <Box sx={{ fontSize: { xs: 9.5, sm: 11 }, color: 'text.secondary' }}>{d.valor || ''}</Box>
+            <Box sx={{ fontSize: { xs: 11, sm: 11 }, color: 'text.secondary' }}>{d.valor || ''}</Box>
             <Box
               sx={{
                 width: '100%',
@@ -161,7 +163,7 @@ function Columnas({
                 borderRadius: '3px 3px 0 0',
               }}
             />
-            <Box sx={{ fontSize: 10.5, color: 'text.secondary', whiteSpace: 'nowrap', visibility: { xs: i % salto === 0 ? 'visible' : 'hidden', sm: 'visible' } }}>
+            <Box sx={{ fontSize: 11, color: 'text.secondary', whiteSpace: 'nowrap', visibility: { xs: i % salto === 0 ? 'visible' : 'hidden', sm: 'visible' } }}>
               {etiquetaDe(d.clave)}
             </Box>
           </Box>
@@ -180,7 +182,8 @@ function Panel({ titulo, children, id, accion }: { titulo: string; children: Rea
         </Typography>
         {accion}
       </Box>
-      {children}
+      {/* Con «Ver todo» una lista puede tener cientos de filas: el panel se desplaza por dentro. */}
+      <Box sx={{ maxHeight: 560, overflowY: 'auto', overflowX: 'hidden', minWidth: 0 }}>{children}</Box>
     </Paper>
   )
 }
@@ -246,7 +249,7 @@ function PanelCorrespondencia({ c, ir }: { c: Correspondencia; ir: (ruta: string
                     {textoEspera(p.espera)}
                   </Typography>
                 </Box>
-                <Typography sx={{ fontSize: 12.5, color: 'text.secondary' }} noWrap>
+                <Typography sx={{ fontSize: 13, color: 'text.secondary' }} noWrap>
                   {[p.destino, p.asunto].filter(Boolean).join(' · ')}
                 </Typography>
               </Box>
@@ -271,13 +274,21 @@ export default function Estadisticas() {
     document.getElementById('correspondencia')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, [datos, hash])
 
+  // «Ver todo» (2026-10-22, Edison: «solo muestra los últimos o relevantes; que tenga la capacidad de mostrar todo»):
+  // todos los meses, instituciones, destinatarios, días de actividad y pendientes. Se recuerda en el navegador.
+  const [todo, setTodo] = useState(() => localStorage.getItem('qillqa_estadisticas_todo') === '1')
   const cargar = () => {
     setError(false)
-    api<Datos>('/api/estadisticas')
+    api<Datos>(`/api/estadisticas${todo ? '?todo=1' : ''}`)
       .then(setDatos)
       .catch(() => setError(true))
   }
-  useEffect(cargar, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(cargar, [todo])
+  const alternarTodo = () => setTodo((t) => {
+    try { localStorage.setItem('qillqa_estadisticas_todo', t ? '0' : '1') } catch { /* sin almacenamiento */ }
+    return !t
+  })
 
   const mesCorto = (m: string) => {
     const [a, mm] = m.split('-')
@@ -292,15 +303,22 @@ export default function Estadisticas() {
       modulo="documentos"
       fondo={PALETA.fondo}
       acciones={
-        <Tooltip title="Volver a pedir las cifras">
-          <Button color="inherit" startIcon={<RefreshIcon />} onClick={cargar}>
-            Refrescar
-          </Button>
-        </Tooltip>
+        <>
+          <Tooltip title={todo ? 'Volver a lo reciente y lo más frecuente' : 'Mostrar todo: todos los meses, instituciones, destinatarios, días y pendientes'}>
+            <Button color="inherit" startIcon={todo ? <UnfoldLessIcon /> : <UnfoldMoreIcon />} onClick={alternarTodo}>
+              {todo ? 'Lo principal' : 'Ver todo'}
+            </Button>
+          </Tooltip>
+          <Tooltip title="Volver a pedir las cifras">
+            <Button color="inherit" startIcon={<RefreshIcon />} onClick={cargar}>
+              Refrescar
+            </Button>
+          </Tooltip>
+        </>
       }
     >
       <Container maxWidth="xl" sx={{ mt: { xs: 2, sm: 3 }, mb: 6, px: { xs: 1.5, sm: 3 } }}>
-        <Typography component="h2" sx={{ fontWeight: 600, fontSize: { xs: 17, sm: 19 }, mb: 1.5 }}>
+        <Typography component="h2" sx={{ fontWeight: 600, fontSize: { xs: 16, sm: 20 }, mb: 1.5 }}>
           Estadísticas del sistema documental
         </Typography>
         {error && (
@@ -363,7 +381,7 @@ export default function Estadisticas() {
                 ))}
               </Panel>
 
-              <Panel titulo="Documentos creados por mes (últimos 12)">
+              <Panel titulo={todo ? 'Documentos creados por mes (todos)' : 'Documentos creados por mes (últimos 12)'}>
                 <Columnas
                   datos={datos.por_mes.map((m) => ({ clave: m.mes, valor: m.total }))}
                   color={COLOR_ESTADO.EN_REVISION}
@@ -372,7 +390,7 @@ export default function Estadisticas() {
                 />
               </Panel>
 
-              <Panel titulo={`Actividad del sistema (últimos 30 días · ${datos.totales.eventos} eventos en total)`}>
+              <Panel titulo={todo ? `Actividad del sistema (todos los días · ${datos.totales.eventos} eventos)` : `Actividad del sistema (últimos 30 días · ${datos.totales.eventos} eventos en total)`}>
                 {datos.actividad.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">
                     Sin actividad registrada en los últimos 30 días.
@@ -387,7 +405,7 @@ export default function Estadisticas() {
                 )}
               </Panel>
 
-              <Panel titulo="Instituciones más frecuentes (destino)">
+              <Panel titulo={todo ? 'Instituciones de destino (todas)' : 'Instituciones más frecuentes (destino)'}>
                 {datos.top_instituciones.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">
                     Aún no hay instituciones derivables de los documentos.
@@ -407,7 +425,7 @@ export default function Estadisticas() {
                 )}
               </Panel>
 
-              <Panel titulo="Destinatarios más frecuentes">
+              <Panel titulo={todo ? 'Destinatarios (todos)' : 'Destinatarios más frecuentes'}>
                 {datos.top_destinatarios.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">
                     Aún no hay destinatarios registrados.

@@ -26,6 +26,7 @@ import type { ManejadorSeccion } from '../componentes/word/SeccionWord'
 import type { NotaResumen, SeccionResumen } from '../componentes/word/PanelEstructura'
 import type { ControlReferencias } from '../extensiones/AutocompletarReferencias'
 import BotonFotografia from '../componentes/BotonFotografia'
+import BotonGrafico from '../componentes/BotonGrafico'
 import { SEPARADOR, type ItemMenu } from '../componentes/word/menus'
 import { usePartesProyecto } from '../componentes/PartesProyecto'
 import { api } from '@qillqa/tiqsi'
@@ -124,7 +125,7 @@ export default function ProyectoWord() {
       archivo={archivo}
       alImprimir={imprimir}
       alHistorial={abrirVersiones}
-      imagen={editorActivo ? <BotonFotografia soloIcono editor={editorActivo} pid={pid} alAvisar={(tipo, texto) => setAviso({ tipo, texto })} /> : undefined}
+      imagen={editorActivo ? <><BotonFotografia soloIcono editor={editorActivo} pid={pid} alAvisar={(tipo, texto) => setAviso({ tipo, texto })} /><BotonGrafico soloIcono editor={editorActivo} alAvisar={(tipo, texto) => setAviso({ tipo, texto })} /></> : undefined}
       enlaceCompartir={`${window.location.origin}/proyectos/${pid}/word`}
       alAviso={(tipo, texto) => setAviso({ tipo, texto })}
       icono={<GavelOutlinedIcon sx={{ fontSize: { xs: 28, md: 36 } }} />}

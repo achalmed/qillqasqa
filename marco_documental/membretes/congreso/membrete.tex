@@ -21,9 +21,8 @@
     % --- Fila unica: logos a la izquierda | nombre + lema a la derecha
     \begin{minipage}[c]{0.44\textwidth}%
       \raggedright
-      \includegraphics[height=1.50cm]{escudo-peru.png}%
-      \hspace{0.30cm}%
-      \includegraphics[height=1.50cm]{logo-congreso.png}%
+      \despachoEscudoEmisor[1.50cm]{escudo-peru.png}%
+      \despachoLogoEmisor[1.50cm]{logo-congreso.png}%
     \end{minipage}%
     \hfill
     \begin{minipage}[c]{0.54\textwidth}%
@@ -33,12 +32,12 @@
         \begin{minipage}[c][1.30cm][c]{\despachoAnchoCaja}%
           \centering\color{white}%
           {\fuentemembretesemi\fontsize{10.5}{13}\selectfont
-            \MakeUppercase{\meta{autor}}}%
-          % Cargo vacio -> caja de UNA linea (p. ej. «BANCADA REGIONAL»,
+            \MakeUppercase{\ifmetadef{emisor}{\meta{emisor}}{\meta{autor}}}}%
+          % Cargo vacio -> caja de UNA linea (p. ej. una bancada, NOMBRE_BANCADA,
           % \setmeta{cargo}{} en su metadata; pedido Edison 2026-08-23).
-          \ifmetadef{cargo}{\\[2.5pt]
-          {\fuentemembrete\fontsize{9}{11}\selectfont
-            \MakeUppercase{\meta{cargo}}}}{}%
+          % Con \meta{emisor} (otra organizacion que emite, 2026-10-29) la
+          % segunda linea es \meta{emisorlinea}, nunca el cargo del titular.
+          \ifmetadef{emisor}{\despachoLineaEmisor{emisorlinea}}{\despachoLineaEmisor{cargo}}%
         \end{minipage}%
       }\\[4.5pt]
       % --- Lema del decenio (opcional, 2026-10-01: la Camara de Diputados

@@ -15,7 +15,7 @@ defaults. Cambiar algo aquí afecta a todos los tipos: recompilar `make plantill
 | `despacho.cls` | la clase madre (sobre `article`): opciones de tamaño, carga de `lib/` y `config/`, `\usarmembrete`, `\usarestructura`, el esquema del AWF para los legislativos y, al final, el perfil (`perfil-despacho.tex` por `TEXINPUTS`) |
 | `lib/metadata.tex` | `\setmeta`, `\meta`, `\ifmetadef`: el contrato de datos (los del titular vienen del perfil; aquí solo defaults neutros como `tipodoc`) |
 | `lib/partes-comunes.tex` | `\bloquefirma`, `\adjunto`, `\concopia`, el sello (`\selloconsigna`, `\selloalfondo`), retratos (`\setretratocuerpo`, `\setretratobusto`), tamaños e interlineados por parte |
-| `config/` | un archivo = una responsabilidad: `colores` (paleta por rol), `fuentes` (vendorizadas), `margenes` (geometría con `includehead`), `membrete` (membretes y pie institucional), `banda-prensa`, `marca-agua`, `espaciado`, `listas`, `idioma`, `enlaces` |
+| `config/` | un archivo = una responsabilidad: `colores` (paleta por rol), `fuentes` (vendorizadas), `margenes` (geometría con `includehead`), `membrete` (membretes y pie institucional), `banda-prensa`, `marca-agua`, `mostrar` (`\mostrar{folio=…, marcaagua=…}`: los interruptores en una lista, para LaTeX Studio), `espaciado`, `listas`, `idioma`, `enlaces` |
 | `perfil-defecto/` | perfil neutro (`perfil-despacho.tex`, retratos, sello, consigna) para compilar sin despacho; lo pisa `MDD_PERFIL` |
 
 ## Límite honesto

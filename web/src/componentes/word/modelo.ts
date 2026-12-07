@@ -47,6 +47,8 @@ const NO_EN_PAGINA = /^(fmt_|anexos$|anexo_cuerpo$|anexo_titulo$)/
 const ENCABEZADO = ['destinatario_tratamiento', 'destinatario_nombre', 'destinatario_cargo', 'destinatario_institucion', 'destinatario', 'de', 'para', 'asunto', 'sumilla', 'sumilla_solicito', 'referencia', 'organo']
 /** Lo que va después del cuerpo. */
 const CIERRE = ['anexo', 'con_copia', 'iniciales']
+/** Lo que en el PDF sigue al cuerpo, antes del cierre: el pliego y el acuerdo de la moción (2026-10-27). */
+const TRAS_CUERPO = ['pliego', 'formula', 'acuerdo']
 /** Lo que la página escribe en la primera línea («Lima, 18 de octubre de 2026»). */
 const LUGAR_FECHA = ['lugar', 'fecha']
 
@@ -56,7 +58,12 @@ export interface DisposicionPagina {
   cierre: CampoEsquema[]
   /** Lo demás del esquema (tipos sin plantilla conocida): antes del cuerpo, con su etiqueta. */
   otros: CampoEsquema[]
+  /** Después del cuerpo y antes del cierre (pliego, fórmula y acuerdos de la moción). */
+  trasCuerpo: CampoEsquema[]
 }
+
+/** La etiqueta corta de la hoja: sin la ayuda entre paréntesis («Acuerdos (uno por línea…)» → «Acuerdos»). Pura. */
+export const etiquetaCorta = (etiqueta: string): string => etiqueta.replace(/\s+\(.*\)\s*$/, '').trim() || etiqueta
 
 /** Reparte los campos del esquema del tipo en las zonas de la página, sin inventar ninguno. Pura. */
 export function disposicion(esquema: CampoEsquema[] | undefined | null): DisposicionPagina {
@@ -69,8 +76,9 @@ export function disposicion(esquema: CampoEsquema[] | undefined | null): Disposi
   const lugarFecha = por(LUGAR_FECHA)
   const encabezado = por(ENCABEZADO)
   const cierre = por(CIERRE)
-  const usados = new Set([...lugarFecha, ...encabezado, ...cierre].map((c) => c.clave))
-  return { lugarFecha, encabezado, cierre, otros: visibles.filter((c) => !usados.has(c.clave)) }
+  const trasCuerpo = por(TRAS_CUERPO)
+  const usados = new Set([...lugarFecha, ...encabezado, ...cierre, ...trasCuerpo].map((c) => c.clave))
+  return { lugarFecha, encabezado, cierre, trasCuerpo, otros: visibles.filter((c) => !usados.has(c.clave)) }
 }
 
 /** «Oficio 2 de 3»: el rótulo del salto entre secciones. */
@@ -82,9 +90,27 @@ export function tituloSeccion(campos: Record<string, string> | undefined | null)
   return (c.asunto || c.sumilla || c.sumilla_solicito || c.destinatario_nombre || c.organo || '').trim() || 'Sin asunto'
 }
 
-/** ¿Se edita en el espacio? Solo un borrador del sistema sin número y sin firma en curso; lo demás se ve. */
+/** Los estados en que el contenido aún se trabaja: después, firmado o enviado, el documento queda congelado. */
+const ESTADOS_EDITABLES = new Set(['BORRADOR', 'EN_REVISION', 'OBSERVADO', 'APROBADO'])
+
+/** ¿Se edita en el espacio? Un documento del sistema hasta que se firma (2026-10-27, Edison: «también los
+ * documentos antes de que se firme y se congele»): borrador o ya numerado, sin firma en curso y en un estado de
+ * trabajo, como en el formulario. Lo demás se ve. */
 export function editableEnWord(d: { numero: number | null; origen?: string; firma_en_curso?: boolean; estado?: string }): boolean {
-  return d.numero == null && (d.origen ?? 'qillqa') === 'qillqa' && !d.firma_en_curso
+  return (d.origen ?? 'qillqa') === 'qillqa' && !d.firma_en_curso && (!d.estado || ESTADOS_EDITABLES.has(d.estado))
+}
+
+/** Lo que trae el espacio al abrirlo desde un documento: los demás que la persona tiene a su cargo y aún se
+ * editan, en el orden de la bandeja (los más recientes primero), sin los que ya están ni los que quitó. Pura. */
+export function companerosEnWord<T extends { id: number; numero: number | null; origen?: string; estado?: string; actualizado_en: string }>(
+  lista: T[], esMio: (d: T) => boolean, yaEstan: number[], quitados: number[], tope = 20,
+): number[] {
+  const fuera = new Set([...yaEstan, ...quitados])
+  return lista
+    .filter((d) => !fuera.has(d.id) && esMio(d) && editableEnWord(d))
+    .sort((a, b) => b.actualizado_en.localeCompare(a.actualizado_en))
+    .slice(0, tope)
+    .map((d) => d.id)
 }
 
 /** Los estilos de párrafo del selector («Normal», «Título»…) y cómo se reconocen en el editor. */

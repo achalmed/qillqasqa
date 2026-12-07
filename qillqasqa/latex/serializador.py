@@ -15,9 +15,18 @@ romperia la integridad del texto legal y la garantia anti-inyeccion.
 import re
 import unicodedata
 from contextvars import ContextVar
+from qillqasqa.latex import grafico as _grafico
+from qillqasqa.latex import hoja
 
 # Número de la nota al pie que se está componiendo (2026-10-14): lo pone cuerpo_a_latex.
 _NOTA_N: ContextVar[int] = ContextVar("_NOTA_N", default=0)
+# Cuántas listas hay abiertas por encima (2026-11-28): una lista ANIDADA arranca donde empieza el
+# texto del elemento que la contiene (labelindent=0pt). Sin esto, enumitem le sumaba otra sangría de
+# párrafo y el segundo nivel se iba muy a la derecha, o quedaba al ras del primero.
+_NIVEL_LISTA: ContextVar[int] = ContextVar("_NIVEL_LISTA", default=0)
+# El entorno de la lista que contiene a esta: `label*` solo tiene sentido dentro de un `enumerate`
+# (antepone la etiqueta del padre); colgando de un `itemize` antepondría la viñeta.
+_PADRE_LISTA: ContextVar[str] = ContextVar("_PADRE_LISTA", default="")
 
 
 def sin_numero_pegado(texto: str, numero: int) -> str:
@@ -33,6 +42,38 @@ def _siguiente_nota() -> int:
     n = _NOTA_N.get() + 1
     _NOTA_N.set(n)
     return n
+
+
+# --- la nota que cae DENTRO de un cuadro (2026-12-03) ------------------------------------------------------------
+# `\footnote` dentro de un cuadro no se puede componer, y está comprobado compilando el PL-2026-010 con el motor
+# del marco: `longtable` entrega su nota a `\footins` cuando la página ya está armada y la clase de la entidad apaga
+# el filete para su propia banda del pie (`marco_documental/docs/escollos-y-trampas.md`, «El sello nunca encima de
+# una nota»), así que la nota se imprime ENCIMA del último renglón del texto; y si el cuadro va en página apaisada
+# (`pdflscape`), `\footins` no gira y la nota sale tumbada sobre la última fila del cuadro.
+#
+# Tampoco debe: en APA 7 la nota de una tabla va DEBAJO de la tabla, no en el pie de la página, y marcada con una
+# letra voladita. Es lo que se hace aquí: mientras se compone un cuadro, `_NOTAS_CUADRO` recoge los textos y la
+# llamada se vuelve `\textsuperscript{a}`; `_tabla` las imprime bajo la línea «Fuente:».
+_NOTAS_CUADRO: ContextVar[list[str] | None] = ContextVar("_NOTAS_CUADRO", default=None)
+
+
+def letra_nota_cuadro(n: int) -> str:
+    """El marcador de la n-ésima nota de un cuadro: 1 → «a», 26 → «z», 27 → «aa». Pura."""
+    letras = ""
+    while n > 0:
+        n, resto = divmod(n - 1, 26)
+        letras = chr(ord("a") + resto) + letras
+    return letras
+
+
+def _nota_de_cuadro(texto: str) -> str | None:
+    """Si se está componiendo un cuadro, apunta el texto de la nota y devuelve su llamada en letra voladita;
+    None fuera de un cuadro, donde la nota es una `\\footnote` corriente."""
+    notas = _NOTAS_CUADRO.get()
+    if notas is None:
+        return None
+    notas.append(" ".join(limpiar(texto or "").split()))
+    return rf"\textsuperscript{{{letra_nota_cuadro(len(notas))}}}"
 
 
 class NodoNoSoportado(ValueError):
@@ -87,6 +128,10 @@ _SIN_GLIFO = {
     "⇒": r"\ensuremath{\Rightarrow}", "≤": r"\ensuremath{\leq}", "≥": r"\ensuremath{\geq}",
     "≠": r"\ensuremath{\neq}", "≈": r"\ensuremath{\approx}", "✓": r"\ensuremath{\surd}",
     "✔": r"\ensuremath{\surd}", "✗": "x", "✘": "x", "\u2011": "-", "−": "-",
+    # Subíndices y signos de fórmula pegados como letra (2026-11-18: «Costo anual = Σ (Nᵢ × cᵢ)» del análisis
+    # costo-beneficio del asesor): la letra del documento no los trae.
+    "Σ": r"\ensuremath{\Sigma}", "∑": r"\ensuremath{\sum}",
+    **{c: rf"\textsubscript{{{d}}}" for c, d in zip("₀₁₂₃₄₅₆₇₈₉ᵢⱼₙₖₜ", "0123456789ijnkt")},
 }
 
 
@@ -111,10 +156,20 @@ def limpiar(texto: str) -> str:
     return "".join(c for c in texto if _visible(c))
 
 
+#: Una cifra y el signo de porcentaje que la sigue, ya escapado: «0,0023 \\%».
+_CIFRA_Y_PORCENTAJE = re.compile(r"(\d)[ ]+(\\%)")
+
+
 def escapar(texto: str) -> str:
     """Neutraliza los caracteres especiales de LaTeX en un solo paso
-    (limpiando antes los caracteres invisibles del pegado)."""
-    return "".join(_ESCAPES.get(c) or _SIN_GLIFO.get(c, c) for c in limpiar(texto))
+    (limpiando antes los caracteres invisibles del pegado).
+
+    El espacio entre una cifra y su signo de porcentaje se vuelve `~`: `limpiar` convierte todo espacio duro en
+    uno normal (si no, el nbsp que Word pega por todas partes estropearía la justificación), de modo que este es
+    el único sitio donde se puede impedir que «0,0023 %» se parta en dos renglones (2026-12-03, PL-2026-010,
+    página 27)."""
+    escapado = "".join(_ESCAPES.get(c) or _SIN_GLIFO.get(c, c) for c in limpiar(texto))
+    return _CIFRA_Y_PORCENTAJE.sub(r"\1~\2", escapado)
 
 
 def escapar_linea(texto: str) -> str:
@@ -182,18 +237,17 @@ def _texto(nodo: dict) -> str:
             latex = rf"\textbf{{{latex}}}"
         elif tipo == "italic":
             latex = rf"\textit{{{latex}}}"
-        elif tipo == "underline":
-            latex = rf"\underline{{{latex}}}"
-        elif tipo == "strike":
-            # Tachado (2026-10-05): lo que se suprime en el cuadro comparativo.
-            # \sout (ulem) parte renglones; el paquete lo añade con_paquetes().
-            latex = rf"\sout{{{latex}}}"
-        elif tipo == "insercion":
-            # Control de cambios (2026-10-19): una sugerencia de inserción sale subrayada con \uline
-            # (ulem, como \sout) hasta que alguien la acepte; la supresión, tachada.
-            latex = rf"\uline{{{latex}}}"
-        elif tipo == "supresion":
-            latex = rf"\sout{{{latex}}}"
+        elif tipo in ("underline", "insercion"):
+            # Subrayado con \underLine de lua-ul (2026-11-16): \underline es una caja que no parte
+            # renglones y un título subrayado se salía por el margen derecho (OF-0219); \uline de ulem
+            # tampoco parte cuando envuelve \textbf o \textit. lua-ul subraya los nodos ya
+            # compuestos, así que parte y justifica con cualquier anidación. Una sugerencia de
+            # inserción (control de cambios, 2026-10-19) sale subrayada igual hasta que se acepte.
+            latex = rf"\underLine{{{latex}}}"
+        elif tipo in ("strike", "supresion"):
+            # Tachado (2026-10-05, lo que se suprime en el cuadro comparativo; y la supresión
+            # sugerida), con \strikeThrough de lua-ul por la misma razón.
+            latex = rf"\strikeThrough{{{latex}}}"
         elif tipo == "superscript":
             latex = rf"\textsuperscript{{{latex}}}"
         elif tipo == "subscript":
@@ -251,9 +305,15 @@ def _parrafo(nodo: dict) -> str:
             # Nota al pie: texto en el atributo, escapado (no admite
             # formato interno — LaTeX pone número, tamaño y filete).
             # Las URL de la nota se componen partibles (no rebasan el margen).
-            crudo = sin_numero_pegado(str(hijo.get("attrs", {}).get("texto", "")), _siguiente_nota())
-            nota = _texto_con_urls(crudo)
-            partes.append(f"\\footnote{{{nota}}}")
+            crudo = str(hijo.get("attrs", {}).get("texto", ""))
+            # Dentro de un cuadro va como nota del cuadro, no al pie de la página (ver `_NOTAS_CUADRO`). Ahí no se
+            # le quita número pegado de Word: el que traería es el de la página, que aquí ya no se conoce.
+            marca = _nota_de_cuadro(crudo)
+            if marca:
+                partes.append(marca)
+            else:
+                nota = _texto_con_urls(sin_numero_pegado(crudo, _siguiente_nota()))
+                partes.append(f"\\footnote{{{nota}}}")
         elif tipo == "referencia":
             # Cita insertada desde el autocompletado (2026-10-06): en el PDF es
             # SOLO su texto, escapado, como si se hubiera escrito a mano. Una obra
@@ -264,7 +324,8 @@ def _parrafo(nodo: dict) -> str:
             partes.append(escapar(str(attrs.get("texto", ""))))
             nota = str(attrs.get("nota", "") or "").strip()
             if nota:
-                partes.append(f"\\footnote{{{_texto_con_urls(sin_numero_pegado(nota, _siguiente_nota()))}}}")
+                marca = _nota_de_cuadro(nota)
+                partes.append(marca or f"\\footnote{{{_texto_con_urls(sin_numero_pegado(nota, _siguiente_nota()))}}}")
         else:
             # Nodo en línea desconocido (imagen pegada, emoji-objeto, etc.):
             # se rescata su texto interno si lo tiene; si no, se OMITE en
@@ -281,10 +342,69 @@ def _solo_texto(nodo: dict) -> str:
 
 
 # Numeración de una lista ordenada (atributo `type` del editor): 1. · a) · A) · i) · I).
-_ETIQUETAS_LISTA = {"a": r"\alph*)", "A": r"\Alph*)", "i": r"\roman*)", "I": r"\Roman*)"}
+# El CONTADOR de cada tipo de lista; el delimitador lo pone el documento (atributo `delim`).
+# «ordinal» y «ordinala» numeran con palabras: PRIMERO, SEGUNDO… (core/config/listas.tex del marco).
+_CONTADORES_LISTA = {
+    None: r"\arabic*", "a": r"\alph*", "A": r"\Alph*", "i": r"\roman*", "I": r"\Roman*",
+    # Los ordinales usan `\ordinalqillqa*`, la numeración propia que el marco registra en enumitem
+    # con `\AddEnumerateCounter` (core/config/listas.tex).
+    "ordinal": r"\ordinalqillqa*", "ordinala": r"\ordinalaqillqa*",
+}
+# Lo que va antes y después del número, por delimitador (MarcaLista.ts, mismo cuadro).
+_SIGNOS_LISTA = {".": ("", "."), ")": ("", ")"), "()": ("(", ")"), ":": ("", ":"), ".-": ("", ".-"), "°": ("", "\\textdegree{}")}
+# La VIÑETA elegida en la barra (MarcaLista.VINETAS). Sin elegir, manda la del nivel que fija
+# core/config/listas.tex: cuadrada arriba, hueca debajo, que es la identidad de los documentos.
+_VINETAS_LISTA = {
+    "\u2022": r"{\textbullet}",
+    "\u25e6": r"{\footnotesize$\circ$}",
+    "\u25aa": r"{\small\textcolor{tinta}{\rule[0.06em]{0.55em}{0.55em}}}",
+    "\u2013": r"{\textendash}",
+}
+# La CADENA de marcas por nivel, para la lista que no dice la suya (la del botón de la barra o la
+# que nace de un Tab): 1. · a) · i) · (1) · (a). La misma de MarcaLista.ts, para que la pantalla y
+# el PDF nunca se separen.
+_CADENA_NIVELES = [(None, "."), ("a", ")"), ("i", ")"), (None, "()"), ("a", "()")]
+
+
+def _marca_del_nivel(nivel: int) -> tuple:
+    return _CADENA_NIVELES[min(max(nivel, 1), len(_CADENA_NIVELES)) - 1]
+
+
+def _etiqueta_lista(attrs: dict, padre: str = "", nivel: int = 1) -> str:
+    """La opción `label` (o `label*`) de una lista numerada, tal como se escribió en el editor.
+
+    Sin `type` ni `delim` manda la cadena de niveles (1. · a) · i) · (1) · (a)), para que dos
+    niveles no se vean iguales. Un documento de antes de 2026-11-28 que SÍ trae tipo conserva el
+    delimitador de siempre: paréntesis en letras y romanos, que es lo que este módulo escribía."""
+    por_nivel = _marca_del_nivel(nivel)
+    tipo = attrs.get("type") or (por_nivel[0] if not attrs.get("delim") else None)
+    contador = _CONTADORES_LISTA.get(tipo)
+    if contador is None:
+        return ""
+    delim = attrs.get("delim") or (")" if attrs.get("type") else por_nivel[1])
+    abre, cierra = _SIGNOS_LISTA.get(delim, ("", "."))
+    # Numeración compuesta: `label*` antepone la etiqueta del padre («1.» + «1.» = «1.1.»), así
+    # sigue bien aunque se reordene; suelta, el prefijo va escrito (solo dígitos y puntos).
+    if attrs.get("conPadre") and padre == "enumerate":
+        return "label*={%s%s%s}" % (abre, contador, cierra)
+    prefijo = re.sub(r"[^0-9.]", "", str(attrs.get("prefijo") or ""))[:16]
+    return "label={%s%s%s%s}" % (prefijo, abre, contador, cierra)
 
 
 def _lista(nodo: dict, entorno: str, clase: str, tabla_tamano: str = "\\small") -> str:
+    # El padre es el entorno vigente ANTES de entrar en esta lista.
+    padre = _PADRE_LISTA.get()
+    anidada = _NIVEL_LISTA.get() > 0
+    marca_nivel = _NIVEL_LISTA.set(_NIVEL_LISTA.get() + 1)
+    marca_padre = _PADRE_LISTA.set(entorno)
+    try:
+        return _lista_cuerpo(nodo, entorno, clase, tabla_tamano, anidada, padre, _NIVEL_LISTA.get())
+    finally:
+        _NIVEL_LISTA.reset(marca_nivel)
+        _PADRE_LISTA.reset(marca_padre)
+
+
+def _lista_cuerpo(nodo: dict, entorno: str, clase: str, tabla_tamano: str, anidada: bool, padre: str, nivel: int = 1) -> str:
     filas = []
     for item in _hijos(nodo):
         if item.get("type") != "listItem":
@@ -301,16 +421,29 @@ def _lista(nodo: dict, entorno: str, clase: str, tabla_tamano: str = "\\small") 
         return ""
     cuerpo = "\n".join(filas)
     opciones: list[str] = []
+    if entorno == "itemize":
+        vineta = _VINETAS_LISTA.get((nodo.get("attrs") or {}).get("vineta") or "")
+        if vineta:
+            opciones.append(f"label={vineta}")
     if entorno == "enumerate":
         attrs = nodo.get("attrs") or {}
-        if attrs.get("type") in _ETIQUETAS_LISTA:
-            opciones.append(f"label={_ETIQUETAS_LISTA[attrs['type']]}")
+        etiqueta = _etiqueta_lista(attrs, padre, nivel)
+        if etiqueta:
+            opciones.append(etiqueta)
         try:
             inicio = int(attrs.get("start") or 1)
         except (TypeError, ValueError):
             inicio = 1
         if 1 < inicio < 1000:
             opciones.append(f"start={inicio}")
+        # El ancho de la etiqueta se mide con la del ÚLTIMO elemento y no con la más ancha que la
+        # numeración podría dar (2026-11-28): alineadas a la izquierda, un «I.» dejaba el hueco de
+        # un «VIII.» y un «PRIMERO:» el de un «DECIMOSÉPTIMO:».
+        if etiqueta and filas:
+            opciones.append(f"widest*={min(len(filas) + inicio - 1, 999)}")
+    if anidada:
+        # Anidada: la etiqueta arranca al ras del texto de su elemento padre.
+        opciones.append("labelindent=0pt")
     extra = f"[{', '.join(opciones)}]" if opciones else ""
     return f"\\begin{{{entorno}}}{extra}\n{cuerpo}\n\\end{{{entorno}}}"
 
@@ -328,7 +461,23 @@ def _encabezado(nodo: dict, clase: str) -> str:
         # En el acta los encabezados son ESTACIONES (control de
         # asistencia, orden del día, aprobación del acta, ...).
         return f"\\estacion{{{texto}}}"
+    if clase == "mocion":
+        # En la moción, los subtítulos de los considerandos («I. Marco normativo»), sin sangría (2026-10-26).
+        return f"\\rotulomocion{{{texto}}}"
     return f"\\textbf{{{texto}}}"
+
+
+def _balanceado(t: str) -> bool:
+    """¿Las llaves de `t` cierran todas en orden? (para quitar un \\textbf{…} que envuelve TODA la celda)."""
+    nivel = 0
+    for i, ch in enumerate(t):
+        if ch == "{" and (i == 0 or t[i - 1] != "\\"):
+            nivel += 1
+        elif ch == "}" and (i == 0 or t[i - 1] != "\\"):
+            nivel -= 1
+            if nivel < 0:
+                return False
+    return nivel == 0
 
 
 _ALINEACIONES = {"left", "center", "right"}  # lista blanca del attr align
@@ -354,22 +503,73 @@ def _celda(celda: dict) -> tuple[str, int, str, int]:
     return texto, colspan, align, rowspan
 
 
-def _anchos_proporcionales(filas: list[dict], ncols: int) -> list[float]:
-    """Fracción del ancho para cada columna según su CONTENIDO real (2026-10-01:
-    en «Efecto de la vigencia» la columna «Resultado» necesitaba más que «Norma»).
-    Peso = largo medio del texto de la columna, sin bajar de la palabra más
-    larga (que no debe partirse) ni de un mínimo; luego se reparte el 100 %."""
+def _largo_palabra(w: str) -> float:
+    """El largo de una palabra en «letras»: las cifras y sus signos son más angostos que una letra."""
+    return sum(0.85 if ch in "0123456789.,/-" else 1.0 for ch in w)
+
+
+def _texto_llano(nodo: dict) -> str:
+    """El texto plano de un nodo SIN escapar: los glifos que de verdad se imprimen. `_solo_texto` devuelve el texto ya
+    escapado, donde «matricula_total» mide 16 letras («matricula\\_total») y no 15; para medir el ancho de una columna
+    hay que contar glifos (2026-12-02, para que el editor pueda medir lo mismo que el PDF: orientacionTabla.ts)."""
+    if nodo.get("type") == "text":
+        return str(nodo.get("text", ""))
+    return "".join(_texto_llano(h) for h in _hijos(nodo))
+
+
+def _medidas(filas: list[dict], ncols: int, enteras: frozenset[int] = frozenset()) -> tuple[list[list[int]], list[float]]:
+    """Lo que mide el contenido de cada columna: los largos de sus celdas y el de su palabra más larga (en «letras»).
+    Lo usan el reparto del ancho y la decisión de la orientación, que así miden lo mismo."""
     largos: list[list[int]] = [[] for _ in range(ncols)]
-    palabra: list[int] = [0] * ncols
+    palabra: list[float] = [0.0] * ncols
     for f in filas:
         j = 0
         for c in _hijos(f):
             span = int((c.get("attrs") or {}).get("colspan") or 1)
             if span == 1 and j < ncols:
-                texto = _solo_texto(c)
+                texto = _texto_llano(c)
                 largos[j].append(len(texto))
-                palabra[j] = max([palabra[j], *(len(w) for w in texto.split())])
+                # Las columnas de cifras de una hoja (2026-11-12): su texto no se parte («S/ 1,250,000.00» va entero).
+                trozos = [texto.strip()] if j in enteras else texto.split()
+                palabra[j] = max([palabra[j], *(_largo_palabra(w) for w in trozos)])
             j += span
+    return largos, palabra
+
+
+def _pisos(palabra: list[float], holgura_de_pagina: float = 1.0) -> list[float]:
+    """El ancho MÍNIMO de cada columna, en fracción del ancho del texto: aquel con que su palabra más larga no se parte
+    (2026-11-10: «Saura-ma», «Huaman-ga», «Lambaye-que» en la columna Distrito del cuadro de un oficio con varios CUI).
+    Cada letra ocupa ~1,2 % del ancho del texto en vertical (las cifras, menos) más los dos \tabcolsep que la columna
+    resta. `holgura_de_pagina` es cuántas veces más ancho es el renglón que el de la página vertical: en apaisado la
+    misma palabra ocupa una fracción menor, así que su piso baja (ver _ANCHO_APAISADO)."""
+    return [min(0.3, (w * 0.012 + 0.035) / holgura_de_pagina) for w in palabra]
+
+
+# El renglón de una página apaisada es 1,4 veces el de una vertical: A4 con los márgenes del marco (core/config/margenes.tex
+# y classes/proyecto-de-ley.cls) da 15,9 cm de texto en vertical y 22,6 cm en horizontal, porque `lscape` intercambia
+# \textwidth y \textheight. Es una referencia para medir los pisos, no un ancho que se escriba en el .tex.
+_ANCHO_APAISADO = 1.4
+
+
+def _pide_apaisado(filas: list[dict], ncols: int, enteras: frozenset[int] = frozenset()) -> bool:
+    """¿El cuadro necesita una página horizontal? Sí cuando lo que su contenido pide como MÍNIMO no cabe en el ancho del
+    texto en vertical: la suma de los pisos de sus columnas pasa de 1 (2026-12-02, el cuadro de costos y beneficios del
+    PL-2026-010, de nueve columnas: pedía 1,6 veces el ancho de la página). Mide las dos cosas a la vez, el número de
+    columnas y el ancho que pide su texto, porque el piso de cada columna sale de su palabra más larga. Con tres
+    columnas o menos nunca se cumple (el piso está topado en 0,3), así que un cuadro angosto no se gira por una URL."""
+    if ncols < 2:
+        return False
+    return sum(_pisos(_medidas(filas, ncols, enteras)[1])) > 1
+
+
+def _anchos_proporcionales(
+    filas: list[dict], ncols: int, enteras: frozenset[int] = frozenset(), apaisado: bool = False
+) -> list[float]:
+    """Fracción del ancho para cada columna según su CONTENIDO real (2026-10-01:
+    en «Efecto de la vigencia» la columna «Resultado» necesitaba más que «Norma»).
+    Peso = largo medio del texto de la columna, sin bajar de la palabra más
+    larga (que no debe partirse) ni de un mínimo; luego se reparte el 100 %."""
+    largos, palabra = _medidas(filas, ncols, enteras)
     pesos = []
     for j in range(ncols):
         medio = sum(largos[j]) / len(largos[j]) if largos[j] else 10
@@ -382,20 +582,98 @@ def _anchos_proporcionales(filas: list[dict], ncols: int) -> list[float]:
     minimo = 0.5 / ncols
     fr = [max(x, minimo) for x in fr]
     s = sum(fr)
+    fr = [x / s for x in fr]
+    # Ni tan angosta que parta su palabra más larga: el piso de _pisos(). Lo que falta se quita, en proporción, a las
+    # columnas que tienen holgura (la del texto largo) y NUNCA por debajo de su propio piso: con nueve columnas el exceso
+    # se lo comía entero la única columna con holgura y salía NEGATIVA (2026-12-02, el cuadro de costos y beneficios del
+    # PL-2026-010: p{-0.179\linewidth} componía «Sustento» a una palabra por línea, con filas más altas que la página, y
+    # longtable sacaba una fila por página; el mismo descuento dejaba «Objetivo» en 0,128 en el cuadro de objetivos e
+    # indicadores, por debajo de su piso, partido en una palabra por línea).
+    piso = _pisos(palabra, _ANCHO_APAISADO if apaisado else 1.0)
+    # Si ni los pisos caben, se bajan todos en proporción (el cuadro no entra en este ancho: _pide_apaisado ya lo gira,
+    # salvo que se haya pedido vertical a mano). Así el reparto siempre suma 1 y ninguna columna queda en cero.
+    if sum(piso) > 1:
+        piso = [m / sum(piso) for m in piso]
+    fr = [max(x, m) for x, m in zip(fr, piso)]
+    for _ in range(ncols):
+        exceso = sum(fr) - 1
+        holgura = [x - m for x, m in zip(fr, piso)]
+        if exceso <= 1e-9 or sum(holgura) <= 1e-9:
+            break
+        # min(exceso, holgura): quitar más de la holgura que hay dejaría columnas en su piso y la suma por debajo de 1;
+        # el bucle vuelve a repartir lo que quede entre las que aún tienen holgura.
+        quita = min(exceso, sum(holgura))
+        fr = [max(m, x - quita * h / sum(holgura)) for x, h, m in zip(fr, holgura, piso)]
+    s = sum(fr)
     return [x / s for x in fr]
 
+
+# Los fondos de celda del editor (lista blanca) y su color tenue en el PDF.
+_FONDOS = {"gris": "black!10", "amarillo": "yellow!25", "verde": "green!15", "rojo": "red!15", "azul": "blue!12"}
 
 # Clases cuyas tablas reparten el ancho según el contenido y alinean el
 # texto a la izquierda (justificar en columnas estrechas abría huecos).
 _TABLA_PROPORCIONAL = {"proyecto-de-ley"}
 
 
-def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> str:
+# Una fila más alta que esto (en caracteres de su celda más larga) se parte por párrafos (2026-11-13).
+_FILA_ALTA = 900
+
+
+def _partir_filas_altas(filas: list[dict]) -> tuple[list[dict], set[int]]:
+    """LaTeX no parte una fila de longtable entre páginas: una fila de una página entera (la propuesta de articulado de
+    un oficio, 2026-11-13) saltaba a la página siguiente y dejaba la anterior en blanco bajo el rótulo. La fila cuya celda
+    más larga pasa de `_FILA_ALTA` caracteres y tiene varios párrafos se vuelve una fila por párrafo de esa celda: la
+    primera con las demás celdas, las siguientes con ellas vacías y sin línea entre medio (el índice va en el conjunto).
+    Las filas con celdas combinadas o de la hoja (subtotal, total) no se tocan."""
+    salida: list[dict] = []
+    continuas: set[int] = set()
+    for f in filas:
+        celdas = _hijos(f)
+        larga = max(range(len(celdas)), key=lambda k: len(_solo_texto(celdas[k])), default=None)
+        partes = _hijos(celdas[larga]) if larga is not None else []
+        if (
+            larga is None
+            or hoja.tipo_de_fila(f)
+            or any(int((c.get("attrs") or {}).get("colspan") or 1) > 1 for c in celdas)
+            or len(partes) < 2
+            or len(_solo_texto(celdas[larga])) <= _FILA_ALTA
+        ):
+            salida.append(f)
+            continue
+        # Tramos de párrafos: el primero, al menos el doble de lo que ocupan las demás celdas (son más angostas y van
+        # centradas a su lado: con un tramo corto quedaba un hueco debajo); los demás, de unos 500 caracteres.
+        otras = max((len(_solo_texto(c)) for j, c in enumerate(celdas) if j != larga), default=0)
+        tramos: list[list[dict]] = [[]]
+        for parte in partes:
+            minimo = 2 * otras if len(tramos) == 1 else 500
+            if tramos[-1] and sum(len(_solo_texto(x)) for x in tramos[-1]) >= minimo:
+                tramos.append([])
+            tramos[-1].append(parte)
+        for k, tramo in enumerate(tramos):
+            nuevas = [
+                {**c, "content": tramo} if j == larga else (c if k == 0 else {**c, "content": [{"type": "paragraph"}]})
+                for j, c in enumerate(celdas)
+            ]
+            if k:
+                continuas.add(len(salida))
+            salida.append({**f, "content": nuevas})
+    return salida, continuas
+
+
+def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, centrado: bool = False) -> str:
     """Tabla del editor (pegada de Word/Excel) -> longtable del
     framework (booktabs). SIEMPRE a todo el ancho del texto (columnas
     p{} que reparten \\linewidth de extremo a extremo) y parte entre
     páginas. `tamano` = comando de tamaño de letra de la tabla
-    (fmt_tabla_tamano del panel Formato)."""
+    (fmt_tabla_tamano del panel Formato). `centrado`: cada celda centrada de
+    arriba abajo (columnas m{} del paquete array; 2026-11-10, Edison: «los
+    encabezados y el contenido deben estar centrados de arriba y abajo» en el
+    cuadro de un oficio con varios CUI)."""
+    # Hoja de cálculo (2026-11-12, qillqasqa/latex/hoja.py): número de orden, subtotales, totales y formatos, recalculados
+    # aquí con las mismas reglas del editor. Una tabla sin nada de eso sale exactamente como antes.
+    con_hoja = hoja.es_hoja(nodo)
+    nodo = hoja.completar_tabla(nodo)
     filas = [f for f in _hijos(nodo) if f.get("type") == "tableRow"]
     if not filas:
         return ""
@@ -414,7 +692,43 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
     # Ancho de columna: uniforme, o según el contenido (la tabla SIEMPRE va de
     # extremo a extremo: las fracciones suman 1).
     ancho_col = rf"\dimexpr\linewidth/{ncols} - 2\tabcolsep\relax"
-    fracciones = _anchos_proporcionales(filas, ncols) if proporcional and ncols > 1 else None
+    attrs_tabla = nodo.get("attrs") or {}
+    numerar = bool(attrs_tabla.get("numerar"))
+    # Las cifras, a la derecha (como en una hoja de cálculo); el número de orden, al centro. Solo en las tablas que
+    # usan la hoja: las de siempre no cambian.
+    derecha: set[int] = set()
+    if con_hoja:
+        formatos = hoja.formato_de_columnas(nodo)
+        derecha = {j for j, sumar in enumerate(hoja.sumables(nodo)) if sumar}
+        derecha |= {j for j, f in enumerate(formatos) if f in ("numero", "moneda", "porcentaje")}
+        derecha.discard(0 if numerar else -1)
+    # La ORIENTACIÓN de la página del cuadro (2026-12-02, Edison: «debo tener en el editor opción de poder cambiar a
+    # horizontal o vertical una tabla, y debe ser automático también dependiendo de la información que contenga»): tres
+    # estados en el propio nodo de la tabla, `orientacion` = '' (automático), 'horizontal' o 'vertical'. En automático
+    # decide _pide_apaisado por el ancho que pide el contenido. `horizontal` (el interruptor de antes, 2026-11-10) sigue
+    # valiendo como 'horizontal' para los documentos ya guardados.
+    orientacion = str(attrs_tabla.get("orientacion") or "")
+    if orientacion not in ("horizontal", "vertical"):
+        orientacion = "horizontal" if attrs_tabla.get("horizontal") else ""
+    apaisado = orientacion == "horizontal" or (orientacion == "" and _pide_apaisado(filas, ncols, frozenset(derecha)))
+    fracciones = _anchos_proporcionales(filas, ncols, frozenset(derecha), apaisado) if proporcional and ncols > 1 else None
+    lineas = str(attrs_tabla.get("lineas") or "")
+    # Anchos pedidos en el editor (colwidth de la primera fila) y la columna «N.°», angosta: fijos; el resto se reparte
+    # lo que queda según el reparto de siempre (igual o por contenido).
+    fijos = hoja.anchos_explicitos(nodo, ncols)
+    if numerar and fijos[0] is None and ncols > 1:
+        fijos[0] = 0.045 + 0.012 * len(str(len(filas)))
+    if ncols > 1 and any(x is not None for x in fijos):
+        base = fracciones or [1 / ncols] * ncols
+        ocupado = sum(x for x in fijos if x is not None)
+        if ocupado > 0.92:
+            fijos = [x * 0.92 / ocupado if x is not None else None for x in fijos]
+            ocupado = 0.92
+        libres = sum(b for b, x in zip(base, fijos) if x is None)
+        resto = 1 - ocupado
+        fracciones = [x if x is not None else (b / libres * resto if libres else 0) for b, x in zip(base, fijos)]
+        if not libres:
+            fracciones = [x / ocupado for x in fracciones]
     # Alineación por celda DENTRO de la columna p{} (cada celda de tabular
     # es un grupo, así \centering/\raggedleft no se escapan): no requiere
     # el paquete array ni cambia el ancho de extremo a extremo.
@@ -425,7 +739,7 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
     # lugar. `tapadas` = columna -> filas que aún tapa.
     tapadas: dict[int, int] = {}
 
-    def render(f: dict, negrita: bool = False) -> str:
+    def render(f: dict, negrita: bool = False, color_fila: str = "") -> str:
         celdas = []
         en_esta = {k for k, v in tapadas.items() if v > 0}
         j = 0
@@ -439,12 +753,29 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
         for c in _hijos(f):
             saltar_tapadas()
             texto, colspan, align, rowspan = _celda(c)
+            if j in derecha and colspan == 1:
+                texto = texto.replace("S/ ", "S/~")  # el símbolo no se separa de su cifra
+            if align == "left" and colspan == 1:
+                if numerar and j == 0:
+                    align = "center"
+                elif j in derecha:
+                    align = "right"
             # Una celda que empieza con «[» tras el «\\» de la fila anterior se
             # leía como \\[espacio] y abortaba la compilación (hallado con el
             # cuadro comparativo, 2026-10-01: «[Pegue aquí el texto vigente]»).
             if texto.startswith("["):
                 texto = "{}" + texto
-            if negrita and texto:
+            # El fondo de la celda (2026-11-12; lista blanca: el nombre del editor -> un color tenue de xcolor).
+            fondo = _FONDOS.get(str((c.get("attrs") or {}).get("fondo") or ""))
+            # En el encabezado, el subtotal y el total la letra ya es seminegrita: una negrita encima (la que trae la celda)
+            # la ensanchaba sin verse distinta (2026-11-12, el total del oficio de los 33 CUI salía achicado).
+            if negrita and texto.startswith(r"\textbf{") and texto.endswith("}") and _balanceado(texto[8:-1]):
+                texto = texto[8:-1]
+            if negrita and texto and j in derecha and colspan == 1 and hoja.tipo_de_fila(f):
+                # El subtotal o el total en seminegrita es más ancho que las cifras de su columna (2026-11-12, el oficio
+                # de los 33 CUI: «S/ 2,682,451,522.85» se partía y salía del margen): si no cabe, se reduce lo justo.
+                texto = rf"\sbox0{{\fuentedatossemi {texto}}}\ifdim\wd0>\linewidth\resizebox{{\linewidth}}{{!}}{{\usebox0}}\else\usebox0\fi"
+            elif negrita and texto:
                 texto = rf"{{\fuentedatossemi {texto}}}"
             if rowspan > 1:
                 # \multirow{n}{=}: el ancho de la columna p{} (multirow 2.x).
@@ -452,11 +783,24 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
                 for k in range(j, j + colspan):
                     tapadas[k] = rowspan - 1
             j += colspan
+            if fondo:
+                texto = rf"\cellcolor{{{fondo}}}" + texto
             if colspan > 1:
                 letra = {"center": "c", "right": "r"}.get(align, "l")
                 celdas.append(rf"\multicolumn{{{colspan}}}{{{letra}}}{{{texto}}}")
+            elif fondo and texto.startswith(r"\cellcolor") and (align in _ALINEA_CELDA or proporcional or centrado):
+                # \cellcolor va fuera del grupo de alineación (colortbl lo exige al empezar la celda).
+                cuerpo = texto[len(rf"\cellcolor{{{fondo}}}"):]
+                envoltura = _ALINEA_CELDA.get(align, r"\raggedright" if proporcional else "")
+                celdas.append(rf"\cellcolor{{{fondo}}}{{{envoltura} {cuerpo}\par}}")
             elif align in _ALINEA_CELDA and texto:
                 celdas.append(rf"{{{_ALINEA_CELDA[align]} {texto}\par}}")
+            elif centrado and texto and len(_solo_texto(c)) > 40 and principal in (None, j - colspan):
+                # El texto largo del cuadro por contenido (el proyecto de inversión), JUSTIFICADO (2026-11-10, Edison: «los
+                # datos de proyectos de inversión deben estar justificados, no alineados a la izquierda»); lo corto
+                # (distrito, provincia) sigue en bandera: justificado, «San Juan / Bautista» se estiraba.
+                # Columna angosta: justificado sin huecos solo si corta palabras largas con guion.
+                celdas.append(rf"{{\hyphenpenalty=0\exhyphenpenalty=0\righthyphenmin=3 {texto}\par}}")
             elif proporcional and texto:
                 # En bandera (izquierda), con guiones: sin los huecos que deja
                 # justificar una columna estrecha.
@@ -466,27 +810,67 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
         saltar_tapadas()
         for k in en_esta:
             tapadas[k] -= 1
-        return " & ".join(celdas) + r" \\"
+        return color_fila + " & ".join(celdas) + r" \\"
 
-    col = rf"p{{{ancho_col}}}"
+    estilo = str(attrs_tabla.get("estilo") or "")
+    # La columna PRINCIPAL (la más ancha: el proyecto de inversión): solo ahí se justifica el texto largo (2026-11-10, Edison:
+    # «los datos de proyectos de inversión deben estar justificados»); en las angostas (distrito, entidad), justificar
+    # abría huecos y partía palabras: van en bandera (2026-11-12, el oficio de los 33 CUI).
+    # Solo si la tabla tiene sus anchos pedidos (todas sus columnas): sin ellos, como siempre (un documento que nadie tocó no
+    # cambia de largo).
+    principal = max(range(ncols), key=lambda k: fracciones[k]) if fracciones and all(x is not None for x in fijos) else None
+    tipo = "m" if centrado or attrs_tabla.get("vertical") == "centro" else "p"
+    # «cuadricula» (2026-11-12): todas las líneas, verticales incluidas; cada raya vertical resta su grosor.
+    cuadricula = lineas == "cuadricula"
+    resta = r" - \arrayrulewidth" if cuadricula else ""
+    col = rf"{tipo}{{\dimexpr\linewidth/{ncols} - 2\tabcolsep{resta}\relax}}" if cuadricula else rf"{tipo}{{{ancho_col}}}"
     if fracciones:
-        cols = [rf"p{{\dimexpr {x:.3f}\linewidth - 2\tabcolsep\relax}}" for x in fracciones]
-        # Las columnas no llevan \tabcolsep en los bordes (@{}): se reparte.
-        spec = "@{} " + " ".join(cols) + " @{}"
+        cols = [rf"{tipo}{{\dimexpr {x:.3f}\linewidth - 2\tabcolsep{resta}\relax}}" for x in fracciones]
     else:
-        spec = "@{} " + " ".join([col] * ncols) + " @{}"
-    out = [f"{{{tamano}", rf"\begin{{longtable}}{{{spec}}}", r"\toprule"]
+        cols = [col] * ncols
+    # Las columnas no llevan \tabcolsep en los bordes (@{}): se reparte. La cuadrícula sí (la raya necesita su aire).
+    spec = ("|" + "|".join(cols) + "|") if cuadricula else ("@{} " + " ".join(cols) + " @{}")
+    arriba, medio, abajo = (r"\hline", r"\hline", r"\hline") if cuadricula else (r"\toprule", r"\midrule", r"\bottomrule")
+    fina = r"\arrayrulecolor{black!25}\specialrule{0.3pt}{2pt}{2pt}\arrayrulecolor{black}"
+    # Desde aquí y hasta cerrar el cuadro, una nota al pie que caiga en una celda se recoge como NOTA DEL CUADRO
+    # (ver `_NOTAS_CUADRO`): un `\footnote` dentro de `longtable` se imprime encima del texto.
+    notas_cuadro: list[str] = []
+    marca_notas = _NOTAS_CUADRO.set(notas_cuadro)
+    out = [f"{{{tamano}", rf"\begin{{longtable}}{{{spec}}}", arriba]
     cuerpo_desde = 0
     if es_encabezado:
-        out += [render(filas[0], negrita=True), r"\midrule", r"\endhead"]
+        realce = r"\rowcolor{black!8}" if estilo in ("realce", "completo") else ""
+        out += [render(filas[0], negrita=True, color_fila=realce), medio, r"\endhead"]
         cuerpo_desde = 1
-    for i, f in enumerate(filas[cuerpo_desde:]):
-        # Tablas por contenido: un poco de aire entre filas (con celdas de
-        # varias líneas, sin él las filas se pegaban).
-        if proporcional and i:
-            out.append(r"\addlinespace[3pt]")
-        out.append(render(f))
-    out += [r"\bottomrule", r"\end{longtable}}"]
+    continuas = set()
+    filas_cuerpo = filas[cuerpo_desde:]
+    if not any(int((c.get("attrs") or {}).get("rowspan") or 1) > 1 for f in filas for c in _hijos(f)):
+        filas_cuerpo, continuas = _partir_filas_altas(filas_cuerpo)
+    for i, f in enumerate(filas_cuerpo):
+        especial = hoja.tipo_de_fila(f)
+        if i in continuas:
+            # La continuación de una fila alta partida (_partir_filas_altas): sin línea, el mismo renglón a la vista.
+            pass
+        elif i and especial == "total":
+            # El total, tras una línea como la del encabezado; el subtotal, tras una fina.
+            out.append(medio)
+        elif i and especial == "subtotal":
+            out.append(r"\hline" if cuadricula else fina)
+        elif i and cuadricula:
+            out.append(r"\hline")
+        elif i and lineas == "filas":
+            out.append(fina)
+        elif proporcional and i:
+            # Tablas por contenido: un poco de aire entre filas (con celdas de
+            # varias líneas, sin él las filas se pegaban).
+            # Centradas de arriba abajo, entre fila y fila una línea gris muy fina con aire (2026-11-10, Edison: «un pequeño y
+            # sutil espacio para que se diferencie que está comenzando otra celda»).
+            out.append(r"\arrayrulecolor{black!20}\specialrule{0.3pt}{4pt}{4pt}\arrayrulecolor{black}" if centrado else r"\addlinespace[3pt]")
+        # Filas alternas con fondo tenue (estilo «cebra» o «completo»): las de datos pares.
+        cebra = r"\rowcolor{black!4}" if estilo in ("cebra", "completo") and not especial and i % 2 == 1 else ""
+        out.append(render(f, negrita=bool(especial), color_fila=cebra))
+    out += [abajo, r"\end{longtable}}"]
+    _NOTAS_CUADRO.reset(marca_notas)
     # Cuadro con rótulo (2026-10-05): «CUADRO — N° n» y su título encima, la
     # fuente debajo; mismo estilo que la fotografía (partes-comunes.tex). El
     # contador lo declara con_paquetes() solo si hay cuadros.
@@ -494,14 +878,39 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
     titulo = escapar(" ".join(str(attrs.get("titulo") or "").split()))
     fuente = _texto_con_urls(" ".join(str(attrs.get("fuente") or "").split()))
     if titulo or fuente:
+        # Y con notas, el sitio que ellas piden (2026-12-03): un cuadro corto que terminaba justo al pie de la página
+        # dejaba su línea «Nota:» sola en la siguiente, con las letras de las celdas en una hoja y su explicación en
+        # otra. Pidiendo el sitio desde el principio, el cuadro entero baja con su pie. Dos renglones por nota y
+        # nunca más de seis: lo que pida un cuadro que de todos modos parte páginas no lo arregla nadie.
+        alto_notas = min(6, 2 * len(notas_cuadro))
         rotulo = (
-            r"\par\medskip\begingroup\centering\refstepcounter{cuadroqillqa}"
-            r"{\color{franjacongreso}\bfseries CUADRO — N° \thecuadroqillqa}\par"
-            + (rf"{{\color{{franjacongreso}}\itshape {titulo}}}\par" if titulo else "")
+            # Nunca el rótulo solo al pie de una página (2026-11-18, el cuadro de derechos del proyecto de salud): si no
+            # caben el rótulo, el título y unas filas, el cuadro empieza en la siguiente.
+            rf"\par\needspace{{{7 + alto_notas}\baselineskip}}\medskip\begingroup\centering\refstepcounter{{cuadroqillqa}}"
+            # En negro (2026-11-13, Edison: el título del cuadro «en color rojo» no va en un oficio).
+            r"{\bfseries CUADRO — N° \thecuadroqillqa}\par"
+            + (rf"{{\itshape {titulo}}}\par" if titulo else "")
             + r"\endgroup\nopagebreak\smallskip"
         )
-        pie = rf"{{\footnotesize\noindent Fuente: {fuente}\par}}\medskip" if fuente else r"\medskip"
-        out = [rotulo, *out, pie]
+        pie = rf"{{\footnotesize\noindent Fuente: {fuente}\par}}" if fuente else ""
+        out = [rotulo, *out, *([pie] if pie else [])]
+    # Las notas del cuadro, bajo él y tras la fuente (APA 7: la nota general primero, las específicas después), cada
+    # una con la letra de su llamada. Van aquí y no al pie de la página: ver `_NOTAS_CUADRO`. `\nopagebreak` las
+    # pega a lo anterior: sin él, la línea se iba sola a la página siguiente y la letra de la celda quedaba sin su
+    # nota (visto al compilar el PL-2026-010).
+    if notas_cuadro:
+        renglones = " ".join(
+            rf"\textsuperscript{{{letra_nota_cuadro(i)}}}\,{_texto_con_urls(t)}" + ("" if t.endswith(".") else ".")
+            for i, t in enumerate(notas_cuadro, 1)
+        )
+        out.append(rf"\nopagebreak{{\footnotesize\noindent Nota: {renglones}\par}}")
+    if titulo or fuente or notas_cuadro:
+        out.append(r"\medskip")
+    # Un cuadro muy ancho, en una página horizontal (pdflscape: el visor la muestra girada). `landscape` deja el cuadro
+    # en páginas propias (abre y cierra con \clearpage): es el precio de girar el papel, y por eso solo se gira el que
+    # no cabe de otro modo.
+    if apaisado:
+        out = [r"\begin{landscape}", *out, r"\end{landscape}"]
     return "\n".join(out)
 
 
@@ -509,7 +918,7 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False) -> s
 # 0.75 cm, con tres modos. Los valores vienen ACOTADOS aquí (lista blanca:
 # entero pequeño y modo conocido), así que no abren inyección.
 _PASO_SANGRIA_CM = 0.75
-_MODOS_SANGRIA = {"completa", "primera", "francesa"}
+_MODOS_SANGRIA = {"completa", "primera", "francesa", "ambos"}
 
 
 def _con_sangria(nodo: dict, contenido: str) -> str:
@@ -529,6 +938,10 @@ def _con_sangria(nodo: dict, contenido: str) -> str:
     if modo == "francesa":
         # Primera línea al margen; las siguientes, adentro (colgante).
         return f"{{\\hangindent={cm}\\hangafter=1 {contenido}\\par}}"
+    if modo == "ambos":
+        # Cita (2026-11-16): el bloque entra lo mismo por los dos lados, para el texto que se reproduce literal.
+        # \addtolength, no \setlength: conserva el estiramiento que \raggedright o \centering ponen afuera.
+        return f"{{\\addtolength{{\\leftskip}}{{{cm}}}\\addtolength{{\\rightskip}}{{{cm}}}\\noindent {contenido}\\par}}"
     # completa: todo el bloque corrido a la derecha, primera línea incluida.
     return (
         f"{{\\setlength{{\\leftskip}}{{{cm}}}\\noindent {contenido}\\par}}"
@@ -573,6 +986,9 @@ def _bloque(nodo: dict, clase: str, tabla_tamano: str = "\\small") -> str:
     tipo = nodo.get("type")
     if tipo == "fotografia":
         return fotografia(nodo)
+    if tipo == "grafico":
+        # Gráfico estadístico con sus datos (2026-11-18; latex/grafico.py): «FIGURA — N° n», dibujado en TikZ.
+        return _grafico.a_latex(nodo.get("attrs") or {}, texto_fuente=lambda f: _texto_con_urls(f))
     if tipo == "paragraph":
         return _alineado(nodo, _con_sangria(nodo, _parrafo(nodo)))
     if tipo == "saltoPagina":
@@ -585,7 +1001,12 @@ def _bloque(nodo: dict, clase: str, tabla_tamano: str = "\\small") -> str:
     if tipo == "orderedList":
         return _lista(nodo, "enumerate", clase, tabla_tamano)
     if tipo == "table":
-        return _tabla(nodo, tabla_tamano, proporcional=clase in _TABLA_PROPORCIONAL)
+        # `anchos: "contenido"` en la tabla (2026-11-09; el cuadro de proyectos de un oficio con varios CUI): columnas según su
+        # contenido en cualquier clase. Sin el atributo, como siempre (uniformes, salvo las clases de _TABLA_PROPORCIONAL).
+        por_contenido = str((nodo.get("attrs") or {}).get("anchos") or "") == "contenido"
+        # El cuadro por contenido, además, centrado de arriba abajo; las tablas del proyecto de ley siguen arriba (textos
+        # largos que se comparan renglón a renglón).
+        return _tabla(nodo, tabla_tamano, proporcional=por_contenido or clase in _TABLA_PROPORCIONAL, centrado=por_contenido)
     # Bloque desconocido (p. ej. imagen pegada de Word): se rescata su
     # texto interno; si no tiene, se OMITE sin abortar la compilación.
     return _solo_texto(nodo)
@@ -611,16 +1032,29 @@ def cuerpo_a_latex(
 # carga (2026-10-05). Se añaden al .tex generado SOLO si se usan, antes de
 # \begin{document}: el marco no se toca y el resto de documentos no cambia.
 _PAQUETES = (
-    ("\\sout{", "\\usepackage[normalem]{ulem}"),
-    ("\\uline{", "\\usepackage[normalem]{ulem}"),
+    ("\\underLine{", "\\usepackage{lua-ul}"),
+    ("\\strikeThrough{", "\\usepackage{lua-ul}"),
     ("\\multirow{", "\\usepackage{multirow}"),
     ("{cuadroqillqa}", "\\newcounter{cuadroqillqa}"),
+    # Los gráficos (2026-11-18, latex/grafico.py): TikZ, su rayado (lo estimado) y el contador de figuras.
+    ("\\begin{tikzpicture}", "\\usepackage{tikz}"),
+    ("pattern=", "\\usetikzlibrary{patterns}"),
+    ("{figuraqillqa}", "\\newcounter{figuraqillqa}"),
     ("\\needspace{", "\\usepackage{needspace}"),
+    # La línea gris entre filas del cuadro por contenido (colortbl; carga array).
+    ("\\arrayrulecolor", "\\usepackage{colortbl}"),
+    ("\\rowcolor", "\\usepackage{colortbl}"),
+    ("\\cellcolor", "\\usepackage{colortbl}"),
+    ("\\begin{landscape}", "\\usepackage{pdflscape}"),
+    ("\\resizebox", "\\usepackage{graphicx}"),
+    # Las columnas centradas de arriba abajo (m{}) son del paquete array.
+    ("{m{", "\\usepackage{array}"),
+    (" m{", "\\usepackage{array}"),
 )
 
 
 def con_paquetes(tex: str) -> str:
-    faltan = [paquete for uso, paquete in _PAQUETES if uso in tex and paquete not in tex]
+    faltan = list(dict.fromkeys(paquete for uso, paquete in _PAQUETES if uso in tex and paquete not in tex))
     if not faltan or "\\begin{document}" not in tex:
         return tex
     return tex.replace("\\begin{document}", "\n".join(faltan) + "\n\\begin{document}", 1)

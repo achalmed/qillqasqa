@@ -1,0 +1,134 @@
+"""tests/test_destinos.py — cada destinatario y cada copia con su seguimiento propio (servicios/destinos.py, 2026-11-12):
+la lista, de quién parece un cargo y en qué está cada destino. Sin base de datos.
+Uso: .venv/bin/python -m pytest -q tests/test_destinos.py
+"""
+import os
+
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://x:y@127.0.0.1/z")
+os.environ.setdefault("JWT_SECRET", "prueba")
+
+from qillqasqa.servicios import destinos as d  # noqa: E402
+
+CAMPOS = {"destinatario_nombre": "Wilfredo Oscorima Núñez", "destinatario_cargo": "Gobernador Regional",
+          "destinatario_institucion": "Gobierno Regional de Ayacucho",
+          "con_copia": "Señor:\nDirector de la Dirección Regional de Educación de Ayacucho (DREA)"}
+DREA = "Director de la Dirección Regional de Educación de Ayacucho (DREA)"
+
+
+def test_la_lista_de_destinos():
+    lista = d.de_campos(CAMPOS)
+    assert [(x["clave"], x["rol"]) for x in lista] == [("Wilfredo Oscorima Núñez", "destinatario"), (DREA, "copia")]
+    assert d.principales({"destinatario_nombre": "Ana Ríos — Alcaldesa\nLuis Soto — Alcalde"}) == ["Ana Ríos", "Luis Soto"]
+    assert d.principales({"destinatario_nombre": ["Ana Ríos — Alcaldesa", "Luis Soto"]}) == ["Ana Ríos", "Luis Soto"]
+    assert d.principales({}) == []
+
+
+def test_el_cargo_de_la_drea_no_es_del_gobernador():
+    """El caso del 2026-11-12: la constancia de SIDWARI de la DREA se subió como cargo del Gobernador."""
+    sello = ("Dirección Regional de Educación de Ayacucho\nSIDWARI\nRecepcionado\nNº de documento: 2026-0017518\n"
+             "Oficina receptora: DREA-MESA DE PARTES")
+    s = d.sugerir(sello, d.de_campos(CAMPOS))
+    assert s and s["clave"] == DREA and s["rol"] == "copia"
+    gore = "GOBIERNO REGIONAL DE AYACUCHO\nTRÁMITE DOCUMENTARIO\nRECIBIDO 12 NOV 2026 Reg. 45123"
+    assert d.sugerir(gore, d.de_campos(CAMPOS))["rol"] == "destinatario"
+    # Un sello que no nombra a nadie, o un documento con un solo destino: no se sugiere.
+    assert d.sugerir("RECIBIDO 12/11/2026 10:06 Firma: ____", d.de_campos(CAMPOS)) is None
+    assert d.sugerir(sello, d.de_campos({"destinatario_nombre": "Ana Ríos"})) is None
+
+
+def test_la_situacion_de_cada_destino():
+    lista = d.de_campos(CAMPOS)
+    cargos = [{"id": 1, "categoria": "recepcion", "etiqueta": "", "fecha_recepcion": "2026-11-11", "medio": "mesa_partes",
+               "expediente": "", "nombre": "CR-1.pdf"},
+              {"id": 2, "categoria": "recepcion_copia", "etiqueta": DREA, "fecha_recepcion": "2026-11-11", "medio": "mesa_partes",
+               "expediente": "2026-0017518", "nombre": "CR-2.pdf"}]
+    acts = [{"id": 5, "fecha": "2026-11-12", "clase": "derivacion", "texto": "Remitido a DREA-DIRECCION", "destino": DREA,
+             "oficina": "DREA-DIRECCION", "codigo": "2026-0017518", "enlace": "https://sidwari.ejemplo/seg?nu_exp=2026-0017518"},
+            {"id": 3, "fecha": "2026-11-12", "clase": "nota", "texto": "retirada", "destino": DREA, "retirada": True}]
+    s = d.situacion(lista, cargos, acts, expediente_doc="EXP-GORE-1")
+    gore, drea = s
+    assert gore["etapa"] == "recibido" and gore["expediente"] == "EXP-GORE-1" and gore["cargo_recepcion"]["id"] == 1
+    assert gore["ultimo"] is None and gore["movimientos"] == 0
+    assert drea["etapa"] == "en_tramite" and drea["expediente"] == "2026-0017518" and drea["cargo_recepcion"]["id"] == 2
+    assert drea["ultimo"]["oficina"] == "DREA-DIRECCION" and drea["enlace"].startswith("https://") and drea["movimientos"] == 1
+    # Sin cargo ni movimientos: sin_cargo; la copia que no devuelve cargo (Oficial Mayor): no_devuelve.
+    otra = d.situacion(d.de_campos({**CAMPOS, "con_copia": "Señor:\nJuan Pérez\nOficial Mayor"}), [], [])
+    assert [x["etapa"] for x in otra] == ["sin_cargo", "no_devuelve"]
+
+
+def test_misma_clave():
+    assert d.misma_clave("Director de la DREA", "director de la drea ")
+    assert not d.misma_clave("", "x") and not d.misma_clave("Ana", "Ana María Ríos")
+
+
+def test_una_constancia_aparte_se_lee_entera():
+    """La constancia de SIDWARI repite una línea del oficio (la de la copia); el oficio sellado, casi todo."""
+    oficio = "Señor\nWilfredo Oscorima Núñez\nGobernador Regional\nCon copia a:\nDirección Regional de Educación de Ayacucho\nAsunto: reunión"
+    constancia = "Dirección Regional de Educación de Ayacucho\nSIDWARI\nRecepcionado\nNº de documento: 2026-0017518\nOficina receptora: MESA DE PARTES"
+    from qillqasqa.servicios.expediente_externo import lo_agregado
+
+    agregado = lo_agregado(constancia, oficio)
+    assert "Dirección Regional" not in agregado
+    assert d.texto_para_sugerir(constancia, agregado) == constancia
+    sellado = oficio + "\nRECIBIDO 12 NOV 2026"
+    assert d.texto_para_sugerir(sellado, lo_agregado(sellado, oficio)) == "RECIBIDO 12 NOV 2026"
+    lista = d.de_campos(CAMPOS)
+    assert d.sugerir(d.texto_para_sugerir(constancia, agregado), lista)["rol"] == "copia"
+
+
+def test_el_membrete_con_las_dos_entidades_es_de_la_mas_especifica():
+    lista = d.de_campos(CAMPOS)
+    membrete = "GOBIERNO REGIONAL DE AYACUCHO\nDIRECCIÓN REGIONAL DE EDUCACIÓN\nMESA DE PARTES - RECIBIDO"
+    assert d.sugerir(membrete, lista)["rol"] == "copia"
+
+
+def test_a_quien_ya_se_entrego():
+    """El aviso de Enviados mientras se va enviando (2026-11-12)."""
+    lista = d.de_campos(CAMPOS)
+    nada = d.entrega(lista, [], [])
+    assert [(x["quien"], x["entregado"]) for x in nada] == [("Wilfredo Oscorima Núñez", False), (DREA, False)]
+    por_whatsapp = d.entrega(lista, [], [{"clave": DREA, "estado": "enviado", "via": "whatsapp", "fecha": "2026-11-11"}])
+    assert [x["entregado"] for x in por_whatsapp] == [False, True] and por_whatsapp[1]["como"] == "por WhatsApp"
+    con_cargo = d.entrega(lista, [{"categoria": "recepcion", "etiqueta": "", "fecha_recepcion": "2026-11-11", "medio": "mesa_partes"}], [])
+    assert con_cargo[0]["entregado"] and con_cargo[0]["como"] == "en mesa de partes" and not con_cargo[1]["entregado"]
+    # El cargo de la copia no es el del destinatario, ni al revés.
+    solo_copia = d.entrega(lista, [{"categoria": "recepcion_copia", "etiqueta": DREA, "fecha_recepcion": "2026-11-12", "medio": ""}], [])
+    assert [x["entregado"] for x in solo_copia] == [False, True]
+    # Un envío preparado (pendiente) no es una entrega; la copia que no devuelve cargo no se cuenta.
+    assert not d.entrega(lista, [], [{"clave": DREA, "estado": "pendiente", "via": "correo"}])[1]["entregado"]
+    assert len(d.entrega(d.de_campos({**CAMPOS, "con_copia": "Señor:\nJuan Pérez\nOficial Mayor"}), [], [])) == 1
+
+
+def test_la_entrega_parcial_y_las_copias_en_enviar():
+    from qillqasqa.servicios import envio, envios
+    from qillqasqa.servicios.adjuntos import cubiertos
+
+    assert envio.entrega_parcial("recepcion_copia", "FIRMADO", False)
+    assert not envio.entrega_parcial("recepcion", "FIRMADO", True)      # con él pasó a ENVIADO: ya lo avisa el estado
+    assert not envio.entrega_parcial("recepcion", "ENVIADO", False)     # eso es el cargo tardío
+    assert not envio.entrega_parcial("firmado", "FIRMADO", False)
+    copias = envios.copias_como_destinos(CAMPOS)
+    assert [(c.clave, c.nombre) for c in copias] == [(DREA, "")] and "Educación" in copias[0].institucion
+    persona = envios.copias_como_destinos({"con_copia": "Señora:\nAna Quispe Huamán\nDirectora Regional de Educación"})
+    assert persona[0].nombre == "Ana Quispe Huamán" and persona[0].cargo == "Directora Regional de Educación"
+    # El envío a una copia no cubre al destinatario.
+    c = {"recepciones": [], "envios": [{"clave": DREA, "estado": "enviado", "rol": "copia"}]}
+    assert cubiertos(c, 1) == 0
+    assert cubiertos({"recepciones": [], "envios": [{"clave": "Wilfredo Oscorima Núñez", "estado": "enviado", "rol": "destinatario"}]}, 1) == 1
+
+
+def test_la_ruta_de_cada_destino_para_el_laboratorio():
+    lista = d.de_campos(CAMPOS)
+    cargos = [{"id": 2, "categoria": "recepcion_copia", "etiqueta": DREA, "fecha_recepcion": "2026-11-11", "medio": "mesa_partes",
+               "expediente": "2026-0017518", "nombre": "CR-2.pdf"}]
+    acts = [{"id": 5, "fecha": "2026-11-12", "clase": "derivacion", "texto": "Remitido", "destino": DREA, "oficina": "DREA-DIRECCION",
+             "confirmada": True},
+            {"id": 6, "fecha": "2026-11-12", "clase": "nota", "texto": "por ver", "destino": DREA, "confirmada": False}]
+    gore, drea = d.situacion(lista, cargos, acts, hoy="2026-11-14")
+    assert gore["ruta"]["sin_informacion"] and gore["lista"] == []
+    # El cargo cuenta como la recepción: recepción (11/11, 1 día) → derivación (12/11, 2 días hasta hoy).
+    assert [e["clase"] for e in drea["ruta"]["etapas"]] == ["recepcion", "derivacion"]
+    assert [e["dias"] for e in drea["ruta"]["etapas"]] == [1, 2] and drea["ruta"]["actual"]["oficina"] == "DREA-DIRECCION"
+    assert drea["por_confirmar"] == 1 and [m["id"] for m in drea["lista"]] == [6, 5]
+    # Sin `hoy`, lo de siempre (la fila «Después del envío»).
+    assert "ruta" not in d.situacion(lista, cargos, acts)[1]

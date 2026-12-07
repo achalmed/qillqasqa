@@ -28,7 +28,7 @@ from qillqasqa.modelos import Adjunto, Documento, Evento
 from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios.lectura_documental import hoy_local as hoy_lima
 from qillqasqa.tipos import tipo_config
-from tiqsi.modulo import opcional
+from qillqasqa.servicios.personal import opcional
 
 router = APIRouter(prefix="/api/estadisticas", tags=["estadisticas"])
 
@@ -58,15 +58,14 @@ _FINALES = {"ENVIADO", "ARCHIVADO"}
 def _destinatarios(doc: Documento) -> list[str]:
     """Mismo criterio que la bandeja: líneas de destinatario_nombre, tomando
     el nombre antes de « — »."""
-    return [
-        l.split(" — ", 1)[0].strip()
-        for l in ((doc.campos or {}).get("destinatario_nombre") or "").splitlines()
-        if l.strip()
-    ]
+    from qillqasqa.servicios.destinos import principales
+
+    return principales(doc.campos)
 
 
 @router.get("")
 async def estadisticas(
+    todo: bool = False,
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
@@ -92,11 +91,15 @@ async def estadisticas(
         if d.estado == "ENVIADO":
             fila["enviados"] += 1
 
-    # ----- por mes (creados; últimos 12 meses con hueco en 0) ------------
+    # ----- por mes (creados; últimos 12 meses con hueco en 0; con `todo`, desde el primero) ---------------
+    # `todo` (2026-10-22, Edison: «solo muestra los últimos o relevantes; que tenga la capacidad de mostrar todo»):
+    # todos los meses, todas las instituciones y destinatarios, toda la actividad y todos los pendientes.
     ahora = datetime.now(timezone.utc)
     meses = []
     a, m = ahora.year, ahora.month
-    for _ in range(12):
+    primero = min((d.creado_en for d in docs if d.creado_en), default=ahora)
+    n_meses = max(12, (ahora.year - primero.year) * 12 + ahora.month - primero.month + 1) if todo else 12
+    for _ in range(n_meses):
         meses.append(f"{a:04d}-{m:02d}")
         m -= 1
         if m == 0:
@@ -130,14 +133,17 @@ async def estadisticas(
                    "pendientes": [], "por_nodo": {}, "por_doc": {}}
     top_inst = [
         {"nombre": n, "total": t, "foco": foco_inst.get(svc_inst.plano(svc_inst.normalizar(n)[0]), "")}
-        for n, t in inst.most_common(12)
+        for n, t in inst.most_common(None if todo else 12)
     ]
     top_dest = [
         {"nombre": n, "total": t, "foco": foco_pers.get(por_persona(n), "")}
-        for n, t in dest.most_common(12)
+        for n, t in dest.most_common(None if todo else 12)
     ]
     for interno in ("por_nodo", "por_doc"):
         corresp.pop(interno)
+    if not todo:
+        corresp["por_institucion"] = corresp["por_institucion"][:12]
+        corresp["pendientes"] = corresp["pendientes"][:10]
 
     # ----- adjuntos por categoría ----------------------------------------
     # Firmados: DOCUMENTOS con su firmado (no archivos), comparable con «Firmado» y
@@ -159,10 +165,11 @@ async def estadisticas(
 
     # ----- actividad (eventos por día, últimos 30) -----------------------
     desde = ahora - timedelta(days=30)
+    filtro_desde = [] if todo else [Evento.fecha >= desde]
     filas_ev = (
         await sesion.execute(
             select(func.date(Evento.fecha), func.count())
-            .where(Evento.fecha >= desde)
+            .where(*filtro_desde)
             .group_by(func.date(Evento.fecha))
             .order_by(func.date(Evento.fecha))
         )

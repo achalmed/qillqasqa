@@ -16,6 +16,7 @@ observaciones o indicaciones sin levantar, la bandeja las marca en la fila del
 documento y el editor las muestra arriba.
 """
 
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -33,6 +34,70 @@ ETIQUETA_TIPO = {
 }
 # Los que quedan «abiertos» hasta que alguien los da por atendidos.
 _PENDIENTES = ("observacion", "indicacion")
+
+
+# Para comparar dos observaciones da igual la clase de comilla o el espacio de más: quien lee ve el
+# mismo texto (Edison, 2026-11-28: «no quiero ver ninguna duplicidad»). Solo normaliza la HUELLA; el
+# texto se guarda tal como llegó, con las comillas del contrato de voz.
+_IGUALES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u00ab": '"', "\u00bb": '"',
+                          "\u2018": "'", "\u2019": "'", "\u2032": "'"})
+
+
+def _huella(texto: str, seccion: str) -> str:
+    plano = " ".join((texto or "").translate(_IGUALES).split())
+    return plano + "\x00" + (seccion or "")
+
+
+def sobran_repetidos(filas: Iterable[tuple[int, int, str, str, bool]]) -> set[int]:
+    """De cada grupo de copias idénticas deja UNA y devuelve los ids que sobran.
+
+    Las creó el doble pegado de la misma revisión con IA, antes de que `cuales_faltan` lo impidiera
+    (2026-11-28). Agrupa por documento, texto y parte —el mismo criterio que las evita— y se queda con la
+    copia más antigua de las PENDIENTES, para no quitar la que alguien pueda estar atendiendo; si todas están
+    atendidas, con la más antigua. Las filas son (id, documento, texto, parte, resuelto); el id crece con el
+    tiempo, así que el menor es el más antiguo. Pura.
+    """
+    grupos: dict[tuple[int, str], list[tuple[int, bool]]] = {}
+    for id_, documento, texto, seccion, resuelto in filas:
+        grupos.setdefault((documento, _huella(texto, seccion)), []).append((id_, resuelto))
+    sobran: set[int] = set()
+    for copias in grupos.values():
+        if len(copias) < 2:
+            continue
+        pendientes = [i for i, resuelto in copias if not resuelto]
+        se_queda = min(pendientes) if pendientes else min(i for i, _ in copias)
+        sobran.update(i for i, _ in copias if i != se_queda)
+    return sobran
+
+
+def cuales_faltan(
+    existentes: Iterable[tuple[str, str, str, bool]],
+    entrantes: Iterable[tuple[str, str, str]],
+) -> list[int]:
+    """Cuáles de las observaciones que llegan en un lote hay que crear, por su posición.
+
+    Pegar DOS VECES la misma respuesta de la IA duplicaba cada observación (Edison, 2026-11-28: «he pegado dos
+    veces el mismo resultado y se duplicaron»). La regla, con el mismo texto y la misma parte:
+
+    - si ya está PENDIENTE, no se repite: es la que se está mirando;
+    - si es una NOTA y ya existe, tampoco: una nota nace atendida y repetirla solo llena el historial;
+    - una observación ya ATENDIDA sí vuelve a entrar: que la IA la señale otra vez significa que no se arregló;
+    - dentro del mismo lote nada se repite.
+
+    `existentes` son (texto, sección, tipo, resuelto) y `entrantes`, (texto, sección, tipo). Pura.
+    """
+    previos = list(existentes)  # se recorre dos veces: con un generador la segunda pasada vendría vacía
+    pendientes_ya = {_huella(x, s) for x, s, _, resuelto in previos if not resuelto}
+    notas_ya = {_huella(x, s) for x, s, tipo, _ in previos if tipo == "nota"}
+    en_este_lote: set[str] = set()
+    faltan: list[int] = []
+    for i, (texto, seccion, tipo) in enumerate(entrantes):
+        huella = _huella(texto, normalizar_seccion(seccion))
+        if huella in en_este_lote or huella in pendientes_ya or (tipo == "nota" and huella in notas_ya):
+            continue
+        en_este_lote.add(huella)
+        faltan.append(i)
+    return faltan
 
 # Longitud mínima útil: un comentario de dos letras no explica nada.
 LARGO_MINIMO = 5

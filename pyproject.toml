@@ -11,7 +11,9 @@ readme = "README.md"
 license = "AGPL-3.0-only"
 requires-python = ">=3.11"
 dependencies = ["tiqsi", "fastapi>=0.110", "pydantic-settings>=2", "python-multipart>=0.0.9", "sqlalchemy[asyncio]>=2",
-                "asyncpg>=0.29", "PyYAML>=6", "python-docx>=1.1"]
+                "asyncpg>=0.29", "PyYAML>=6", "python-docx>=1.1",
+                # Las piezas gráficas de los emisores (logo, sello, marca de agua) se validan y normalizan a PNG.
+                "Pillow>=10"]
 
 [project.optional-dependencies]
 sola = ["uvicorn[standard]>=0.30"]

@@ -24,18 +24,30 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import config
 
 
-def _recortar(im: Image.Image, aspecto: tuple[int, int], ancla: str = "centro") -> Image.Image:
-    """Recorte a la proporción pedida (ancho:alto). `ancla` decide qué franja se
-    conserva cuando se recorta la altura: arriba | centro | abajo."""
+_ANCLAS = {"arriba": 0.0, "izquierda": 0.0, "centro": 0.5, "abajo": 1.0, "derecha": 1.0}
+
+
+def fraccion(ancla) -> float:
+    """Dónde cae la franja que se conserva, de 0 (arriba o a la izquierda) a 1 (abajo o a la derecha): los
+    nombres de siempre o, desde el 2026-10-22, el número que deja la web al arrastrar el recorte («0.37»)."""
+    try:
+        return min(1.0, max(0.0, float(ancla)))
+    except (TypeError, ValueError):
+        return _ANCLAS.get(str(ancla or "centro"), 0.5)
+
+
+def _recortar(im: Image.Image, aspecto: tuple[int, int], ancla="centro", ancla_x="centro") -> Image.Image:
+    """Recorte a la proporción pedida (ancho:alto). `ancla` decide qué franja se conserva cuando se recorta la
+    altura (arriba | centro | abajo, o una fracción); `ancla_x`, cuando se recortan los lados."""
     aw, ah = aspecto
     w, h = im.size
     objetivo = aw / ah
     if w / h > objetivo:                    # demasiado ancha → recortar lados
         nw = int(round(h * objetivo))
-        x0 = (w - nw) // 2
+        x0 = int((w - nw) * fraccion(ancla_x))
         return im.crop((x0, 0, x0 + nw, h))
     nh = int(round(w / objetivo))           # demasiado alta → recortar arriba/abajo
-    y0 = {"arriba": 0, "abajo": h - nh}.get(ancla, (h - nh) // 2)
+    y0 = int((h - nh) * fraccion(ancla))
     return im.crop((0, y0, w, y0 + nh))
 
 
@@ -99,9 +111,10 @@ def preparar(carpeta_informe: Path, fotos: dict, forzar=False, portada_id: str |
         # 1400 px el PDF superaba los 8 MB del portal). En las verticales,
         # fotos.yaml → recorte: arriba | centro | abajo elige la franja.
         ancla = f.get("recorte") or "centro"
+        ancla_x = f.get("recorte_x") or "centro"
         destino_g = dir_sel / f"{base}_g.jpg"
         if forzar or not destino_g.exists():
-            im = _recortar(_abrir(origen), config.GALERIA_ASPECTO, ancla)
+            im = _recortar(_abrir(origen), config.GALERIA_ASPECTO, ancla, ancla_x)
             im.thumbnail((config.GALERIA_LADO_MAX, config.GALERIA_LADO_MAX))
             im.save(destino_g, "JPEG", quality=config.GALERIA_CALIDAD, optimize=True, progressive=True)
         listas[f["id"]]["archivo_galeria"] = destino_g.name
@@ -109,7 +122,7 @@ def preparar(carpeta_informe: Path, fotos: dict, forzar=False, portada_id: str |
         if f["id"] in (apaisadas or set()) and listas[f["id"]]["orientacion"] == "vertical":
             destino_h = dir_sel / f"{base}_h.jpg"
             if forzar or not destino_h.exists():
-                im = _recortar(_abrir(origen), config.FOTO_ASPECTO_H, ancla)
+                im = _recortar(_abrir(origen), config.FOTO_ASPECTO_H, ancla, ancla_x)
                 im.thumbnail((config.FOTO_LADO_MAX, config.FOTO_LADO_MAX))
                 im.save(destino_h, "JPEG", quality=config.FOTO_CALIDAD, optimize=True, progressive=True)
             listas[f["id"]]["archivo_apaisado"] = destino_h.name
@@ -118,13 +131,18 @@ def preparar(carpeta_informe: Path, fotos: dict, forzar=False, portada_id: str |
     pid = portada_id or fotos.get("portada")
     if pid:
         reg = next((x for x in fotos["fotos"] if x["id"] == pid), None)
-        if reg and reg.get("estado") == "publica":
-            origen = banco / reg["origen"]
-            destino = dir_sel / "portada.jpg"
-            marca = dir_sel / ".portada_id"
-            if forzar or not destino.exists() or not marca.exists() or marca.read_text() != pid:
+        origen = banco / reg["origen"] if reg else None
+        destino = dir_sel / "portada.jpg"
+        marca = dir_sel / ".portada_id"
+        hecha = destino.exists() and marca.exists() and marca.read_text() == pid
+        if reg and reg.get("estado") == "publica" and not origen.exists() and not hecha:
+            # Sin el original ni una portada ya hecha con esa foto, el informe sale sin foto de portada en vez de caerse
+            # (auditoría SR-06, 2026-11-14): las demás fotos ya se saltaban así.
+            print(f"  [fotos] AVISO: no existe {origen} (foto de portada): el informe sale sin ella")
+        elif reg and reg.get("estado") == "publica":
+            if (forzar and origen.exists()) or not hecha:
                 marca.write_text(pid)
-                im = _recortar(_abrir(origen), config.PORTADA_ASPECTO, reg.get("recorte") or "centro")
+                im = _recortar(_abrir(origen), config.PORTADA_ASPECTO, reg.get("recorte") or "centro", reg.get("recorte_x") or "centro")
                 im.thumbnail((config.PORTADA_ANCHO, config.PORTADA_ANCHO))
                 # Misma calidad que las demás (hasta 2026-10-22 llevaba +4: una portada con mucho detalle dejaba el ISR-03 en 8,2 MB).
                 im.save(destino, "JPEG", quality=config.FOTO_CALIDAD, optimize=True, progressive=True)

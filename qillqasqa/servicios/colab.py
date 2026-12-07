@@ -1,14 +1,15 @@
 """EDICIÓN SIMULTÁNEA (fase 5, 2026-10-01): reglas del texto compartido.
 
-El servidor de colaboración (Hocuspocus, `frontend/colab/servidor.ts`) une lo
+El servidor de colaboración (Hocuspocus, `web/colab/servidor.ts`) une lo
 que escriben varias personas a la vez (Yjs) y le entrega a la API dos cosas:
 el estado Yjs en bytes (tabla `colab_estado`) y el JSON del editor derivado de
 él, que queda como «borrador vivo» de la parte, sin crear versión. «Guardar»
-sigue creando la versión con nota. Diseño: docs/plataforma/fase-5-edicion-simultanea.md.
+sigue creando la versión con nota. Cómo funciona: `../qillqa/docs/arquitectura.md §14`.
 
 Los documentos (oficios, memorandos…; paso 5.6, 2026-10-05) se comparten igual,
-con el nombre `doc:<id>:<gen>`: el cuerpo es el texto y los datos del formulario
-viajan en el mapa `campos` del mismo estado Yjs. Solo mientras el documento sea
+con el nombre `doc:<id>:<gen>`: el cuerpo es el texto. Los datos del formulario no
+viajan por Yjs desde el 2026-10-29: cada guardado manda `campos_base` y la API aplica
+solo lo que cambió (`fusionar_campos`). Solo mientras el documento sea
 compartible: nacido en el sistema y ni firmado ni enviado (`documento_compartible`).
 
 La GENERACIÓN va en el nombre del documento compartido (`pl:<proyecto>:<parte>:<gen>`)
@@ -140,8 +141,46 @@ async def reiniciar_documento(sesion: AsyncSession, doc: Documento) -> None:
     await sesion.execute(delete(ColabEstado).where(ColabEstado.documento.like(f"doc:{doc.id}:%")))
 
 
+def _texto_campo(valor) -> str:
+    """Campo ausente y campo vacío valen lo mismo (como en la web)."""
+    return "" if valor is None else str(valor)
+
+
+def fusionar_campos(guardados: dict | None, base: dict | None, entrantes: dict) -> dict:
+    """Los datos del formulario que quedan tras un guardado (2026-10-29).
+
+    Edison: «cambio el cargo en Word, paso a Formulario y está; vuelvo a Word y volvió al valor anterior». Cada
+    pantalla mandaba TODOS sus datos y, en vivo, sin comparar versiones: la que tenía un valor viejo (el formulario
+    con el mapa `campos` de Yjs, que Word nunca escribía; Word con lo que otra pestaña cambió después) lo devolvía
+    al guardar cualquier otra cosa. Ahora la pantalla manda también `base`, lo que tenía al abrir o al último
+    guardado, y solo cuenta lo que cambió desde ahí; lo demás queda como está guardado. Sin `base` (un script, una
+    pestaña de antes de este cambio) rige lo de siempre: lo que llega reemplaza todo. Pura."""
+    if base is None:
+        return dict(entrantes)
+    resultado = dict(guardados or {})
+    for clave in set(base) | set(entrantes):
+        ahora = _texto_campo(entrantes.get(clave))
+        if ahora != _texto_campo(base.get(clave)):
+            resultado[clave] = ahora
+    return resultado
+
+
 def documento_sin_versionar(doc: Documento) -> bool:
     """¿Hay TEXTO escrito en compartido que todavía no se guardó? Solo el
     cuerpo: los datos del formulario se normalizan al guardar (mayúsculas,
     orden de copias) y compararlos daría «sin guardar» para siempre."""
     return doc.borrador is not None and sin_versionar(doc.borrador.get("cuerpo"), doc.cuerpo)
+
+
+def cuerpo_vacio(cuerpo: dict | None) -> bool:
+    """¿El cuerpo no tiene nada escrito? (puro): ni un texto ni un nodo que no sea párrafo (una tabla, una imagen, un
+    salto de página). Lo usa el guardado para no dejar en blanco, por un guardado AUTOMÁTICO, un documento con texto."""
+    def vacio(n) -> bool:
+        if not isinstance(n, dict):
+            return True
+        if n.get("type") == "text":
+            return not str(n.get("text") or "").strip()
+        if n.get("type") not in (None, "doc", "paragraph", "hardBreak"):
+            return False
+        return all(vacio(h) for h in n.get("content") or [])
+    return vacio(cuerpo or {})

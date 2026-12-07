@@ -1,15 +1,14 @@
 %% parte_09_seguimiento.tex -- GENERADO (compromisos del diputado en prosa + pedidos urgentes al margen)
 \clearpage
-\seccion{Compromisos del diputado}
+\seccion{\VAR{ctl.titulos.seguimiento|tex}}
 \begin{columnas}
 \VAR{inf.seguimiento_intro|md}
 \end{columnas}
-\BLOCK{ set urgentes = pedidos|selectattr('prioridad_propuesta', 'equalto', 'urgente')|list }
-\BLOCK{ if urgentes }
-\subseccion{Pedidos de atención urgente}
+\BLOCK{ if ctl.urgentes and 'urgentes' not in ctl.ocultos }
+\subseccion{\VAR{ctl.titulos.urgentes|tex}}
 \begin{isrpedidos}
-\BLOCK{ for p in urgentes }
-  \item[\VAR{p.id}] \VAR{p.pedido|tex} {\isrtxmeta \VAR{p.entidades|join('; ')|tex}.}
+\BLOCK{ for p in ctl.urgentes }
+  \item[\VAR{p.id}] \VAR{p.pedido|tex} {\isrtxmeta \VAR{p.entidades|tex}.}
 \BLOCK{ endfor }
 \end{isrpedidos}
 \vspace{6pt}

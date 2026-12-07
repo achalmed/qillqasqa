@@ -3,8 +3,9 @@
 %% ---------------------------------------------------------------------
 %%  Clase delgada del MDD: hereda de despacho.cls, fija el membrete del
 %%  Congreso, la forma parlamentaria (structures/legislativo) y el ESQUEMA
-%%  `proyecto-de-ley` del ecosistema (Reglamento del Congreso art. 75-76;
-%%  Manual de Tecnica Legislativa 2021 sec. X y VI; calibre-id 10086, 10098),
+%%  `proyecto-de-ley` del ecosistema (Reglamento de la Camara de
+%%  Diputados arts. 106-107; Manual de Tecnica Legislativa 2021 sec. X y VI;
+%%  calibre-id 10090, 10098),
 %%  que el compilador exige: presentacion, titulo, formula legal, exposicion
 %%  de motivos con sus partes, y firmas. Condiciones que el maestro declara:
 %%  \esquemacondicion{modificatoria|ambiental|agenda|anexo}.
@@ -40,6 +41,10 @@
 \sinfileteencabezado
 %% El membrete de la Camara lleva logos mas altos (2,15 cm) que el de los oficios.
 \geometry{headheight=2.55cm,headsep=0.55cm}
+%% Las notas al pie no tocan el pie institucional (2026-11-18, los proyectos del asesor, REC-2026-00229: con muchas
+%% notas, su ultimo renglon caia sobre «Plaza de la Constitucion…», 4 a 7 pt). El texto termina 3 mm mas arriba y el
+%% pie queda donde estaba (bottom - footskip = 1,20 cm del borde, como en core/config/margenes.tex).
+\geometry{bottom=3.00cm,footskip=1.80cm}
 \setsangriaparrafo{0pt}
 \setespacioparrafos{5pt plus 1pt}
 %% Las URL en la misma letra del texto (no en mecanografica).

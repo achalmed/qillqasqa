@@ -2,34 +2,45 @@
 %%  mocion.tex  --  Plantilla de MOCION DE ORDEN DEL DIA (MDD)
 %% ---------------------------------------------------------------------
 %%  La estructura la fija el esquema `mocion` del ecosistema (Reglamento
-%%  del Congreso art. 68, casos a-e) y el compilador la exige.
-%%  Método: prompts/06 legislativo/prompt_09.
+%%  de la Camara de Diputados art. 99, casos a-h, calibre 10090) y el
+%%  compilador la exige. La forma (2026-10-26) es la de las mociones
+%%  presentadas en la Camara en el 2026 (README.md de esta carpeta); Qillqa
+%%  genera este mismo .tex desde su formulario (tipo «mocion»).
+%%  Método: prompts/06 legislativo/prompt_21.
 %% =====================================================================
 \documentclass{mocion}
 \input{metadata.tex}
 
 \begin{document}
 
+\titulomocion{Moci\'on de orden del d\'ia}
+
 \componente{sumilla}
-\sumilla{[Inserta aqu\'i: el pedido concreto, seg\'un el caso del art. 68 (a--e).]}
+\sumillamocion{[Inserta aqu\'i: moci\'on por la cual se propone \ldots]}
 
 \componente{considerandos}
-\noindent Los congresistas que suscriben, al amparo del art\'iculo 68 del
-Reglamento del Congreso de la Rep\'ublica, presentan la siguiente moci\'on de
-orden del d\'ia:
+\noindent Los diputados de la Rep\'ublica que suscriben, de conformidad con
+[el literal del art\'iculo 99 y el art\'iculo propio del caso] del Reglamento
+de la C\'amara de Diputados, presentan la siguiente moci\'on de orden del d\'ia:
 
-\noindent\textbf{CONSIDERANDO:}
+\rotulomocion{CONSIDERANDO:}
 
 \noindent Que, [hecho verificable, con su fuente];
 
 \noindent Que, [la norma que habilita el pedido, verificada sobre el texto];
 
 \componente{acuerdo}
-\noindent\textbf{EL CONGRESO DE LA REP\'UBLICA ACUERDA:}
+\rotulomocion{POR TANTO:}
+\formulamocion{La C\'amara de Diputados del Congreso de la Rep\'ublica}
+\acuerdomocion{PRIMERO}{[Verbo en infinitivo: Invitar, Interpelar, Censurar, Declarar \ldots]}
+\acuerdomocion{SEGUNDO}{Disponer que la Oficial\'ia Mayor remita la transcripci\'on de la parte resolutiva de la presente moci\'on.}
 
-\noindent [El acuerdo que se pide al Pleno, en una sola proposici\'on.]
+\lugaryfechamocion
 
 \componente{firmas}
-\firmaslegislativas
+\begin{cuadrofirmas}
+\firmadigital{\meta{autor}}{Diputado de la Rep\'ublica}
+\firmadigital{Nombre Apellido}{Diputado de la Rep\'ublica}
+\end{cuadrofirmas}
 
 \end{document}

@@ -7,6 +7,10 @@
  * entrega, una lista Material en los adjuntos, cajas a mano en las respuestas.
  * Aquí: icono a la izquierda, nombre (con detalle debajo), y a la derecha las
  * acciones —descargar y eliminar—, siempre en el mismo orden.
+ *
+ * 2026-11-13 (Edison, captura a 375 px: «el título se parte palabra por palabra»): cuando las acciones no caben junto
+ * al nombre (un adjunto con seis), bajan a su propia línea, alineadas a la derecha, y el nombre usa todo el ancho. Con
+ * el dedo, cada acción mide 40 px.
  */
 import Box from '@mui/material/Box'
 import IconButton from '@mui/material/IconButton'
@@ -44,7 +48,9 @@ export default function FilaArchivo({
       sx={{
         display: 'flex',
         alignItems: 'center',
-        gap: 1,
+        flexWrap: 'wrap',
+        columnGap: 1,
+        rowGap: 0.25,
         py: 0.5,
         px: 0.75,
         borderRadius: 1,
@@ -54,7 +60,8 @@ export default function FilaArchivo({
       <Box sx={{ color: hecho ? 'primary.main' : 'text.secondary', display: 'flex', flex: '0 0 auto' }}>
         {hecho ? <PictureAsPdfOutlinedIcon fontSize="small" /> : icono ?? <InsertDriveFileOutlinedIcon fontSize="small" />}
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0 }}>
+      {/* El nombre pide al menos 180 px: si las acciones no le dejan eso, bajan a la línea siguiente. */}
+      <Box sx={{ flex: '1 1 180px', minWidth: 0 }}>
         <Typography
           variant="body2"
           // Un archivo subido muestra su nombre en hasta dos líneas (en la tarjeta de la pieza la
@@ -72,21 +79,32 @@ export default function FilaArchivo({
           </Typography>
         )}
       </Box>
-      {extra}
-      {alDescargar && (
-        <Tooltip title="Descargar">
-          <IconButton size="small" onClick={alDescargar} aria-label="Descargar">
-            <DownloadIcon fontSize="small" />
-          </IconButton>
-        </Tooltip>
-      )}
-      {alEliminar && (
-        <Tooltip title={textoEliminar}>
-          <IconButton size="small" color="error" onClick={alEliminar} aria-label="Eliminar">
-            <DeleteOutlineIcon fontSize="small" />
-          </IconButton>
-        </Tooltip>
-      )}
+      <Box
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          flex: '0 0 auto',
+          ml: 'auto',
+          columnGap: 0.5,
+          '@media (pointer: coarse)': { columnGap: 0.25, '& .MuiIconButton-root': { width: 40, height: 40 } },
+        }}
+      >
+        {extra}
+        {alDescargar && (
+          <Tooltip title="Descargar">
+            <IconButton size="small" onClick={alDescargar} aria-label="Descargar">
+              <DownloadIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        )}
+        {alEliminar && (
+          <Tooltip title={textoEliminar}>
+            <IconButton size="small" color="error" onClick={alEliminar} aria-label="Eliminar">
+              <DeleteOutlineIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        )}
+      </Box>
     </Box>
   )
 }

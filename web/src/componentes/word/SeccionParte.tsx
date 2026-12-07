@@ -44,6 +44,8 @@ export interface ParteWord {
   obligatoria: boolean
   /** Su lugar lo fija la técnica legislativa (no se arrastra). */
   fija?: boolean
+  /** Apagada: se sigue editando aquí, pero no se imprime (ni PDF ni Word). */
+  apagada?: boolean
   palabras?: number
   estado: string
   contenido: object
@@ -219,6 +221,14 @@ const SeccionParte = forwardRef<ManejadorSeccion, {
       <Typography variant="subtitle2" sx={{ color: activo ? 'primary.main' : 'text.secondary', fontWeight: 700 }}>{grupoNombre} · {indice + 1}. {parte.titulo}</Typography>
       <Chip size="small" label={ROTULO_PARTE[parte.estado] ?? parte.estado} sx={{ height: 20, fontSize: 11, fontWeight: 600, color: COLOR_PARTE[parte.estado] ?? PALETA.textoTenue, bgcolor: `${COLOR_PARTE[parte.estado] ?? PALETA.textoTenue}1A` }} />
       {enVivo && <Chip size="small" label="En vivo" sx={{ height: 20, fontSize: 11, fontWeight: 600, color: PALETA.exito, bgcolor: `${PALETA.exito}1A` }} />}
+      {/* Apagada: se escribe aquí igual, pero no se imprime. Contorno y tinta, como en el panel. */}
+      {parte.apagada && (
+        <Box component="span" title="Apagada: conserva su texto y su historia; no sale en el PDF ni en el Word"
+          sx={{ px: 0.5, border: '1px solid', borderColor: 'divider', borderRadius: 1, fontSize: 10, fontWeight: 700,
+            letterSpacing: 0.4, textTransform: 'uppercase', color: 'text.disabled', lineHeight: 1.8 }}>
+          no se imprime
+        </Box>
+      )}
       {sucio && <Typography variant="caption" sx={{ color: 'warning.main' }}>{guardando ? 'Guardando…' : 'Sin guardar'}</Typography>}
       {!sucio && editable && <Typography variant="caption" sx={{ color: 'text.secondary' }}>Guardado</Typography>}
       {error && <Typography variant="caption" color="error">{error}</Typography>}

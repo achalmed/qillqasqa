@@ -35,6 +35,13 @@ import { PALETA } from '@qillqa/tiqsi'
 // Paleta de los pasos: un gris neutro para lo pendiente y el color de la casa
 // para lo actual y lo hecho. Nada más.
 const GRIS = PALETA.apagado
+// El número y la palabra de lo pendiente, en el gris de texto: `apagado` da 3,4:1, que basta para el aro (WCAG 1.4.11)
+// pero no para leer (1.4.3 pide 4,5:1; 2026-11-13).
+const GRIS_TEXTO = PALETA.textoTenue
+// La cifra del círculo, al paso de la escala de diseño más cercano y nunca bajo 11 px (2026-11-13: un círculo de 18 px
+// daba 10 px; la escala está en qillqa/frontend/src/diseno.ts).
+const ESCALA_LETRA = [11, 12, 13, 14, 16, 20, 24]
+const enEscala = (px: number) => ESCALA_LETRA.reduce((a, b) => (Math.abs(b - px) < Math.abs(a - px) ? b : a))
 const GRIS_LINEA = PALETA.borde
 // Paso observado: el aviso de la paleta (dorado oscuro de la marca, paleta.ts), el mismo de
 // «parcial»/«clave temporal» en Estilo.tsx. Sin naranja ni amarillo.
@@ -71,7 +78,7 @@ export function NumeroPaso({
         justifyContent: 'center',
         borderRadius: '50%',
         boxSizing: 'border-box',
-        fontSize: Math.round(tamano * 0.55),
+        fontSize: enEscala(tamano * 0.55),
         fontWeight: 600,
         lineHeight: 1,
         fontVariantNumeric: 'tabular-nums',
@@ -79,7 +86,7 @@ export function NumeroPaso({
         borderStyle: paso.opcional && !paso.hecho ? 'dashed' : 'solid',
         borderColor: color,
         bgcolor: observado ? AMBAR : paso.actual ? primario : 'transparent',
-        color: observado ? PALETA.sobrePrimario : paso.actual ? (sobreOscuro ? 'primary.main' : 'primary.contrastText') : color,
+        color: observado ? PALETA.sobrePrimario : paso.actual ? (sobreOscuro ? 'primary.main' : 'primary.contrastText') : color === GRIS ? GRIS_TEXTO : color,
         transition: 'all .15s',
       }}
     >
@@ -96,11 +103,11 @@ export function SubNumero({ n }: { n: string | number }) {
       sx={{
         display: 'inline-block',
         mr: 0.75,
-        fontSize: '0.78em',
+        fontSize: 12, // en la escala (0,78em daba 9,4 y 12,5 px según el título; 2026-11-13)
         fontWeight: 600,
         letterSpacing: '0.02em',
         fontVariantNumeric: 'tabular-nums',
-        color: GRIS,
+        color: GRIS_TEXTO,
         verticalAlign: 'baseline',
       }}
     >
@@ -195,12 +202,12 @@ export function RutaPasos({
                 >
                   {e.titulo}
                   {e.opcional && (
-                    <Box component="span" sx={{ display: 'block', fontSize: 10, color: GRIS }}>
+                    <Box component="span" sx={{ display: 'block', fontSize: 11, color: GRIS_TEXTO }}>
                       opcional
                     </Box>
                   )}
                   {e.estado === 'observado' && (
-                    <Box component="span" sx={{ display: 'block', fontSize: 10, color: AMBAR, fontWeight: 700 }}>
+                    <Box component="span" sx={{ display: 'block', fontSize: 11, color: AMBAR, fontWeight: 700 }}>
                       observado
                     </Box>
                   )}

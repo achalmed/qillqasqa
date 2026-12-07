@@ -3,8 +3,9 @@
  * escaneos, planillas). No cambian el PDF oficial; se unen en el expediente.
  * Una imagen puede marcarse para incrustarse como página final del PDF.
  *
- * Forma de llenado (Edison 2026-10-01, tercera vuelta): PRIMERO el archivo y,
- * al elegirlo, su nombre (propuesto desde el archivo). Antes se podía escribir
+ * Forma de llenado (Edison 2026-10-01, tercera vuelta; ventanita el 2026-10-22):
+ * PRIMERO el archivo y, al elegirlo, su nombre en una ventanita con la vista del
+ * archivo al lado (NombrarAdjunto.tsx). Antes se podía escribir
  * el nombre y olvidar el archivo: quedaban filas «Sin archivo» y, al cargarlas
  * por otro lado, se veían duplicadas. Un documento que solo existe en papel se
  * registra por su nombre, pero a propósito («solo en papel»), no por descuido.
@@ -15,12 +16,14 @@
  * Otras partes del editor (Referencias) también suben adjuntos y avisan por
  * el evento `qillqa:adjuntos` para que esta lista se refresque.
  */
+import { limpiarNombre } from '../nombresAdjunto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import IconButton from '@mui/material/IconButton'
 import Tooltip from '@mui/material/Tooltip'
 import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
 import TextField from '@mui/material/TextField'
 import AttachFileIcon from '@mui/icons-material/AttachFile'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
@@ -32,9 +35,10 @@ import { conConfirmacion, MENSAJE_NO_GUARDADO, textoAnulacion, type Anulacion } 
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline'
 import SwapHorizIcon from '@mui/icons-material/SwapHoriz'
 import FilaArchivo, { Vacio } from './FilaArchivo'
+import NombrarAdjunto from './NombrarAdjunto'
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
 import { esVisualizable } from './VisorDocumento'
-import { api, descargarArchivo, subirArchivo, confirmar, pedirTexto } from '@qillqa/tiqsi'
+import { Pieza, api, descargarArchivo, descargarBlob, subirArchivo, confirmar, pedirTexto } from '@qillqa/tiqsi'
 
 export const EVENTO_ADJUNTOS = 'qillqa:adjuntos'
 
@@ -71,6 +75,8 @@ function tamanoLegible(bytes: number): string {
 export interface RespuestaVigencia {
   firmado_invalidado?: boolean
   anulacion?: Anulacion | null
+  /** El servidor recompiló porque cambió la línea «Adj.» (api/adjuntos.py::_regenerar_pdf). */
+  pdf_regenerado?: boolean
 }
 
 /** Sube un archivo como ADJUNTO del documento (categoría vacía) con su
@@ -121,12 +127,71 @@ export function serializarManuales(nombres: string[]): string {
   return nombres.map((n) => n.trim()).filter(Boolean).join('; ')
 }
 
+
+/**
+ * LOS ANEXOS DE SIEMPRE (2026-11-28; antes vivían en la sección «Personal», que se retiró). Escribiendo un documento
+ * PROPIO —el emisor personal—, la copia del DNI y lo demás que se adjunta una y otra vez está a un toque: se trae de
+ * su archivo personal y sube como un adjunto cualquiera, con el nombre con que se cita en «Adj.».
+ *
+ * Fuera de ese emisor el servidor devuelve la lista vacía (`?dentro=1`) y esta fila no aparece: en un documento del
+ * despacho no se ofrece adjuntar nada de nadie.
+ */
+function AnexosDeSiempre({ documentoId, alAvisar, alPdfRegenerado, alHecho }: {
+  documentoId: string
+  alAvisar?: (t: 'success' | 'warning' | 'error', m: string) => void
+  alPdfRegenerado?: () => void
+  alHecho: () => void
+}) {
+  const [anexos, setAnexos] = useState<{ etiqueta: string; ruta: string; existe?: boolean }[]>([])
+  const [poniendo, setPoniendo] = useState('')
+  useEffect(() => {
+    api<{ anexos: { etiqueta: string; ruta: string; existe?: boolean }[] }>('/api/personal/anexos?dentro=1')
+      .then((r) => setAnexos((r.anexos || []).filter((a) => a.existe !== false)))
+      .catch(() => setAnexos([]))
+  }, [])
+  if (anexos.length === 0) return null
+
+  const poner = async (a: { etiqueta: string; ruta: string }) => {
+    setPoniendo(a.ruta)
+    try {
+      const token = localStorage.getItem('qillqa_token')
+      const r = await fetch(`/api/personal/archivo/abrir?ruta=${encodeURIComponent(a.ruta)}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      if (!r.ok) throw new Error('No se pudo leer el archivo de su archivo personal.')
+      const blob = await r.blob()
+      const nombre = a.ruta.split('/').pop() || 'anexo'
+      const resultado = await adjuntarArchivo(documentoId, new File([blob], nombre, { type: blob.type || 'application/octet-stream' }), a.etiqueta)
+      if (resultado.pdf_regenerado) alPdfRegenerado?.()
+      alAvisar?.('success', `Adjuntado «${a.etiqueta}».`)
+      alHecho()
+    } catch (e) {
+      alAvisar?.('error', e instanceof Error ? e.message : 'No se pudo adjuntar.')
+    } finally {
+      setPoniendo('')
+    }
+  }
+
+  return (
+    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
+      <Box component="span" sx={{ fontSize: 12, color: 'text.secondary' }}>De siempre:</Box>
+      {anexos.map((a) => (
+        <Button key={a.ruta} size="small" variant="outlined" disabled={Boolean(poniendo)}
+          startIcon={poniendo === a.ruta ? <CircularProgress size={14} /> : <AttachFileIcon sx={{ fontSize: 16 }} />}
+          sx={{ textTransform: 'none' }} onClick={() => void poner(a)}>
+          {a.etiqueta}
+        </Button>
+      ))}
+    </Box>
+  )
+}
+
 export default function Adjuntos({
   documentoId,
   manuales,
   alCambiarManuales,
   alAvisar,
   alActualizar,
+  alPdfRegenerado,
   alVer,
   alContar,
 }: {
@@ -141,6 +206,8 @@ export default function Adjuntos({
   // Se llama tras recargar la lista (subir/eliminar/marcar): permite al
   // editor refrescar el visor de firmado/constancias del panel derecho.
   alActualizar?: () => void
+  /** El PDF del documento se recompiló con la nueva línea «Adj.» (OF-0164, 2026-10-22). */
+  alPdfRegenerado?: () => void
   /** Abre el adjunto (PDF o imagen) en el visor del documento, como los
    *  firmados y constancias (Edison 2026-09-07). */
   alVer?: (id: number) => void
@@ -149,7 +216,6 @@ export default function Adjuntos({
 }) {
   const [adjuntos, setAdjuntos] = useState<AdjuntoMeta[]>([])
   const [subiendo, setSubiendo] = useState(false)
-  const [descripcion, setDescripcion] = useState('')
   const [archivo, setArchivo] = useState<File | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   // Adjunto escrito por nombre al que se le está cargando el archivo.
@@ -219,13 +285,12 @@ export default function Adjuntos({
       if (inputRef.current) inputRef.current.value = ''
       return
     }
+    // El nombre se pone en su ventanita apenas se elige el archivo (NombrarAdjunto.tsx): nunca se copia solo del
+    // archivo, y nada se sube hasta «Adjuntar» con un nombre que no sea técnico.
     setArchivo(f)
-    // Se propone el nombre del archivo; la persona lo corrige antes de subir.
-    if (f) setDescripcion(f.name.replace(/\.[^.]+$/, ''))
   }
   const cancelar = () => {
     setArchivo(null)
-    setDescripcion('')
     if (inputRef.current) inputRef.current.value = ''
   }
 
@@ -239,14 +304,16 @@ export default function Adjuntos({
     setSoloPapel(false)
   }
 
-  const subir = async () => {
-    if (!archivo || !descripcion.trim()) return
+  const subir = async (texto: string) => {
+    // Lo que se escribió, limpio; nunca se rechaza por «parecer un nombre de archivo» (2026-10-31, nombresAdjunto.ts).
+    const descripcion = limpiarNombre(texto)
+    if (!archivo || !descripcion) return
     setSubiendo(true)
     try {
       const r = await adjuntarArchivo(documentoId, archivo, descripcion.trim())
+      if (r.pdf_regenerado) alPdfRegenerado?.()
       if (r.firmado_invalidado) alAvisar?.('warning', textoAnulacion(r.anulacion))
       else alAvisar?.('success', `Adjuntado «${descripcion.trim()}».`)
-      setDescripcion('')
       setArchivo(null)
       if (inputRef.current) inputRef.current.value = ''
       recargar()
@@ -266,6 +333,7 @@ export default function Adjuntos({
     }
     recargar()
     window.dispatchEvent(new Event(EVENTO_ADJUNTOS))
+    if (r.pdf_regenerado) alPdfRegenerado?.()
     if (r.firmado_invalidado) alAvisar?.('warning', textoAnulacion(r.anulacion))
     else alAvisar?.('success', exito)
   }
@@ -320,6 +388,15 @@ export default function Adjuntos({
   // «Reemplazar archivo»: otra versión del mismo adjunto (conserva su nombre y
   // su lugar). La firma sigue —la línea «Adj.» no cambia— pero el expediente
   // queda desactualizado; una imagen incrustada sí anula la firma.
+  const subirVersion = (a: AdjuntoMeta, f: File) =>
+    conConfirmacion((confirmar) => {
+      const fd = new FormData()
+      fd.append('archivo', f)
+      fd.append('confirmar_anulacion', String(confirmar))
+      return subirArchivo<RespuestaVigencia>(`/api/documentos/${documentoId}/adjuntos/${a.id}/archivo`, fd, 'PUT')
+    })
+  const reemplazado = (a: AdjuntoMeta) =>
+    `Archivo de «${a.etiqueta || a.nombre}» reemplazado (el anterior quedó en «anteriores»). Si ya armó el expediente, vuelva a armarlo.`
   const reemplazar = async (a: AdjuntoMeta, f: File | null) => {
     if (!f) return
     const exceso = excedeLimite(f)
@@ -328,19 +405,20 @@ export default function Adjuntos({
       return
     }
     try {
-      const r = await conConfirmacion((confirmar) => {
-        const fd = new FormData()
-        fd.append('archivo', f)
-        fd.append('confirmar_anulacion', String(confirmar))
-        return subirArchivo<RespuestaVigencia>(`/api/documentos/${documentoId}/adjuntos/${a.id}/archivo`, fd, 'PUT')
-      })
-      despues(
-        r,
-        `Archivo de «${a.etiqueta || a.nombre}» reemplazado (el anterior quedó en «anteriores»). Si ya armó el expediente, vuelva a armarlo.`,
-      )
+      despues(await subirVersion(a, f), reemplazado(a))
     } catch (e) {
       alAvisar?.('error', e instanceof Error ? e.message : 'No se pudo reemplazar el archivo.')
     }
+  }
+  // Lo que Raphi devuelve (comprimido, con OCR, en PDF…) entra como otra versión del mismo adjunto, como «Reemplazar
+  // archivo»: la anterior queda en «anteriores». Un error se lanza para que Raphi lo muestre (Raphi R6, 2026-10-27).
+  const guardarDeRaphi = (a: AdjuntoMeta) => async (resultado: Blob, nombre: string) => {
+    const f = new File([resultado], nombre, { type: resultado.type })
+    const exceso = excedeLimite(f)
+    if (exceso) throw new Error(exceso)
+    const r = await subirVersion(a, f)
+    if (r === null) throw new Error(MENSAJE_NO_GUARDADO)
+    despues(r, reemplazado(a))
   }
 
   return (
@@ -349,13 +427,13 @@ export default function Adjuntos({
       <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
         <Button
           component="label"
-          variant={archivo ? 'outlined' : 'contained'}
+          variant="contained"
           size="small"
           startIcon={<AttachFileIcon />}
           sx={{ textTransform: 'none', maxWidth: 260 }}
         >
           <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {archivo ? archivo.name : 'Elegir archivo para adjuntar'}
+            Elegir archivo para adjuntar
           </Box>
           <input
             ref={inputRef}
@@ -365,35 +443,7 @@ export default function Adjuntos({
             onChange={(e) => elegir(e.target.files?.[0] ?? null)}
           />
         </Button>
-        {archivo && (
-          <>
-            <TextField
-              size="small"
-              autoFocus
-              label="Nombre (línea Adj.)"
-              placeholder="p. ej. Relación de dirigentes participantes"
-              value={descripcion}
-              onChange={(e) => setDescripcion(e.target.value)}
-              sx={{ flex: 1, minWidth: 'min(100%, 220px)' }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && descripcion.trim()) void subir()
-              }}
-            />
-            <Button
-              variant="contained"
-              size="small"
-              startIcon={<UploadFileIcon />}
-              onClick={() => void subir()}
-              disabled={subiendo || !descripcion.trim()}
-            >
-              {subiendo ? 'Subiendo…' : 'Adjuntar'}
-            </Button>
-            <Tooltip title="Cancelar">
-              <IconButton size="small" onClick={cancelar} aria-label="Cancelar"><CloseIcon fontSize="small" /></IconButton>
-            </Tooltip>
-          </>
-        )}
-        {!archivo && alCambiarManuales && !soloPapel && (
+        {alCambiarManuales && !soloPapel && (
           <Tooltip title="Para un documento que se entrega solo en papel y no tiene archivo digital">
             <Button size="small" sx={{ textTransform: 'none' }} onClick={() => setSoloPapel(true)}>
               Es un documento solo en papel
@@ -401,7 +451,9 @@ export default function Adjuntos({
           </Tooltip>
         )}
       </Box>
-      {soloPapel && !archivo && (
+      <AnexosDeSiempre documentoId={documentoId} alAvisar={alAvisar} alPdfRegenerado={alPdfRegenerado} alHecho={recargar} />
+      <NombrarAdjunto archivo={archivo} subiendo={subiendo} alAdjuntar={(n) => void subir(n)} alCancelar={cancelar} />
+      {soloPapel && (
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
           <TextField
             size="small"
@@ -505,6 +557,10 @@ export default function Adjuntos({
                   <DriveFileRenameOutlineIcon fontSize="small" />
                 </IconButton>
               </Tooltip>
+              {/* «Raphi ▸»: comprimir, OCR, a PDF… y guardarlo como otra versión (sin Raphi montada, no aparece). */}
+              <Pieza pieza="raphi.Acciones" variante="icono" nombre={a.nombre}
+                archivo={() => descargarBlob(`/api/documentos/${documentoId}/adjuntos/${a.id}`)}
+                guardar={guardarDeRaphi(a)} etiquetaGuardar="Reemplazar el adjunto" sugeridas={['comprimir', 'ocr', 'a_pdf', 'pdfa']} />
               <Tooltip title="Reemplazar archivo (conserva el nombre)">
                 <IconButton size="small" component="label" aria-label={`Reemplazar archivo de ${a.nombre}`}>
                   <SwapHorizIcon fontSize="small" />

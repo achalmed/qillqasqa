@@ -5,8 +5,8 @@
  * proyecto (`pl:…`) o en un documento (`doc:…`, paso 5.6) (Yjs) y reparte cursores y selecciones. NO decide permisos ni
  * escribe en la base: pregunta a la API (`/api/colab/acceso`, con la sesión de
  * la persona) y le entrega el estado Yjs y el JSON derivado
- * (`/api/colab/estado`, con el secreto interno). Diseño y razones:
- * docs/plataforma/fase-5-edicion-simultanea.md; reglas: backend/app/servicios/colab.py.
+ * (`/api/colab/estado`, con el secreto interno). Cómo funciona:
+ * ../qillqa/docs/arquitectura.md §14; reglas: qillqasqa/servicios/colab.py.
  *
  * Vive dentro de `frontend/` a propósito: comparte node_modules con el editor,
  * así hay UNA sola copia de TipTap, ProseMirror y Yjs, y el esquema con que se
@@ -22,7 +22,10 @@ import { createHmac } from 'node:crypto'
 import { Server } from '@hocuspocus/server'
 import { TiptapTransformer } from '@hocuspocus/transformer'
 import * as Y from 'yjs'
-import { extensionesDocumento, extensionesParte } from '../src/extensiones/esquema.ts'
+// El esquema importa la tabla de @qillqa/tiqsi (enlazado): primero el gancho que resuelve lo que ese paquete importa
+// (TipTap) en el node_modules de aquí; el esquema, después y por import() (las estáticas se resuelven antes de correr).
+import '../enlazados.ts'
+const { extensionesDocumento, extensionesParte } = await import('../src/extensiones/esquema.ts')
 
 const API = process.env.QILLQA_API ?? 'http://127.0.0.1:8000'
 const PUERTO = Number(process.env.COLAB_PUERTO ?? 8001)

@@ -14,14 +14,17 @@ import { type Datos, type Dia, type PropsSeccion, conMayuscula, diasDe, fechasEn
 import { api, PALETA } from '@qillqa/tiqsi'
 import { Bloque, Titulo } from '@qillqa/tiqsi/estilo'
 
-/** «Nombre — rol» por línea ⇄ [{nombre, rol}]. */
+/** «Nombre, rol» por persona ⇄ [{nombre, rol}] (2026-10-22: se elige del equipo; sin rayas, Edison). Lo escrito antes
+ *  con «Nombre — rol» se sigue leyendo. */
 const aLineas = (v: unknown) =>
-  ((v as { nombre?: string; rol?: string }[] | undefined) ?? []).map((r) => (r.rol ? `${r.nombre ?? ''} — ${r.rol}` : r.nombre ?? ''))
+  ((v as { nombre?: string; rol?: string }[] | undefined) ?? []).map((r) => (r.rol ? `${r.nombre ?? ''}, ${r.rol}` : r.nombre ?? ''))
 const deLineas = (v: unknown) =>
   lista(v).map((l) => {
-    const [nombre, ...rol] = l.split(/\s+[—-]\s+/)
-    return { nombre: nombre.trim(), rol: rol.join(' — ').trim() }
+    const m = /^(.*?)(?:\s+[—–-]\s+|,\s*)(.*)$/.exec(l)
+    return m ? { nombre: m[1].trim(), rol: m[2].trim() } : { nombre: l.trim(), rol: '' }
   })
+
+type Convocatoria = { codigo: string; asunto: string; fecha: string; seguro: boolean }
 
 export default function DatosSemana({ s, voc, recargar, avisar }: PropsSeccion) {
   const exp = s.expediente
@@ -40,6 +43,17 @@ export default function DatosSemana({ s, voc, recargar, avisar }: PropsSeccion) 
   const [datos, setDatosBase] = useState<Datos>(inicial)
   const [dias, setDiasBase] = useState<Dia[]>(diasDe(s))
   const [guardando, setGuardando] = useState(false)
+  // El equipo para elegir (las cuentas activas, con su cargo) y los oficios que parecen convocar a la semana.
+  const [equipo, setEquipo] = useState<string[]>([])
+  const [convocatorias, setConvocatorias] = useState<Convocatoria[]>([])
+  useEffect(() => {
+    api<{ nombre_completo: string; cargo: string; rol: string }[]>('/api/documentos/equipo')
+      .then((l) => setEquipo(l.filter((c) => c.rol !== 'invitado').map((c) => (c.cargo ? `${c.nombre_completo}, ${c.cargo}` : c.nombre_completo))))
+      .catch(() => setEquipo([]))
+  }, [])
+  useEffect(() => {
+    api<Convocatoria[]>(`/api/semanas/${s.id}/convocatorias`).then(setConvocatorias).catch(() => setConvocatorias([]))
+  }, [s.id, s.expediente])
   // Lo escrito aquí y aún no guardado no se pisa cuando otra sección recarga la semana
   // (agregar una actividad, subir fotos…): antes se perdía sin aviso.
   const [sucio, setSucio] = useState(false)
@@ -64,8 +78,10 @@ export default function DatosSemana({ s, voc, recargar, avisar }: PropsSeccion) 
     { clave: 'fin', etiqueta: 'Al', tipo: 'fecha', medio: true },
     { clave: 'provincias', etiqueta: 'Provincias recorridas', tipo: 'chips' },
     { clave: 'distritos', etiqueta: 'Distritos', tipo: 'chips' },
-    { clave: 'responsables', etiqueta: 'Equipo de la semana', tipo: 'lineas', ayuda: 'Uno por línea: «Nombre — rol».' },
-    { clave: 'oficios', etiqueta: 'Oficios de convocatoria', tipo: 'chips', ayuda: 'Códigos de Qillqa: OF-0073 (Enter para añadir).' },
+    { clave: 'responsables', etiqueta: 'Equipo de la semana', tipo: 'chips', sugerencias: equipo,
+      ayuda: 'Elija del equipo o escriba «Nombre, rol» y pulse Enter.' },
+    { clave: 'oficios', etiqueta: 'Oficios de convocatoria', tipo: 'chips', sugerencias: convocatorias.map((c) => c.codigo),
+      ayuda: 'Se proponen solos (asunto y fecha); también puede escribir el código: OF-0073.' },
     { clave: 'otros_documentos', etiqueta: 'Otros documentos', tipo: 'chips', ayuda: 'Viáticos, bancada… (códigos).' },
     { clave: 'notas', etiqueta: 'Notas internas', tipo: 'lineas' },
     { clave: 'estado', etiqueta: 'Estado de la semana', tipo: 'opcion', medio: true,
@@ -117,6 +133,26 @@ export default function DatosSemana({ s, voc, recargar, avisar }: PropsSeccion) 
           setDias(fechasEntre(texto(nuevos.inicio), texto(nuevos.fin)).map((f) => previos[f] ?? { fecha: f, nombre: nombreDia(f), ambito: '' }))
         }
       }} />
+      {/* Los oficios de convocatoria reconocidos (2026-10-22): un clic los añade; se guardan con «Guardar datos». */}
+      {convocatorias.length > 0 && (
+        <Box sx={{ mt: 1, p: 1.25, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: PALETA.superficieTenue }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600, flex: 1 }}>
+              {convocatorias.length === 1 ? 'Un oficio parece convocar a esta semana' : `${convocatorias.length} oficios parecen convocar a esta semana`}
+            </Typography>
+            <Button size="small" onClick={() => setDatos({ ...datos, oficios: [...lista(datos.oficios), ...convocatorias.map((c) => c.codigo)] })}>Añadir todos</Button>
+          </Box>
+          {convocatorias.map((c) => (
+            <Box key={c.codigo} sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.25 }}>
+              <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 140 }}>{c.codigo}</Typography>
+              <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1, minWidth: 0 }} title={c.asunto}>{c.fecha ? `${c.fecha.slice(8, 10)}/${c.fecha.slice(5, 7)} · ` : ''}{c.asunto}</Typography>
+              <Button size="small" disabled={lista(datos.oficios).includes(c.codigo)} onClick={() => setDatos({ ...datos, oficios: [...lista(datos.oficios), c.codigo] })}>
+                {lista(datos.oficios).includes(c.codigo) ? 'Añadido' : 'Añadir'}
+              </Button>
+            </Box>
+          ))}
+        </Box>
+      )}
       <Bloque>
         <Titulo nivel="sub" accion={<Button size="small" startIcon={<AutoFixHighOutlinedIcon />} onClick={armarDias} disabled={!datos.inicio || !datos.fin}>Armar desde el periodo</Button>}>
           Días del recorrido

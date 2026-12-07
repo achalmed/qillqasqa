@@ -12,13 +12,15 @@ Qillqasqa ya no lee las tablas de cuentas, personas ni instituciones: las pide p
   y no se citan obras;
 - «directorio.v1» (la aprovecha): las instituciones (el ámbito de un documento, la institución destino), las fichas de
   personas, la institución por su nombre, lo citable y las personas por su nombre; sin él, nada se reconoce (un
-  documento es externo, no hay a quién citar ni con quién comparar).
+  documento es externo, no hay a quién citar ni con quién comparar); y los contactos con su organización y su lugar,
+  para la matriz de seguimiento (sin ellos, la matriz no sabe a quién de cada organización se envió).
 """
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from tiqsi.modulo import Perezosa, opcional
+from tiqsi.modulo import Perezosa
+from qillqasqa.servicios.personal import opcional
 
 identidad = Perezosa("identidad.v1")
 pegado = Perezosa("pegado.v1")
@@ -95,6 +97,20 @@ async def buscar(palabra: str, limite: int = 200) -> dict:
     return await d.buscar(palabra, limite) if d is not None else {"instituciones": [], "personas": []}
 
 
+async def reconocer(nombre: str = "", institucion: str = "", persona_id: int | None = None,
+                    institucion_id: int | None = None) -> dict | None:
+    """La persona y la institución del destinatario según el Directorio («directorio.v1».reconocer, 2026-11-12):
+    {persona, institucion, motivo}. None sin Directorio o con uno que aún no lo ofrece (quien llama sigue como antes)."""
+    d = _directorio()
+    f = getattr(d, "reconocer", None) if d is not None else None
+    if f is None:
+        return None
+    try:
+        return await f(nombre, institucion, persona_id, institucion_id)
+    except AttributeError:
+        return None
+
+
 async def personas_por_nombre(nombres) -> list[dict]:
     d = _directorio()
     return await d.personas_por_nombre(nombres) if d is not None and nombres else []
@@ -103,6 +119,15 @@ async def personas_por_nombre(nombres) -> list[dict]:
 async def diputados() -> list[str]:
     d = _directorio()
     return await d.diputados() if d is not None else []
+
+
+async def contactos(usuario_id: int | None = None) -> list[dict]:
+    """Los contactos activos con su organización, institución, lugar y si la cuenta los destaca (la matriz de
+    seguimiento, 2026-10-30); sin Directorio (o uno que aún no los da), ninguno."""
+    d = _directorio()
+    if d is None or not hasattr(d, "contactos"):
+        return []
+    return await d.contactos(usuario_id)
 
 
 # --- la biblioteca y Zotero -------------------------------------------------------------------------------------

@@ -149,7 +149,7 @@ def reparar_cuerpo(cuerpo: dict) -> dict:
         t = n.get("type")
         if t == "table":
             return [_parrafo(_texto_de(fila)) for fila in n.get("content") or [] if _texto_de(fila)]
-        if t in ("fotografia", "image", "saltoPagina"):
+        if t in ("fotografia", "grafico", "image", "saltoPagina"):
             return []
         if t == "footnote":
             interior = _texto_de(n) or str((n.get("attrs") or {}).get("nota") or "")

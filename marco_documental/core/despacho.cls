@@ -51,6 +51,7 @@
 %%  4. hyperref (enlaces) SIEMPRE al final
 \input{core/lib/metadata.tex}
 \input{core/config/colores.tex}
+\input{core/config/cuadro.tex}   % el cuadro de cifras: lo viste estilos-visuales (decisiones, 2026-12-02)
 \input{core/config/fuentes.tex}
 \input{core/config/idioma.tex}
 \input{core/config/margenes.tex}
@@ -60,6 +61,8 @@
 \input{core/config/membrete.tex}
 \input{core/config/banda-prensa.tex}
 \input{core/config/marca-agua.tex}
+\input{core/config/siglas.tex}   % \sigla, \declaraciondesiglas (apagada; 2026-11-29)
+\input{core/config/mostrar.tex}   % \mostrar{folio=…, marcaagua=…} (LaTeX Studio, 2026-11-08)
 \input{core/config/enlaces.tex}
 \input{core/lib/partes-comunes.tex}
 

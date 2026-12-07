@@ -137,7 +137,7 @@ const copias = (tipo: string): GrupoFormato => ({
               { v: '', t: 'Al pie («c.c.:»)' },
               { v: 'si', t: 'Arriba, junto al destinatario' },
             ],
-            ayuda: 'Dónde se imprime la lista: al pie, tras la firma, o arriba («Con copia a:») bajo el destinatario. Siempre una línea por persona: nombre, cargo.',
+            ayuda: 'Dónde va la lista de copias: al pie, tras la firma, o arriba, bajo el destinatario.',
           },
         ]
       : []),
@@ -145,15 +145,59 @@ const copias = (tipo: string): GrupoFormato => ({
   finos: [],
 })
 
+// Alineación y mayúsculas del texto del ASUNTO y de la REFERENCIA (Edison 2026-11-08). La
+// alineación reparte las líneas dentro de su columna: la etiqueta y la sangría no se mueven.
+// Vacío = la de fábrica; el generador (`_alineacion_bloques`, `_mayusculas_parte`) valida.
+const textoDelBloque = (parte: 'asunto' | 'referencia', nombre: string): Control[] => [
+  {
+    clave: `fmt_${parte}_alineacion`,
+    etiqueta: 'Alineación del texto',
+    opciones: [
+      { v: '', t: 'A la izquierda' },
+      { v: 'justificado', t: 'Justificado' },
+      { v: 'derecha', t: 'A la derecha' },
+    ],
+    ayuda: `Cómo se reparten las líneas de ${nombre} en su columna; el bloque no cambia de lugar.`,
+  },
+  {
+    clave: `fmt_${parte}_mayusculas`,
+    etiqueta: 'Mayúsculas',
+    opciones: [
+      { v: '', t: 'Como se escribió' },
+      { v: 'si', t: 'TODO EN MAYÚSCULAS' },
+    ],
+    ayuda: `Solo cambia el PDF: ${nombre} se guarda tal como lo escribió la persona o la IA.`,
+  },
+]
+
+const REFERENCIA: GrupoFormato = {
+  titulo: 'Referencia',
+  controles: textoDelBloque('referencia', 'la referencia'),
+  finos: [],
+}
+
 const ASUNTO: GrupoFormato = {
   titulo: 'Asunto',
-  controles: [],
+  controles: [
+    // Estilo del bloque (Edison 2026-11-16): B de fábrica, como los oficios en Word de la región; rige también la
+    // referencia, para que los dos «:» queden en la misma columna. El generador emite \setestiloasunto.
+    {
+      clave: 'fmt_asunto_estilo',
+      etiqueta: 'Estilo del asunto y la referencia',
+      opciones: [
+        { v: '', t: 'B · desde el margen («Asunto :»)' },
+        { v: 'A', t: 'A · desde la mitad de la hoja («ASUNTO:»)' },
+      ],
+      ayuda: 'B: «Asunto» y «Referencia» en negrita desde el margen izquierdo, los dos puntos en una columna y el texto a su derecha. A: el texto desde la mitad de la hoja. La sangría de abajo solo rige en A.',
+    },
+    ...textoDelBloque('asunto', 'el asunto'),
+  ],
   finos: [
     {
       clave: 'fmt_asunto_sangria',
       etiqueta: 'Sangría del asunto',
       base: 7.96, paso: 0.4, min: 0, max: 11, subirResta: false,
-      ayuda: 'Cuánto entra el bloque ASUNTO desde la izquierda (↑ = más a la derecha). De fábrica, desde la mitad de la hoja.',
+      ayuda: 'Solo en el estilo A: cuánto entra el bloque ASUNTO desde la izquierda (↑ = más a la derecha). De fábrica, desde la mitad de la hoja.',
     },
   ],
 }
@@ -205,14 +249,15 @@ export function formatoGeneral(tipo: string): GrupoFormato[] {
       clave: 'fmt_espacio_partes',
       etiqueta: 'Entre las partes de la cabecera',
       opciones: ESPACIO_LINEAS('0.2'),
-      ayuda: 'Aire entre fecha, número, destinatario y asunto.',
+      ayuda: 'Aire entre fecha, número y destinatario. Antes y después del asunto quedan al menos 0,4 línea.',
     })
   }
   if (oficio || tabla) {
     espacios.push({
       clave: 'fmt_espacio_cuerpo',
       etiqueta: 'Del asunto al primer párrafo',
-      opciones: ESPACIO_LINEAS(oficio ? '0.2' : '0.8'),
+      // El oficio deja de fábrica 0,4 línea tras el asunto (\espacioasunto del marco, 2026-11-17).
+      opciones: ESPACIO_LINEAS(oficio ? '0.4' : '0.8'),
       ayuda: oficio
         ? 'Aire entre el bloque ASUNTO / REFERENCIA (la sumilla) y el saludo con que empieza el texto.'
         : 'Aire entre la cabecera (A, DE, ASUNTO, FECHA) y el primer párrafo.',
@@ -251,6 +296,9 @@ export function formatoGeneral(tipo: string): GrupoFormato[] {
             { v: '0.8', t: '0,8 · muy compacto' },
             { v: '0.9', t: '0,9 · compacto' },
             { v: '1', t: '1,0 · sencillo' },
+            // Los pasos finos con que el ajuste automático aprovecha el blanco (2026-11-17).
+            { v: '1.05', t: '1,05' },
+            { v: '1.1', t: '1,1' },
             { v: '', t: '1,15 · estándar' },
             { v: '1.5', t: '1,5' },
             { v: '2', t: '2,0 · doble' },
@@ -324,6 +372,17 @@ export function formatoGeneral(tipo: string): GrupoFormato[] {
           ayuda: 'Numeración de páginas en el pie institucional.',
         },
         {
+          clave: 'fmt_siglas',
+          etiqueta: 'Declaración de siglas',
+          opciones: [
+            { v: '', t: 'No se declara · estándar' },
+            { v: 'si', t: 'Al final del texto' },
+          ],
+          ayuda: 'Lista cada sigla que el documento usa con su significado, una sola vez, después del texto y antes '
+            + 'de la firma. Solo salen las que están en el diccionario de la entidad con su significado '
+            + '(Administración › Diccionario).',
+        },
+        {
           clave: 'fmt_pie_forma',
           etiqueta: 'Adjuntos y copias al pie',
           opciones: [
@@ -331,6 +390,21 @@ export function formatoGeneral(tipo: string): GrupoFormato[] {
             { v: 'linea', t: 'En una sola línea' },
           ],
           ayuda: 'Cómo se componen «Adj.:» y «c.c.:» tras la firma.',
+        },
+        {
+          // Acción de apertura del PDF (/OpenAction; 2026-11-17): la Mesa de Partes del MINEDU rechaza el
+          // PDF que la trae. Automática = se quita sola si el destinatario es el MINEDU (destinoSinApertura).
+          clave: 'fmt_apertura',
+          etiqueta: 'Abrir el PDF en la hoja 1 completa',
+          opciones: [
+            { v: '', t: 'Automática' },
+            { v: 'si', t: 'Con acción · siempre' },
+            { v: 'no', t: 'Sin acción · siempre' },
+          ],
+          ayuda:
+            'Al abrir el PDF, el visor muestra la hoja 1 entera. La Mesa de Partes del MINEDU rechaza el PDF con esta '
+            + 'acción («El archivo que intenta subir no es válido»): en «Automática» se quita sola cuando el destinatario '
+            + 'es el MINEDU. Rige al firmar: el PDF firmado la conserva o no según cómo salió de aquí.',
         },
       ],
       finos: [],
@@ -355,7 +429,7 @@ export function formatoGeneral(tipo: string): GrupoFormato[] {
             { v: '', t: 'Ajustar solo (se avisa qué cambió)' },
             { v: 'no', t: 'No tocar: mando yo' },
           ],
-          ayuda: 'Con «Ajustar solo», el sistema aprieta espacios, interlineado y letra (nunca bajo 10 pt) hasta que la firma vaya acompañada; los valores que usó se ven en rojo junto a cada control. Con «No tocar», se respeta lo elegido aunque la firma quede sola.',
+          ayuda: 'Con «Ajustar solo», se compacta el texto (mínimo 10 pt) para que la firma no quede sola.',
         },
         {
           clave: 'fmt_sello',
@@ -401,6 +475,8 @@ export function grupoDeParte(seccion: string, tipo: string): GrupoFormato | null
       return copias(tipo)
     case 'asunto':
       return FAMILIA_OFICIO.has(tipo) ? ASUNTO : null
+    case 'referencia':
+      return FAMILIA_OFICIO.has(tipo) ? REFERENCIA : null
     case 'cuerpo':
       return CUERPO
     default:
@@ -413,6 +489,7 @@ export const CLAVES_POR_PARTE = [
   DESTINATARIO,
   copias('oficio'),
   ASUNTO,
+  REFERENCIA,
   CUERPO,
 ].flatMap((g) => [...g.controles.map((c) => c.clave), ...g.finos.map((f) => f.clave)])
 
@@ -423,6 +500,22 @@ export const CLAVES_POR_PARTE = [
  */
 export function copiasOcultas(valores: Record<string, string>): boolean {
   return (valores.fmt_copia_mostrar ?? '') === 'no'
+}
+
+// Entidades cuya mesa de partes rechaza la acción de apertura. La misma regla que el generador
+// (`generador.py::destino_sin_apertura`): todos los campos destinatario*, sin tildes ni mayúsculas.
+const DESTINOS_SIN_APERTURA = /\bministerio de educacion\b|\bminedu\b|\bministr[oa] de educacion\b/
+
+/** ¿Algún destinatario es el MINEDU (o una entidad que rechaza la acción de apertura)? */
+export function destinoSinApertura(valores: Record<string, unknown>): boolean {
+  const texto = Object.entries(valores)
+    .filter(([k]) => k.startsWith('destinatario'))
+    .map(([, v]) => (typeof v === 'string' ? v : JSON.stringify(v ?? '')))
+    .join(' ')
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+  return DESTINOS_SIN_APERTURA.test(texto)
 }
 
 /** Claves de un grupo (selects y ajustes finos). */
@@ -497,6 +590,9 @@ export function etiquetaOpcion(
   valores: Record<string, string>,
 ): string {
   if (o.v !== '') return o.t
+  if (clave === 'fmt_apertura') {
+    return destinoSinApertura(valores) ? 'Sin acción: va al MINEDU · automática' : 'Con acción · automática'
+  }
   if (HEREDA_TAMANO.has(clave)) return `${o.t} · ${coma(tamanoDocumento(valores))} pt`
   if (HEREDA_INTERLINEADO.has(clave)) return `${o.t} · ${interlineadoLegible(interlineadoDocumento(valores))}`
   return o.t

@@ -4,7 +4,7 @@
  *
  * El generador del informe (marco_documental/generadores/informe-sr,
  * lib/latex.py::md_a_tex) imprime un Markdown mínimo: párrafos (línea en
- * blanco), **negrita**, *cursiva* y listas con «- ». La barra escribe
+ * blanco), **negrita**, *cursiva*, ~~tachado~~ (2026-10-22, para revisar el borrador) y listas con «- ». La barra escribe
  * exactamente eso —ni más ni menos de lo que llega al PDF— e inserta como si
  * se tecleara (execCommand), así Ctrl+Z sigue deshaciendo. Lleva el conteo de
  * palabras (las crónicas piden 300 a 500).
@@ -48,6 +48,7 @@ import Typography from '@mui/material/Typography'
 import FormatBoldIcon from '@mui/icons-material/FormatBold'
 import FormatItalicIcon from '@mui/icons-material/FormatItalic'
 import FormatListBulletedIcon from '@mui/icons-material/FormatListBulleted'
+import StrikethroughSIcon from '@mui/icons-material/StrikethroughS'
 import UndoIcon from '@mui/icons-material/Undo'
 import RedoIcon from '@mui/icons-material/Redo'
 import { api } from '@qillqa/tiqsi'
@@ -120,8 +121,17 @@ export default function AreaMarkdown({ etiqueta, ayuda, valor, alCambiar, clave 
   }
   const popup = usePopupReferencias(consulta, 'informe', elegir)
 
+  // La barrita sobre lo seleccionado (2026-10-22, como en los editores de documentos): negrita, cursiva y tachado.
+  const [barrita, setBarrita] = useState<{ izquierda: number; arriba: number } | null>(null)
+  const mirarSeleccion = () => {
+    const a = ref.current
+    if (!a || a.selectionStart === a.selectionEnd) { setBarrita(null); return }
+    const c = coordsEn(a, a.selectionStart)
+    setBarrita({ izquierda: c.izquierda, arriba: c.abajo - 26 })
+  }
+
   // Negrita o cursiva: envuelve la selección (o pone las marcas para escribir dentro).
-  const marcar = (marca: '**' | '*') => {
+  const marcar = (marca: '**' | '*' | '~~') => {
     const a = ref.current
     if (!a) return
     const [i, f] = [a.selectionStart, a.selectionEnd]
@@ -163,6 +173,7 @@ export default function AreaMarkdown({ etiqueta, ayuda, valor, alCambiar, clave 
         {boton('Rehacer (Ctrl+Y)', <RedoIcon fontSize="small" />, () => { ref.current?.focus(); document.execCommand('redo') })}
         {boton('Negrita (sale en negrita en el informe)', <FormatBoldIcon fontSize="small" />, () => marcar('**'))}
         {boton('Cursiva', <FormatItalicIcon fontSize="small" />, () => marcar('*'))}
+        {boton('Tachado: marca lo que se quita al revisar el borrador (sale tachado en el informe)', <StrikethroughSIcon fontSize="small" />, () => marcar('~~'))}
         {boton('Lista con viñetas (una línea por punto)', <FormatListBulletedIcon fontSize="small" />, lista)}
         <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary">
@@ -194,13 +205,23 @@ export default function AreaMarkdown({ etiqueta, ayuda, valor, alCambiar, clave 
           }
           if (popup.teclado(e)) e.preventDefault()
         }}
-        onBlur={() => setConsulta(null)}
+        onBlur={() => { setConsulta(null); setBarrita(null) }}
         onClick={() => mirar()}
+        onMouseUp={mirarSeleccion}
+        onKeyUp={(e) => { if (e.shiftKey || e.key === 'Shift') mirarSeleccion(); else if (barrita) setBarrita(null) }}
         inputRef={ref}
         multiline
         minRows={3}
         fullWidth
       />
+      {barrita && (
+        <Box onMouseDown={(e) => e.preventDefault()} sx={{ position: 'fixed', left: barrita.izquierda, top: barrita.arriba - 36, zIndex: 1400, display: 'flex', gap: 0.25,
+          px: 0.5, py: 0.25, borderRadius: 2.5, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', boxShadow: 4 }}>
+          {boton('Negrita', <FormatBoldIcon fontSize="small" />, () => { marcar('**'); setBarrita(null) })}
+          {boton('Cursiva', <FormatItalicIcon fontSize="small" />, () => { marcar('*'); setBarrita(null) })}
+          {boton('Tachado: lo que se quita al revisar', <StrikethroughSIcon fontSize="small" />, () => { marcar('~~'); setBarrita(null) })}
+        </Box>
+      )}
       {consulta && (
         <ListaReferencias
           estado={consulta}

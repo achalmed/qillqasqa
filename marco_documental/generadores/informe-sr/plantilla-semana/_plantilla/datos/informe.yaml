@@ -12,6 +12,9 @@ titulo_documento: "Informe de Semana de Representación"
 titulo_corrido: "Informe de Semana de Representación"
 # El título de la portada, en líneas.
 titulo_portada: ["Semana de", "Representación"]
+# La portada: `actual` (la sobria de siempre) o un estilo del catálogo de escritura (geometrico, fotografico,
+# institucional…), también {estilo: <id>, composicion: <id>}. Ver generadores/informe-sr/README.md §La portada.
+portada: actual
 periodo_texto: ""
 ambito_texto: ""
 lugar_firma: "«Lugar de firma»"

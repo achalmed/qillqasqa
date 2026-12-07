@@ -1,9 +1,10 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
-import { Table, TableRow } from '@tiptap/extension-table'
 import type { Content, Editor } from '@tiptap/core'
-import { CeldaAlineada, CabeceraAlineada } from '../extensiones/TablaAlineada'
+import { CeldaAlineada, CabeceraAlineada, FilaHoja, HojaAutomatica, TablaRotulada, VistaHoja } from '@qillqa/tiqsi/hoja'
+import { BarraTabla, ManijasTabla, enElCursor } from '@qillqa/tiqsi/hoja/editor'
+import { estiloHerramientas } from './BarraFormato'
 import { SangriaParrafo } from '../extensiones/SangriaParrafo'
 import Box from '@mui/material/Box'
 import Paper from '@mui/material/Paper'
@@ -20,10 +21,11 @@ import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered'
 import TableChartIcon from '@mui/icons-material/TableChart'
 import { PALETA } from '@qillqa/tiqsi'
 
-// Tiptap 3: el subrayado viene en el kit; sin enlace ni nodo final, como en
-// la v2. Configuradas una vez: useEditor compara las extensiones por identidad.
-const KitAnexo = StarterKit.configure({ link: false, trailingNode: false })
-const TablaAnexo = Table.configure({ resizable: false })
+// Tiptap 3: el subrayado viene en el kit; sin nodo final, como en la v2. Configuradas una vez: useEditor compara las
+// extensiones por identidad. Desde 2026-11-12 con enlaces (en las celdas de un cuadro) y la tabla del cuerpo
+// (título y fuente, la hoja de cálculo): antes la tabla simple descartaba esos atributos al guardar.
+const KitAnexo = StarterKit.configure({ link: { openOnClick: false }, trailingNode: false })
+const TablaAnexo = TablaRotulada.configure({ resizable: false })
 
 // Un anexo compuesto del formulario: título + un doc TipTap (cuadros/
 // tablas/texto). El generador emite cada uno como página «ANEXO» tras la
@@ -36,6 +38,8 @@ export interface AnexoData {
 // El padre (EditorDocumento) jala los anexos al guardar vía esta ref.
 export interface AnexosEditorHandle {
   recolectar: () => AnexoData[]
+  /** Añade anexos al final (el pegado de un bloque con «Anexo: título», 2026-11-13); el cuerpo, en HTML de TipTap. */
+  agregar: (anexos: { titulo: string; html: string }[]) => void
 }
 
 type BotonFormato = (
@@ -104,6 +108,8 @@ const sxTabla = {
     verticalAlign: 'top',
   },
   '& .ProseMirror th': { bgcolor: PALETA.superficieMedia, fontWeight: 600 },
+  // Título y fuente del cuadro, subtotales, total y número de orden, como en el cuerpo (2026-11-12).
+  ...estiloHerramientas,
 } as const
 
 // ---------------------------------------------------------------------
@@ -128,10 +134,12 @@ const UnAnexo = forwardRef<
     extensions: [
       KitAnexo,
       TablaAnexo,
-      TableRow,
+      FilaHoja,
       CabeceraAlineada,
       CeldaAlineada,
       SangriaParrafo,
+      HojaAutomatica,
+      VistaHoja,
     ],
     content: (inicialCuerpo ?? undefined) as Content,
     shouldRerenderOnTransaction: true,
@@ -186,16 +194,21 @@ const UnAnexo = forwardRef<
         {botonFormato(
           <TableChartIcon fontSize="small" />,
           editor?.isActive('table') ?? false,
-          () =>
-            editor
-              ?.chain()
-              .focus()
-              .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-              .run(),
-          'Insertar tabla',
+          () => {
+            if (!editor) return
+            // Con el cursor en la tabla, su menú (en el celular no hay clic derecho; 2026-11-12).
+            if (editor.isActive('table')) {
+              const m = enElCursor(editor)!
+              abrirMenuTabla(editor)({ clientX: m.x, clientY: m.y, preventDefault: () => undefined } as unknown as React.MouseEvent)
+            } else editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+          },
+          editor?.isActive('table') ? 'Tabla: numerar, totales, formato de columnas, ordenar' : 'Insertar tabla',
         )}
       </Box>
       <Divider sx={{ mb: 1 }} />
+      {/* La tabla como hoja de cálculo (2026-11-12): su barra y sus manijas, como en el cuerpo. */}
+      <BarraTabla editor={editor} />
+      <ManijasTabla editor={editor} />
       <Box sx={sxTabla} onClick={() => editor?.chain().focus().run()} onContextMenu={abrirMenuTabla(editor)}>
         <EditorContent editor={editor} />
       </Box>
@@ -243,6 +256,9 @@ const AnexosEditor = forwardRef<
         filas
           .map((f) => hijos.current.get(f.id)?.getData())
           .filter((d): d is AnexoData => !!d && d.cuerpo != null),
+      // El editor de cada anexo acepta HTML como contenido inicial y lo devuelve en JSON al recolectar.
+      agregar: (anexos) =>
+        setFilas((fs) => [...fs, ...anexos.map((a) => ({ id: siguienteId.current++, titulo: a.titulo, cuerpo: a.html as unknown as object }))]),
     }),
     [filas],
   )

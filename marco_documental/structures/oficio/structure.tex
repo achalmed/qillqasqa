@@ -33,6 +33,32 @@
                                      % (Edison 2026-10-10, segunda vuelta: «el texto es lo que comienza del medio»)
 \newcommand{\setsangriaasunto}[1]{\setlength{\sangriaasunto}{#1}}
 
+%% ESTILO del bloque ASUNTO/REFERENCIA (Edison 2026-11-16): A = el de arriba, el texto desde la mitad
+%% de la hoja y la etiqueta en MAYUSCULAS colgando a su izquierda (de fabrica en el marco, para no
+%% mover los .tex hechos a mano); B = como los oficios en Word de la region, desde el margen
+%% izquierdo: «Asunto» y «Referencia» en negrita, los «:» al final de una columna comun
+%% (\columnaetiquetab) y el texto a su derecha, con las lineas siguientes bajo la primera letra.
+%% Qillqa pide B salvo que el documento elija A (fmt_asunto_estilo). \setsangriaasunto solo rige en A.
+\newif\ifdespachoAsuntoB
+\newcommand{\setestiloasunto}[1]{\csname despachoAsuntoB\if B#1true\else false\fi\endcsname}
+\newlength{\columnaetiquetab}
+\setlength{\columnaetiquetab}{3.6cm}
+\newcommand{\setcolumnaetiquetab}[1]{\setlength{\columnaetiquetab}{#1}}
+
+%% Alineacion del TEXTO del asunto y de la referencia (Edison 2026-11-08): izquierda (de
+%% fabrica), justificado o derecha. Solo cambia como se reparten las lineas DENTRO de su
+%% columna: la etiqueta, la sangria y el ancho del bloque no se mueven. Valores:
+%% izquierda | justificado | derecha (el generador de Qillqa los valida antes de emitirlos).
+\newcommand{\despachoAlinearizquierda}{\raggedright}
+\newcommand{\despachoAlinearderecha}{\raggedleft}
+\newcommand{\despachoAlinearjustificado}{}   % el \parbox de LaTeX ya justifica
+\newcommand{\alineacionasunto}{\despachoAlinearizquierda}
+\newcommand{\alineacionreferencia}{\despachoAlinearizquierda}
+\newcommand{\setalineacionasunto}[1]{%
+  \expandafter\let\expandafter\alineacionasunto\csname despachoAlinear#1\endcsname}
+\newcommand{\setalineacionreferencia}[1]{%
+  \expandafter\let\expandafter\alineacionreferencia\csname despachoAlinear#1\endcsname}
+
 %% --- Aire vertical ENTRE las partes de la cabecera -------------------
 %%  UN solo mando para el espacio que separa fecha, numero, destinatario
 %%  y asunto/referencia. Son FACTORES (no longitudes) para que se
@@ -52,6 +78,20 @@
 \newcommand{\setespaciopartes}[1]{\renewcommand{\espaciopartes}{#1}}
 \newcommand{\espaciosaludo}{0.10}
 \newcommand{\setespaciosaludo}[1]{\renewcommand{\espaciosaludo}{#1}}
+%%  Aire MINIMO alrededor del bloque ASUNTO/REFERENCIA: tras «Presente. --» y antes del
+%%  saludo (Edison 2026-11-17: «estan muy pegaditos; mantener cierto espacio»). Rige el
+%%  mayor entre este y \espaciopartes, asi subir el aire de las partes tambien lo sube.
+\newcommand{\espacioasunto}{0.40}
+\newcommand{\setespacioasunto}[1]{\renewcommand{\espacioasunto}{#1}}
+\newlength{\despachoAireAsunto}
+\newcommand{\despachoMedirAireAsunto}{%
+  \ifdim\espaciopartes pt>\espacioasunto pt
+    \setlength{\despachoAireAsunto}{\espaciopartes\baselineskip}%
+  \else
+    \setlength{\despachoAireAsunto}{\espacioasunto\baselineskip}%
+  \fi
+}
+\newcommand{\aireasunto}{\despachoMedirAireAsunto\vspace{\despachoAireAsunto}}
 %%  Aire interno del bloque destinatario, antes de «Con copia a:»
 %%  (dentro de la minipage el \parskip es 2pt, no 6pt).
 \newcommand{\espaciocopiadest}{0.15}
@@ -111,7 +151,7 @@
     \fi
     \underline{Presente.}~--\par
   \end{minipage}%
-  \par\vspace{\espaciopartes\baselineskip}%
+  \par\aireasunto
 }
 
 %% --- ASUNTO y REFERENCIA (bloque con sangria, etiqueta en negrita) ---
@@ -121,33 +161,51 @@
 %%  REFERENCIA) para que los dos textos queden alineados. El asunto va como se escribe.
 \newlength{\despachoEtiquetaAsunto}
 \newlength{\despachoEtiquetaNombre}
+\newlength{\despachoInicioAsunto}   % donde arranca el bloque (A: cuelga de \sangriaasunto; B: el margen)
 %%  El TEXTO empieza en \sangriaasunto (la mitad de la hoja); la etiqueta ocupa la columna
 %%  inmediatamente a su izquierda (2026-10-10: antes era la etiqueta la que arrancaba ahi).
 %%  Los DOS PUNTOS en una misma columna (Edison 2026-10-18): la palabra va en una caja del
 %%  ancho de «REFERENCIA» y el «:» detras de esa caja, asi «ASUNTO     :» y «REFERENCIA:»
 %%  coinciden (antes el «:» iba pegado a cada palabra). \despachoEtiqueta lo usan los dos.
 \newcommand{\despachoEtiqueta}[1]{%
-  \makebox[\despachoEtiquetaAsunto][l]{\makebox[\despachoEtiquetaNombre][l]{\textbf{#1}}:}%
+  \ifdespachoAsuntoB
+    \makebox[\despachoEtiquetaAsunto][l]{\makebox[\dimexpr\despachoEtiquetaAsunto-0.5em\relax][l]{\textbf{#1}\hfill:}}%
+  \else
+    \makebox[\despachoEtiquetaAsunto][l]{\makebox[\despachoEtiquetaNombre][l]{\textbf{#1}}:}%
+  \fi
 }
+%% La etiqueta segun el estilo: #1 en A (MAYUSCULAS), #2 en B.
+\newcommand{\despachoRotulo}[2]{\ifdespachoAsuntoB #2\else #1\fi}
 \newcommand{\despachoMedirEtiquetas}{%
-  \settowidth{\despachoEtiquetaNombre}{\textbf{REFERENCIA}}%
-  \settowidth{\despachoEtiquetaAsunto}{\textbf{REFERENCIA}:\ }%
+  \ifdespachoAsuntoB
+    \setlength{\despachoEtiquetaAsunto}{\columnaetiquetab}%
+    \settowidth{\despachoEtiquetaNombre}{\textbf{Referencia}:\ }%
+    \ifdim\despachoEtiquetaAsunto<\despachoEtiquetaNombre \setlength{\despachoEtiquetaAsunto}{\despachoEtiquetaNombre}\fi
+    \setlength{\despachoInicioAsunto}{0pt}%
+  \else
+    \settowidth{\despachoEtiquetaNombre}{\textbf{REFERENCIA}}%
+    \settowidth{\despachoEtiquetaAsunto}{\textbf{REFERENCIA}:\ }%
+    \setlength{\despachoInicioAsunto}{\dimexpr\sangriaasunto-\despachoEtiquetaAsunto\relax}%
+  \fi
 }
-\newcommand{\bloqueetiquetado}[2]{%
+%% #1 (opcional) = la alineacion del texto (\alineacionasunto, \alineacionreferencia).
+\newcommand{\bloqueetiquetado}[3][\raggedright]{%
   \despachoMedirEtiquetas
-  \noindent\hspace*{\dimexpr\sangriaasunto-\despachoEtiquetaAsunto\relax}%
-  \begin{minipage}{\dimexpr\textwidth-\sangriaasunto+\despachoEtiquetaAsunto\relax}%
+  \noindent\hspace*{\despachoInicioAsunto}%
+  \begin{minipage}{\dimexpr\textwidth-\despachoInicioAsunto\relax}%
     \setlength{\parindent}{0pt}\setlength{\parskip}{0pt}%
-    \despachoEtiqueta{#1}%
-    \parbox[t]{\dimexpr\linewidth-\despachoEtiquetaAsunto\relax}{\raggedright #2}%
+    \despachoEtiqueta{#2}%
+    \parbox[t]{\dimexpr\linewidth-\despachoEtiquetaAsunto\relax}{#1#3}%
   \end{minipage}%
-  \par\vspace{\espaciopartes\baselineskip}%
+  \par\aireasunto
 }
 %% El texto del asunto va tal como se escribe (solo la etiqueta «ASUNTO:» en mayúsculas);
 %% las mayúsculas sostenidas del 2026-10-10 por la mañana se retiran (Edison, misma tarde).
+%% Desde el 2026-11-08 son una opción del documento (fmt_asunto_mayusculas): las pone el
+%% generador de Qillqa en el texto, no esta macro, que lo sigue componiendo tal cual le llega.
 \newcommand{\asunto}[1]{%
   \setmeta{asunto}{#1}%
-  \bloqueetiquetado{ASUNTO}{#1}%
+  \bloqueetiquetado[\alineacionasunto]{\despachoRotulo{ASUNTO}{Asunto}}{#1}%
 }
 %% REFERENCIA: palabra completa (no «REF.»), pedido de Edison 2026-09-14.
 %% Una sola referencia va en la misma linea de la etiqueta; varias van con
@@ -155,26 +213,27 @@
 %% al mismo margen del bloque (como los oficios en Word del despacho). Cada
 %% item lleva sangria francesa para que una referencia larga se envuelva
 %% bajo su propio texto y no bajo la letra.
-\newcommand{\referencia}[1]{\bloqueetiquetado{REFERENCIA}{#1}}
+\newcommand{\referencia}[1]{\bloqueetiquetado[\alineacionreferencia]{\despachoRotulo{REFERENCIA}{Referencia}}{#1}}
 \newcommand{\referencias}[1]{%
   \despachoMedirEtiquetas
-  \noindent\hspace*{\dimexpr\sangriaasunto-\despachoEtiquetaAsunto\relax}%
-  \begin{minipage}{\dimexpr\textwidth-\sangriaasunto+\despachoEtiquetaAsunto\relax}%
+  \noindent\hspace*{\despachoInicioAsunto}%
+  \begin{minipage}{\dimexpr\textwidth-\despachoInicioAsunto\relax}%
     \setlength{\parindent}{0pt}\setlength{\parskip}{0pt}%
-    \despachoEtiqueta{REFERENCIA}%
-    \parbox[t]{\dimexpr\linewidth-\despachoEtiquetaAsunto\relax}{\raggedright #1}%
+    \despachoEtiqueta{\despachoRotulo{REFERENCIA}{Referencia}}%
+    \parbox[t]{\dimexpr\linewidth-\despachoEtiquetaAsunto\relax}{\alineacionreferencia #1}%
   \end{minipage}%
-  \par\vspace{\espaciopartes\baselineskip}%
+  \par\aireasunto
 }
 \newcommand{\itemreferencia}[2]{{\hangindent=1.6em\hangafter=1 #1)~#2\par}}
 
 %% --- Saludo protocolar ------------------------------------------------
-%%  Antes del saludo, el ASUNTO/REFERENCIA ya dejo \espaciopartes; si el
+%%  Antes del saludo, el ASUNTO/REFERENCIA ya dejo \despachoAireAsunto; si el
 %%  documento fijo otro «espacio antes del cuerpo» (\setespacioantescuerpo,
 %%  core/lib/partes-comunes.tex), se corrige la diferencia aqui (2026-10-01).
 \newcommand{\despachoAjusteAntesSaludo}{%
   \ifx\despachoEspacioCuerpo\empty\else
-    \vspace{\dimexpr\despachoEspacioCuerpo\baselineskip-\espaciopartes\baselineskip\relax}%
+    \despachoMedirAireAsunto
+    \vspace{\dimexpr\despachoEspacioCuerpo\baselineskip-\despachoAireAsunto\relax}%
   \fi
 }
 \newcommand{\saludo}[1][De mi especial consideración:]{%

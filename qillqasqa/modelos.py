@@ -13,6 +13,7 @@ partes) viven en `qillqasqa_ajustes` y su bandeja de salida en `qillqasqa_bandej
 
 from datetime import datetime
 
+from sqlalchemy import false as sql_false
 from sqlalchemy import (
     DateTime,
     ForeignKey,
@@ -41,20 +42,67 @@ class AjusteQillqasqa(BaseQillqasqa):
     valor: Mapped[dict] = mapped_column(JSONB, default=dict)
 
 
+class Emisor(BaseQillqasqa):
+    """Quién EMITE un documento con las plantillas de la entidad (2026-10-29, pedido de Edison: la bancada, una
+    municipalidad…). La fila `principal` es el despacho: sus datos vacíos son los del perfil LaTeX y lo que se llene
+    aquí lo corrige. Las demás heredan del principal todo lo que no llenen. Lo demás (logo, sello, marca de agua,
+    firma, pie, forma del número) vive en `datos`; servicios/emisores.py dice qué significa cada clave."""
+
+    __tablename__ = "qillqasqa_emisores"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Letras que anteceden a la serie del tipo (JP -> JPOF, JPOM); '' en el principal.
+    codigo: Mapped[str] = mapped_column(String(4), default="")
+    nombre: Mapped[str] = mapped_column(String(300), default="")
+    principal: Mapped[bool] = mapped_column(default=False)
+    activo: Mapped[bool] = mapped_column(default=True)
+    datos: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actualizado_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class EtiquetaDocumento(BaseQillqasqa):
+    """Una ETIQUETA para ordenar los documentos (2026-10-29, Edison: «etiquetas como las de la matriz de Eisenhower, por
+    actividad u otras, con colores, que se vean en el modo Word y se filtren combinándolas»). Cada una con su grupo
+    (Prioridad, Actividad, Tipo de sindicato…) y su color; el documento guarda los ids en `Documento.etiquetas`.
+    No confundir con «etiquetas.v1» de la plataforma, que es el nombre legible de lo vinculado."""
+
+    __tablename__ = "qillqasqa_etiquetas"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    nombre: Mapped[str] = mapped_column(String(60), unique=True)
+    grupo: Mapped[str] = mapped_column(String(60), default="")
+    # #RRGGBB: el de la pestaña en el Formato Word y el de la marca en la bandeja.
+    color: Mapped[str] = mapped_column(String(9), default="#5F6368")
+    orden: Mapped[int] = mapped_column(Integer, default=0)
+    activa: Mapped[bool] = mapped_column(default=True)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Documento(BaseQillqasqa):
     __tablename__ = "documentos"
     __table_args__ = (
         # Un numero oficial no puede repetirse dentro de su serie y
-        # periodo (los borradores sin numero no chocan: NULL != NULL).
-        UniqueConstraint("despacho_id", "tipo", "periodo", "numero"),
+        # periodo (los borradores sin numero no chocan: NULL != NULL). La
+        # serie entra desde 2026-10-29: un oficio de otro emisor (JPOF) lleva
+        # su propia numeracion junto al de la entidad (OF), con el mismo tipo.
+        UniqueConstraint("despacho_id", "tipo", "serie", "periodo", "numero", name="documentos_tipo_serie_numero"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     despacho_id: Mapped[int] = mapped_column(Integer, default=1)
     periodo: Mapped[str] = mapped_column(String(20))
     tipo: Mapped[str] = mapped_column(String(30))       # p. ej. "oficio"
-    serie: Mapped[str] = mapped_column(String(10))      # p. ej. "OF"
+    serie: Mapped[str] = mapped_column(String(10))      # p. ej. "OF"; "JPOF" si emite otro (servicios/emisores.py)
     numero: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Quién EMITE el documento (2026-10-29): NULL = el despacho; si no, una fila de `qillqasqa_emisores` (la bancada,
+    # una municipalidad). Se elige en borrador y fija la serie; numerado, ya no cambia.
+    emisor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # El número tal como se imprimió al numerarlo (2026-10-29): editar después las siglas o el formato del emisor no
+    # cambia lo que muestran los documentos ya numerados. NULL en los anteriores: se compone como siempre.
+    numero_impreso: Mapped[str | None] = mapped_column(String(160), nullable=True)
     # BORRADOR | EN_REVISION | OBSERVADO | APROBADO | FIRMADO | ENVIADO | ARCHIVADO
     estado: Mapped[str] = mapped_column(String(20), default="BORRADOR")
     # qillqa = nacido en la plataforma (cuerpo = JSON TipTap, lo regenera
@@ -75,6 +123,22 @@ class Documento(BaseQillqasqa):
     # apertura y sincronización) y relegado al final de la bandeja del admin.
     # No elimina nada: el documento sigue en el sistema.
     oculto: Mapped[bool] = mapped_column(default=False)
+    # Borrador PRIVADO (2026-10-29, Edison: «mis borradores salían primero y estorbaban a los demás»): solo lo ven su
+    # autor (`creado_por`) y su responsable, en la bandeja, la búsqueda, la apertura, la sincronización y la API
+    # (servicios/visibilidad.py). Solo rige sin número: al numerarse o pasar a revisión lo ven todos y ya no se oculta.
+    privado: Mapped[bool] = mapped_column(default=False)
+    # Del ESPACIO PERSONAL (2026-11-18, Edison: «solo yo debo tener acceso… no mezclar»): solo lo ve el dueño del
+    # espacio (servicios/personal.py), sea cual sea su número o su estado; para cualquier otra cuenta no existe (404).
+    # Nunca sale en la bandeja de la entidad, ni en búsquedas, avisos, contratos, el Mapa ni la sincronía.
+    personal: Mapped[bool] = mapped_column(default=False)
+    # Las etiquetas del documento (2026-10-29): ids de `qillqasqa_etiquetas`, en su orden.
+    etiquetas: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # Las automáticas que este documento apagó, por clave («auto:siglas:SUNAFIL»; servicios/etiquetado.py).
+    etiquetas_apagadas: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # A qué CONTACTO del Directorio corresponde cada destinatario (2026-10-30, la matriz de seguimiento;
+    # servicios/matriz.py): {clave del destinatario: [ids de personas]}. Solo lo vinculado a mano; lo demás se
+    # reconoce por el nombre. La clave «*» es lo enviado a una organización sin destinatario con nombre.
+    vinculos: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     # RESPONSABLE actual del documento: a quién se le encargó redactarlo,
     # corregirlo o revisarlo (pedido de Edison 2026-09-04). Se asigna desde la
     # bandeja o el editor; cada cambio queda en `asignaciones_documento` y en
@@ -157,12 +221,19 @@ class Evento(BaseQillqasqa):
     """Bitacora append-only: quien hizo que y cuando. Nunca se borra."""
 
     __tablename__ = "eventos"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     documento_id: Mapped[int | None] = mapped_column(
         ForeignKey("documentos.id"), nullable=True
     )
-    usuario_id: Mapped[int] = mapped_column(Integer)
+    # NULL = lo hizo el sistema, no una persona (2026-12-07): las pasadas automáticas anotan en la bitácora sin
+    # usuario (la caducidad diaria de la Mesa de Partes, `punku/caducidad.py::pasar` con `usuario_id=None`). Todo el
+    # camino ya lo admitía —`punku.eventos.bitacora` y `bitacora.desde_bus` toman `int | None`, `puertos.nombres_de`
+    # descarta los ids falsos y el historial cae a cadena vacía—; solo esta columna era NOT NULL, así que la anotación
+    # se perdía tras ocho reintentos y el recibido pasaba a la papelera sin rastro de por qué.
+    usuario_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     accion: Mapped[str] = mapped_column(String(40))
     detalle: Mapped[str] = mapped_column(Text, default="")
     fecha: Mapped[datetime] = mapped_column(
@@ -175,6 +246,8 @@ class Adjunto(BaseQillqasqa):
     la carpeta del propio documento, bajo adjuntos/."""
 
     __tablename__ = "adjuntos"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     documento_id: Mapped[int] = mapped_column(ForeignKey("documentos.id"))
@@ -204,10 +277,76 @@ class Adjunto(BaseQillqasqa):
     # calcular.
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     huella_impresa: Mapped[str | None] = mapped_column(String(90), nullable=True)
+    # En un cargo (categoría «recepcion»): la fecha (ISO) en que la entidad lo recibió, leída del cargo o escrita al
+    # subirlo (2026-10-26). Vacía en lo demás y en los cargos de antes: entonces vale la fecha de subida.
+    fecha_recepcion: Mapped[str] = mapped_column(String(10), default="", server_default="")
+    # Y por dónde se entregó: «mesa_partes», «correo», «whatsapp» o «presencial» (2026-10-26); vacío = no se dijo.
+    medio: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    # El n.º que la entidad de ESTE destino le dio al recibirlo (2026-11-12, Edison: «debe mostrar el código de todos los
+    # que ya recepcionaron el documento»): cada cargo, del destinatario o de una copia, guarda el suyo;
+    # `documentos.expediente_entidad` sigue siendo el del destinatario principal.
+    expediente: Mapped[str] = mapped_column(String(120), default="", server_default="")
     subido_por: Mapped[int] = mapped_column(Integer)
     subido_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class FirmadoRetirado(BaseQillqasqa):
+    """Un firmado que se quitó A PROPÓSITO: su SHA-256 queda anotado para que la sincronización no lo vuelva a meter
+    (2026-12-03, el oficio 0263).
+
+    El camino «firmados que vuelven en el USB» (api/sync.py) incorpora cualquier «…[R].pdf» que halla en la carpeta
+    sincronizada, y solo se defiende de los duplicados preguntando si ese SHA ya está registrado. Al ELIMINAR el
+    firmado, que es justamente lo que se hace para corregir el documento y volver a firmarlo, ese SHA desaparece de
+    `adjuntos`, así que el archivo que sigue en la carpeta vuelve a parecer un firmado nuevo y entra otra vez: el
+    2026-12-03 reingresó cuatro veces seguidas en el mismo oficio y la secretaria no entendía por qué. Quitar algo
+    tiene que ser distinguible de que nunca haya estado.
+
+    Se levanta al subir ese mismo archivo A MANO desde la pantalla del documento: ahí sí lo está pidiendo una
+    persona (todo automatismo, con su control manual que lo corrige).
+    """
+
+    __tablename__ = "firmados_retirados"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Sin clave foránea, como la papelera: el documento puede eliminarse y su retiro no debe estorbar al borrado.
+    documento_id: Mapped[int] = mapped_column(Integer, index=True)
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    # Con qué nombre llegó, para poder decirlo en palabras («…[R].pdf» o el FIRM-… que se bajó).
+    nombre: Mapped[str] = mapped_column(String(255), default="")
+    retirado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retirado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PapeleraDocumento(BaseQillqasqa):
+    """Un documento eliminado, guardado para poder recuperarlo (2026-10-22, Edison: «debe haber una función de
+    recuperación de documentos eliminados por error»; servicios/papelera.py). Se guarda entero (datos, cuerpo,
+    versiones y lo que tenía alrededor) y su carpeta pasa a `<archivo documental>/.papelera/`. Restaurar crea un
+    BORRADOR nuevo, sin número: si era numerado, su número ya se liberó al eliminarlo (solo se elimina el último de su
+    serie) y vuelve a darse al numerar. Se descarta solo a los 30 días."""
+
+    __tablename__ = "papelera_documentos"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    documento_id: Mapped[int] = mapped_column(Integer, index=True)   # el id que tenía (ya no existe)
+    etiqueta: Mapped[str] = mapped_column(String(200), default="")
+    tipo: Mapped[str] = mapped_column(String(60), default="")
+    asunto: Mapped[str] = mapped_column(Text, default="")
+    campos: Mapped[dict] = mapped_column(JSONB, default=dict)
+    cuerpo: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # estado, número, serie, periodo, origen, folios, seguimiento, versiones y los adjuntos (nombre y categoría).
+    datos: Mapped[dict] = mapped_column(JSONB, default=dict)
+    carpeta: Mapped[str] = mapped_column(Text, default="")            # dónde quedó su carpeta (vacío si no tenía)
+    creado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    eliminado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    eliminado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    restaurado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    restaurado_como: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class VersionDocumento(BaseQillqasqa):
@@ -215,6 +354,8 @@ class VersionDocumento(BaseQillqasqa):
     sobrescribe: permite consultar y restaurar versiones anteriores."""
 
     __tablename__ = "versiones_documento"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     documento_id: Mapped[int] = mapped_column(ForeignKey("documentos.id"))
@@ -283,6 +424,8 @@ class DocumentoRelacion(BaseQillqasqa):
     Se borra en cascada si el documento interno se elimina."""
 
     __tablename__ = "documento_relaciones"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
     __table_args__ = (
         # No repetir el mismo vínculo interno (mismo par y tipo). Los externos
         # llevan destino_id NULL → NULL nunca choca, se permiten varios.
@@ -337,6 +480,8 @@ class Comentario(BaseQillqasqa):
     """
 
     __tablename__ = "comentarios"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     documento_id: Mapped[int] = mapped_column(
@@ -384,6 +529,8 @@ class Asignacion(BaseQillqasqa):
     """
 
     __tablename__ = "asignaciones_documento"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     documento_id: Mapped[int] = mapped_column(
@@ -525,6 +672,12 @@ class ProyectoSeccion(BaseQillqasqa):
     grupo: Mapped[str] = mapped_column(String(40), default="")
     orden: Mapped[int] = mapped_column(Integer)
     obligatoria: Mapped[bool] = mapped_column(default=True)
+    # APAGADA (2026-12-02, Edison: «quiero poder desactivar algunas secciones, o sea ocultar esta
+    # sección en PDF u otros»): la parte conserva su texto, su historia y su sitio en el panel, pero
+    # no se compone en el .tex ni viaja a las exportaciones (.docx, .md). Es lo contrario de
+    # «Quitar», que la borra con sus versiones: una exposición de motivos trae secciones que se
+    # trabajan y que ESTE proyecto no presenta. Nace encendida (false): nadie se apaga solo.
+    apagada: Mapped[bool] = mapped_column(default=False)
     contenido: Mapped[dict] = mapped_column(JSONB, default=dict)
     # borrador | en_revision | observada | aprobada
     estado: Mapped[str] = mapped_column(String(20), default="borrador")
@@ -673,6 +826,8 @@ class ColabEstado(BaseQillqasqa):
     cuenta sigue siendo el JSON de la parte (versiones y borrador vivo)."""
 
     __tablename__ = "colab_estado"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     documento: Mapped[str] = mapped_column(String(120), primary_key=True)
     estado: Mapped[bytes] = mapped_column(LargeBinary)
@@ -792,6 +947,8 @@ class Relacion(BaseQillqasqa):
     enlace de la norma)."""
 
     __tablename__ = "relaciones"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
     __table_args__ = (UniqueConstraint("origen", "destino", "tipo", "contexto", "fuente"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -822,6 +979,8 @@ class Actuacion(BaseQillqasqa):
     `retirada_en` la aparta."""
 
     __tablename__ = "actuaciones"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
 
     id: Mapped[int] = mapped_column(primary_key=True)
     entidad: Mapped[str] = mapped_column(String(80), index=True)
@@ -834,11 +993,85 @@ class Actuacion(BaseQillqasqa):
     confirmada_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confirmada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     pegado_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # La RUTA dentro de la entidad (2026-11-07, Edison: «en qué oficina se encuentra, qué funcionario está a cargo, cuándo
+    # fue derivado, con qué código»): la oficina o unidad, el funcionario, el código de seguimiento o n.º de registro que
+    # dio la entidad y el enlace de su mesa de partes para consultarlo. Solo lo que consta en la fuente.
+    oficina: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    funcionario: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    codigo: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    enlace: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    # A QUIÉN del documento se refiere (2026-11-12, Edison: «se envió a un destinatario y con copia a otro; el seguimiento
+    # debe ser de los dos de manera independiente»): el nombre del destinatario o de la copia tal como lo escribe el
+    # documento (la misma clave que la etiqueta de su cargo); vacío = el documento entero o no consta.
+    destino: Mapped[str] = mapped_column(String(300), default="", server_default="")
     creado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
     creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     retirada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class EnvioDocumento(BaseQillqasqa):
+    """Un envío de un documento propio a UN destinatario por WhatsApp, correo o en físico (2026-10-31,
+    servicios/envios.py). Copiar el mensaje o abrir WhatsApp lo deja «pendiente»: no prueba nada. «enviado» y
+    «confirmado» (por el destinatario) los declara una persona y quedan como confirmación manual. Un envío declarado
+    cubre a su destinatario para el paso a ENVIADO; uno confirmado cuenta como su constancia de recepción. Nada se
+    borra: `anulado_en`."""
+
+    __tablename__ = "envios_documento"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    documento_id: Mapped[int] = mapped_column(ForeignKey("documentos.id"), index=True)
+    # La clave del destinatario (servicios/matriz.py::Destino.clave; «*» = a la organización sin nombre) y cómo se
+    # mostraba al enviarlo.
+    destino_clave: Mapped[str] = mapped_column(String(200), default="")
+    destinatario: Mapped[str] = mapped_column(String(300), default="")
+    persona_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    via: Mapped[str] = mapped_column(String(20))  # whatsapp | correo | presencial
+    contacto: Mapped[str] = mapped_column(String(200), default="")  # el número o el correo usado
+    finalidad: Mapped[str] = mapped_column(String(20), default="")
+    plantilla_version: Mapped[int] = mapped_column(Integer, default=1)
+    texto: Mapped[str] = mapped_column(Text, default="")
+    # El PDF que se compartió: el firmado (su adjunto) o el oficial (NULL).
+    adjunto_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estado: Mapped[str] = mapped_column(String(20), default="pendiente")  # pendiente | enviado | confirmado
+    confirmacion: Mapped[str] = mapped_column(String(20), default="manual")
+    creado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    creado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actualizado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    enviado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    enviado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confirmado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    anulado_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+
+# --- Hojas (2026-11-19) -------------------------------------------------------------
+# Edison: «modo Word, sin formularios, para que el usuario se sienta libre de tomar sus apuntes, sus notas, generar
+# oralizaciones… no tiene nada de trámite documentario ni firma». Una hoja es un texto libre con el papel de la entidad
+# (servicios/hojas.py): sin número, sin estado, sin versiones del trámite. Es de quien la crea; compartida, la ve y la
+# edita el equipo.
+
+
+class Hoja(BaseQillqasqa):
+    __tablename__ = "hojas"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Cómo se llama en la lista (no se imprime salvo que se pida, `imprimir_titulo`).
+    titulo: Mapped[str] = mapped_column(String(200), default="")
+    imprimir_titulo: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+    # El JSON del editor (TipTap), el mismo que el cuerpo de un documento.
+    cuerpo: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Cada guardado la sube: dos pestañas no se pisan (409 si `version_base` no coincide).
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    dueno_id: Mapped[int] = mapped_column(Integer, index=True)
+    compartida: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+    creada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    actualizada_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    actualizada_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Quitarla la aparta (no se borra la fila).
+    eliminada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 # Su bandeja de salida durable (Q4a; servicios/qillqasqa_eventos.py): lo que cuenta y avisa, para el repartidor.
 BANDEJA = tabla_bandeja(BaseQillqasqa.metadata, "qillqasqa_bandeja")

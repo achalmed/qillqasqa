@@ -15,6 +15,7 @@ import MenuItem from '@mui/material/MenuItem'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
+import CampoEmisor from './CampoEmisor'
 import FormularioCampos, { type CampoEsquema } from './FormularioCampos'
 import { api, subirArchivo } from '@qillqa/tiqsi'
 import { Titulo } from '@qillqa/tiqsi/estilo'
@@ -66,6 +67,8 @@ export default function DialogoIncorporar({
 }) {
   const celular = useMediaQuery(useTheme().breakpoints.down('sm'))
   const [tipo, setTipo] = useState('oficio')
+  // Quién lo emitió (2026-10-29): otro emisor numera en su propia serie (CampoEmisor).
+  const [emisor, setEmisor] = useState<number | null>(null)
   const [numero, setNumero] = useState('')
   const [siguiente, setSiguiente] = useState<Siguiente | null>(null)
   const [campos, setCampos] = useState<Record<string, string>>({ fecha: hoy() })
@@ -85,6 +88,7 @@ export default function DialogoIncorporar({
     setNoUtilizado(false)
     setMotivo('')
     setError('')
+    setEmisor(null)
   }, [abierto])
 
   // Qué número espera la serie del tipo elegido. Se propone como valor
@@ -92,13 +96,13 @@ export default function DialogoIncorporar({
   useEffect(() => {
     if (!abierto) return
     setSiguiente(null)
-    api<Siguiente>(`/api/tipos/${tipo}/siguiente-numero`)
+    api<Siguiente>(`/api/tipos/${tipo}/siguiente-numero${emisor ? `?emisor_id=${emisor}` : ''}`)
       .then((s) => {
         setSiguiente(s)
         setNumero((n) => (n ? n : String(s.siguiente)))
       })
       .catch(() => {})
-  }, [abierto, tipo])
+  }, [abierto, tipo, emisor])
 
   const cfg = tipos.find((t) => t.codigo === tipo)
   const esquema = cfg?.campos ?? []
@@ -131,6 +135,7 @@ export default function DialogoIncorporar({
       fd.append('tipo', tipo)
       fd.append('numero', String(n))
       fd.append('campos', JSON.stringify(campos))
+      if (emisor) fd.append('emisor_id', String(emisor))
       if (noUtilizado) fd.append('motivo', motivo.trim())
       else if (archivo) fd.append('archivo', archivo, archivo.name)
       const r = await subirArchivo<{ id: number; numero_completo: string }>(
@@ -155,10 +160,9 @@ export default function DialogoIncorporar({
     <Dialog open={abierto} onClose={ocupado ? undefined : alCerrar} maxWidth="md" fullWidth fullScreen={celular}>
       <DialogTitle>Incorporar documento elaborado fuera del sistema</DialogTitle>
       <DialogContent dividers>
-        <Alert severity="info" sx={{ mb: 2 }}>
+        <Alert severity="info" sx={{ mb: 2 }} title="Si hay que corregirlo, se corrige en Word y se reemplaza el PDF.">
           {/* 2026-10-12: breve; antes, un párrafo de siete líneas. */}
-          Para un documento hecho fuera (en Word) que ya lleva su número. Entra con su PDF y sigue el
-          trámite normal; si hay que corregirlo, se corrige en Word y se reemplaza el PDF.
+          Para un documento hecho en Word con su número: entra con su PDF y sigue el trámite.
         </Alert>
 
         <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: 1 }}>
@@ -169,6 +173,7 @@ export default function DialogoIncorporar({
             onChange={(e) => {
               setTipo(e.target.value)
               setNumero('')
+              setEmisor(null)
             }}
             sx={{ minWidth: 260 }}
             size="small"
@@ -191,6 +196,7 @@ export default function DialogoIncorporar({
             helperText={ayudaNumero || ' '}
           />
         </Box>
+        <CampoEmisor tipo={tipo} valor={emisor} alCambiar={(e) => { setEmisor(e); setNumero('') }} />
 
         <FormControlLabel
           control={
@@ -244,9 +250,7 @@ export default function DialogoIncorporar({
               Datos del documento (los que ve la bandeja)
             </Titulo>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-              Transcriba destinatario, asunto y fecha tal como figuran en el
-              documento; el PDF no se modifica. Sirven para buscarlo, contar
-              cargos de recepción y seguir el trámite.
+              Transcriba destinatario, asunto y fecha como figuran en el documento; el PDF no cambia.
             </Typography>
             <FormularioCampos
               esquema={esquema}

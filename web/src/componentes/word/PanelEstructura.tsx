@@ -7,7 +7,7 @@
  * Partes editables (2026-10-19): con `menuDe` cada fila lleva ⋮ (renombrar, subir, bajar, quitar) y
  * con `alMover` se arrastra para reordenar (en el escritorio; en el celular, subir y bajar desde ⋮).
  */
-import { useState, type DragEvent } from 'react'
+import { Fragment, useState, type DragEvent, type ReactNode } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
@@ -21,6 +21,7 @@ import DragIndicatorIcon from '@mui/icons-material/DragIndicator'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
 import { COLOR_ESTADO } from '../../estados'
 import { rotuloSeccion, tituloSeccion } from './modelo'
+import { etiquetaDia } from '../../diasBandeja'
 import { MenuAnidado } from './BarraWord'
 import type { ItemMenu } from './menus'
 import { PALETA } from '@qillqa/tiqsi'
@@ -37,11 +38,22 @@ export interface SeccionResumen {
   cargando?: boolean
   /** Se puede arrastrar para reordenar (partes de un proyecto que no fija la técnica legislativa). */
   arrastrable?: boolean
+  /** A cargo de quién está o quién lo procesó (2026-10-27: no editar sin querer lo de otra persona). */
+  persona?: string
+  /** Es de otra persona: el nombre va en un tono algo más visible. */
+  ajeno?: boolean
+  /** El día por el que se agrupa («2026-10-27»): una línea sutil donde cambia, como en la bandeja. */
+  dia?: string
+  /** «Última edición: X, hace N» y si esta cuenta genera el oficial (2026-11-14: en Word faltaban los dos). */
+  ultimaEdicion?: { por: string; en: string }
+  puedeNumerar?: boolean
+  /** Sin estado ni número (las hojas, 2026-11-19: no son del trámite): la fila no lleva la pastilla. */
+  sinEstado?: boolean
 }
 
 export interface NotaResumen { pos: number; texto: string }
 
-export default function PanelEstructura({ secciones, activo, notas, alIr, alNota, alNuevo, compacto = false, sinNuevo = false, rotulo, textoNuevo = 'Añadir', menuDe, alMover }: {
+export default function PanelEstructura({ secciones, activo, notas, alIr, alNota, alNuevo, compacto = false, sinNuevo = false, rotulo, textoNuevo = 'Añadir', menuDe, alMover, filtros }: {
   secciones: SeccionResumen[]
   activo: number | null
   /** Las notas al pie de la sección activa (en orden). */
@@ -59,6 +71,8 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
   menuDe?: (s: SeccionResumen) => ItemMenu[]
   /** Mover la sección arrastrada al lugar de la otra. */
   alMover?: (id: number, destino: number) => void
+  /** Los filtros de la lista (Míos o todos, tipo, etapa), bajo el rótulo. */
+  filtros?: ReactNode
 }) {
   const colorEstado = (estado: string) => COLOR_ESTADO[estado] ?? PALETA.textoTenue
   const [menu, setMenu] = useState<{ ancla: HTMLElement; s: SeccionResumen } | null>(null)
@@ -78,6 +92,7 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
         <Typography variant="overline" sx={{ color: 'text.secondary', lineHeight: 1.6 }}>{rotulo ?? (sinNuevo ? 'Partes' : 'Documentos del espacio')}</Typography>
         {!sinNuevo && <Button size="small" startIcon={<AddIcon />} onClick={(e) => alNuevo(e.currentTarget)}>{textoNuevo}</Button>}
       </Box>
+      {filtros}
       <List dense disablePadding sx={{ overflowY: 'auto', flex: '0 1 auto', minHeight: 0 }}>
         {secciones.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>{rotulo ? 'Aún no hay partes.' : 'Aún no hay documentos: «Añadir» crea uno, trae un Word o pega un prompt.'}</Typography>
@@ -85,9 +100,16 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
         {secciones.map((s, i) => {
           const items = menuDe?.(s) ?? []
           const movible = arrastre && s.arrastrable !== false
+          const nuevoDia = s.dia && s.dia !== secciones[i - 1]?.dia
           return (
+            <Fragment key={s.id}>
+            {nuevoDia && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, pt: i ? 1 : 0.25, pb: 0.25 }}>
+                <Typography component="span" sx={{ fontSize: 11, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap' }}>{etiquetaDia(s.dia ?? '')}</Typography>
+                <Box sx={{ flex: 1, borderTop: 1, borderColor: 'divider' }} />
+              </Box>
+            )}
             <ListItemButton
-              key={s.id}
               selected={s.id === activo}
               onClick={() => alIr(s.id)}
               draggable={movible}
@@ -112,7 +134,11 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
                       {s.cargando ? 'Cargando…' : tituloSeccion(s.campos)}
                     </Typography>
                     <Box component="span" sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
-                      <Chip size="small" label={s.numero != null ? `N.º ${String(s.numero).padStart(4, '0')}` : (s.estado || 'Borrador').toLowerCase().replace(/_/g, ' ')} sx={{ height: 18, fontSize: 10.5, fontWeight: 600, color: colorEstado(s.estado), bgcolor: `${colorEstado(s.estado)}1A` }} />
+                      {!s.sinEstado && <Chip size="small" label={s.numero != null ? `N.º ${String(s.numero).padStart(4, '0')}` : (s.estado || 'Borrador').toLowerCase().replace(/_/g, ' ')} sx={{ height: 18, fontSize: 11, fontWeight: 600, color: colorEstado(s.estado),
+                        // El velo va sobre su propio fondo blanco: sobre la fila elegida (gris) el gris de «borrador» bajaba a
+                        // 4,13:1 (2026-11-14); así se ve igual en cualquier fila.
+                        background: `linear-gradient(${colorEstado(s.estado)}1A, ${colorEstado(s.estado)}1A), ${PALETA.superficie}` }} />}
+                      {s.persona && <Typography component="span" title={s.ajeno ? `De ${s.persona}: coordine antes de editarlo` : s.persona} sx={{ fontSize: 11, color: s.ajeno ? 'warning.dark' : 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{s.persona}</Typography>}
                     </Box>
                   </Box>
                 )}
@@ -124,6 +150,7 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
                 </IconButton>
               )}
             </ListItemButton>
+            </Fragment>
           )
         })}
       </List>

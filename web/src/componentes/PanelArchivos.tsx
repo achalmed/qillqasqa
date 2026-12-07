@@ -28,10 +28,11 @@ import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import ExpandLessIcon from '@mui/icons-material/ExpandLess'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
+import CuiDocumento, { useCuiDocumento } from './CuiDocumento'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import GestionEntrega from './GestionEntrega'
 import RelacionesDocumento from './RelacionesDocumento'
-import { MarcaObservacion, PendientesSeccion } from './ObservacionesSeccion'
+import { MarcaObservacion } from './ObservacionesSeccion'
 import { etapaDe, type Etapa } from '../flujo'
 import { NumeroPaso } from './Paso'
 import { PALETA } from '@qillqa/tiqsi'
@@ -75,10 +76,13 @@ function Pieza({
           '&:hover': onClick ? { bgcolor: 'action.hover' } : undefined,
         }}
       >
-        <Box sx={{ width: 20, display: 'flex', justifyContent: 'center', flex: '0 0 auto' }}>
-          {/* El número del paso, sin check: el estado lo dice la etiqueta («● firmado»), una sola marca. */}
-          {paso && <NumeroPaso paso={paso} tamano={18} siempreNumero />}
-        </Box>
+        {/* El número del paso, sin check: el estado lo dice la etiqueta («● firmado»), una sola marca. Sin paso, nada:
+            el hueco de 20 px dejaba el título con sangría (2026-10-26, Edison: «no debe tener esa sangría»). */}
+        {paso && (
+          <Box sx={{ width: 20, display: 'flex', justifyContent: 'center', flex: '0 0 auto' }}>
+            <NumeroPaso paso={paso} tamano={18} siempreNumero />
+          </Box>
+        )}
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
           {titulo}
         </Typography>
@@ -128,7 +132,7 @@ function Ranura({
     >
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         {paso && <NumeroPaso paso={paso} tamano={20} siempreNumero />}
-        <Typography variant="body2" sx={{ fontWeight: 650 }}>{titulo}</Typography>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>{titulo}</Typography>
         <Tooltip title={ayuda}>
           <InfoOutlinedIcon sx={{ fontSize: 15, color: 'text.disabled' }} />
         </Tooltip>
@@ -147,6 +151,8 @@ export default function PanelArchivos({
   interno = false,
   alAvisar,
   alActualizar,
+  alVer,
+  numerado = true,
 }: {
   documentoId: string
   destinatarios: string[]
@@ -156,26 +162,31 @@ export default function PanelArchivos({
   interno?: boolean
   alAvisar?: Avisar
   alActualizar?: () => void
+  /** Abre un archivo (por su id) en el visor del documento. */
+  alVer?: (adjuntoId: number) => void
+  /** Sin número oficial no hay firmado (el servidor responde 409, auditoría GD-02): la ranura lo dice. */
+  numerado?: boolean
 }) {
-  const [entrega, setEntrega] = useState({ firmado: false, recepciones: 0, requeridas: 1 })
+  const [entrega, setEntrega] = useState<{ firmado: boolean; recepciones: number; requeridas: number; copias?: { recibidos: number; esperados: number } }>({ firmado: false, recepciones: 0, requeridas: 1 })
   const [nRespuestas, setNRespuestas] = useState(0)
   // `null` = manda la apertura automática (se abre si tiene contenido).
   const [abierta, setAbierta] = useState<boolean | null>(null)
 
   const contarEntrega = useCallback((r: typeof entrega) => setEntrega(r), [])
   const contarRespuestas = useCallback((n: number) => setNRespuestas(n), [])
+  const cuis = useCuiDocumento(documentoId)
   useEffect(() => setAbierta(null), [documentoId])
 
   const recepcionCompleta = entrega.recepciones >= entrega.requeridas
   const multiple = destinatarios.length > 1
-  const recibidosAbierto = abierta ?? nRespuestas > 0
+  // Abierta salvo que se pliegue a mano (2026-10-26: un botón y una lista, como Anexos; ya no son formularios).
+  const recibidosAbierto = abierta ?? true
 
   const comun = { documentoId, destinatarios, etapas, alAvisar, alActualizar }
 
   return (
     <Bloque>
       <Titulo accion={<MarcaObservacion seccion="archivos" />}>Archivos del trámite</Titulo>
-      <PendientesSeccion seccion="archivos" />
 
       {/* ⑤ Documento firmado y ⑦ cargo de recepción, lado a lado (Edison 2026-10-06: «en una sola
           fila»; en el celular, uno bajo otro). Cada uno en su tarjeta: sin archivo, el botón para
@@ -188,7 +199,13 @@ export default function PanelArchivos({
           estado={entrega.firmado ? 'completo' : 'pendiente'}
           texto={entrega.firmado ? 'firmado' : 'pendiente'}
         >
-          <GestionEntrega {...comun} parte="firmado" alContar={contarEntrega} compacto />
+          {/* Montado siempre: cuenta lo entregado aunque no se muestre (un firmado de antes sin número se ve igual). */}
+          <Box sx={{ display: numerado || entrega.firmado ? undefined : 'none' }}>
+            <GestionEntrega {...comun} parte="firmado" alContar={contarEntrega} compacto />
+          </Box>
+          {!numerado && !entrega.firmado && (
+            <Typography variant="body2" color="text.secondary">Se sube cuando el documento tenga número oficial.</Typography>
+          )}
         </Ranura>
         <Ranura
           paso={etapaDe(etapas, 'recepcion')}
@@ -202,13 +219,15 @@ export default function PanelArchivos({
           }
           estado={recepcionCompleta ? 'completo' : entrega.recepciones > 0 ? 'parcial' : interno ? 'neutro' : 'pendiente'}
           texto={
-            multiple
+            (multiple
               ? `${entrega.recepciones}/${entrega.requeridas}`
               : recepcionCompleta
                 ? 'recibido'
                 : interno
                   ? 'no requerido'
-                  : 'pendiente'
+                  : 'pendiente')
+            // Los cargos de las copias (2026-11-08) se cuentan aparte: no frenan el trámite.
+            + (entrega.copias?.esperados ? ` · c.c. ${entrega.copias.recibidos}/${entrega.copias.esperados}` : '')
           }
         >
           <GestionEntrega {...comun} parte="recepcion" compacto />
@@ -229,16 +248,31 @@ export default function PanelArchivos({
         abierta={recibidosAbierto}
       >
         <Collapse in={recibidosAbierto}>
-          <Box sx={{ pl: 4, pt: 1 }} onClick={(e) => e.stopPropagation()}>
+          <Box sx={{ pt: 1 }} onClick={(e) => e.stopPropagation()}>
             <RelacionesDocumento
               documentoId={documentoId}
               alAvisar={alAvisar}
               alActualizar={alActualizar}
               alContar={contarRespuestas}
+              alVer={alVer}
             />
           </Box>
         </Collapse>
       </Pieza>
+
+      {/* Los CUI que nombra el documento (2026-11-14): con su ficha de la Mesa de Partes, o «Crear la ficha». */}
+      {cuis.items.length > 0 && (
+        <Pieza
+          titulo="Proyectos de inversión (CUI)"
+          ayuda="Los CUI que nombra el documento y su ficha."
+          estado={cuis.items.every((x) => x.ficha) ? 'completo' : 'parcial'}
+          texto={`${cuis.items.filter((x) => x.ficha).length}/${cuis.items.length} con ficha`}
+        >
+          <Box sx={{ pt: 1 }} onClick={(e) => e.stopPropagation()}>
+            <CuiDocumento documentoId={documentoId} items={cuis.items} alAvisar={alAvisar} alCambiar={cuis.cargar} />
+          </Box>
+        </Pieza>
+      )}
     </Bloque>
   )
 }

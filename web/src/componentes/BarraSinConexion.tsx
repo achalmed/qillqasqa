@@ -89,7 +89,7 @@ export default function BarraSinConexion({
     <Alert
       severity={enLinea ? 'info' : 'warning'}
       icon={enLinea ? <CloudSyncIcon fontSize="small" /> : false}
-      sx={{ mb: 1.5, py: 0, fontSize: 13.5 }}
+      sx={{ mb: 1.5, py: 0, fontSize: 14 }}
       action={
         cola.length > 0 && (
           <Button size="small" onClick={reintentar} disabled={subiendo}>

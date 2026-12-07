@@ -109,6 +109,19 @@ sello, consigna) los fija el perfil del despacho (`MDD_PERFIL`), no `assets/`.
   entera y, si no cabe, la línea con la llamada baja con ella. El precio
   es una hoja que termina antes; si una nota sola no cupiera en una hoja
   vacía, TeX la partiría igual (no hay otra salida).
+- **Una nota al pie dentro de un cuadro no se puede componer** (2026-12-03,
+  comprobado sobre el PL-2026-010). `\footnote` dentro de un `longtable` entra
+  a `\footins` cuando la página ya está armada, y como esta clase apaga el
+  filete para su banda del pie (ver arriba, «El sello nunca encima de una
+  nota»), la nota se imprime ENCIMA del último renglón del texto, sin filete y
+  sin que la página le reserve alto. Si además el cuadro va en página apaisada
+  (`pdflscape`), `\footins` no gira: la nota sale tumbada sobre la última fila
+  del cuadro. Tampoco debe ir ahí: en APA 7 la nota de una tabla va DEBAJO de
+  la tabla. El generador de Qillqasqa la compone así
+  (`qillqasqa/latex/serializador.py`, `_NOTAS_CUADRO`): llamada en letra
+  voladita en la celda y una línea «Nota:» bajo el cuadro, tras su «Fuente:»,
+  con el sitio pedido por `\needspace` para que el pie no se separe del cuadro.
+
 - **Probar compilaciones sin pisar el `.out`**: redirigir la salida de
   `build.sh` a `<documento>.out` destruye el archivo de marcadores de
   hyperref y la segunda pasada muere con «Text line contains an invalid

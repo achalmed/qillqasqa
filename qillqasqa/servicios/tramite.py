@@ -29,11 +29,11 @@ para que la bandeja, el editor y las estadísticas usen exactamente el mismo
 criterio.
 """
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from qillqasqa.modelos import Adjunto, Documento
+from qillqasqa.modelos import Documento
 from qillqasqa.servicios import ambito as svc_ambito
+from qillqasqa.servicios import minimos
 
 # Estados en los que el documento ya salió de la entidad hacia la entidad.
 # ARCHIVADO no basta por sí solo (se puede archivar un borrador): exige que el
@@ -53,12 +53,12 @@ ETIQUETA_HITO = {
 def destinatarios(doc: Documento) -> list[str]:
     """Destinatarios del documento (mismo criterio que la bandeja y envio.py):
     líneas «Nombre — Cargo» de `destinatario_nombre`, tomando lo anterior a
-    « — »."""
-    return [
-        linea.split(" — ", 1)[0].strip()
-        for linea in ((doc.campos or {}).get("destinatario_nombre") or "").splitlines()
-        if linea.strip()
-    ]
+    « — ». Tolera un valor que no es texto (una lista guardada por un script
+    tumbó el GET de cada documento el 2026-10-26): la lista cuenta como sus
+    líneas y cualquier otro valor, como su texto."""
+    from qillqasqa.servicios.destinos import principales
+
+    return principales(doc.campos)
 
 
 def estado(
@@ -171,14 +171,15 @@ ETAPAS = (
         "clave": "enviado",
         "titulo": "Enviar",
         "accion": "enviar",
-        # 2026-10-10 (Edison): el botón ABRE la mesa de partes; «enviado» lo marca el cargo.
-        "ayuda": "Abra la mesa de partes de la entidad y haga el envío; queda «enviado» al subir el cargo.",
+        # 2026-10-10 (Edison): el botón ABRE la mesa de partes; «enviado» lo marca el cargo. 2026-10-31: primero se
+        # elige la vía (mesa de partes, WhatsApp, correo o en físico); un envío declarado también lo marca.
+        "ayuda": "Elija la vía y haga el envío; queda «enviado» con el cargo o al marcarlo enviado.",
     },
     {
         "clave": "constancia",
         "titulo": "Cargo de recepción",
         "accion": "recepcion",
-        "ayuda": "Suba el cargo sellado de la entidad: con él, el documento pasa a «enviado».",
+        "ayuda": "Suba el cargo sellado o marque que el destinatario confirmó la recepción.",
     },
     {
         "clave": "std",
@@ -222,6 +223,11 @@ def _redactado(doc: Documento) -> bool:
     # siempre y la ruta señalaba el paso 1 en un documento ya numerado.
     if doc.origen != "qillqa":
         return bool(asunto)
+    # Sin número, lo mínimo de su tipo para pasar a revisión (servicios/minimos.py, 2026-10-29): el paso dice lo
+    # mismo que su ayuda («Llene destinatario, asunto y cuerpo») y lo que exige el servidor. Un numerado conserva la
+    # regla de antes: uno viejo sin destinatario no vuelve a señalar el paso 1.
+    if doc.numero is None:
+        return not minimos.faltantes(doc.tipo, doc.campos, doc.cuerpo)
     return bool(asunto) and _cuerpo_con_texto(doc.cuerpo)
 
 
@@ -282,20 +288,21 @@ def etapas(doc: Documento, hitos: dict) -> list[dict]:
     ]
 
 
+def de_categoria(doc: Documento, c: dict, ambito: str) -> dict:
+    """`estado()` con lo que `adjuntos.por_categoria` trae del documento: sus constancias son los cargos más los envíos
+    que el destinatario confirmó por WhatsApp, correo o en persona (2026-10-31)."""
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+
+    return estado(doc, c.get("firmado"), svc_adjuntos.constancias(c, len(destinatarios(doc))), ambito)
+
+
 async def de_documento(sesion: AsyncSession, doc: Documento) -> dict:
     """`estado()` para UN documento (editor y vista heredada)."""
-    filas = (
-        await sesion.execute(
-            select(Adjunto).where(
-                Adjunto.documento_id == doc.id,
-                Adjunto.categoria.in_(["firmado", "recepcion"]),
-            )
-        )
-    ).scalars().all()
-    firmado = next((a.id for a in filas if a.categoria == "firmado"), None)
-    recepciones = sum(1 for a in filas if a.categoria == "recepcion")
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+
+    c = (await svc_adjuntos.por_categoria(sesion, [doc.id])).get(doc.id, {})
     ambito = svc_ambito.clasificar(doc, await svc_ambito.indice_congreso(sesion))
-    hitos = estado(doc, firmado, recepciones, ambito)
+    hitos = de_categoria(doc, c, ambito)
     # La vista interna del documento numera sus botones con esta ruta.
     return {**hitos, "etapas": etapas(doc, hitos)}
 

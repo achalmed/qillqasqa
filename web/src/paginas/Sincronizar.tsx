@@ -16,18 +16,13 @@ import Chip from '@mui/material/Chip'
 import Stack from '@mui/material/Stack'
 import CloudSyncIcon from '@mui/icons-material/CloudSync'
 import FolderOpenIcon from '@mui/icons-material/FolderOpen'
-import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import FolderSyncIcon from '@mui/icons-material/DriveFolderUpload'
 import DeleteSweepIcon from '@mui/icons-material/DeleteSweep'
-import { obtenerManifiesto, sincronizar, asegurarPermiso, vaciarRetirados, CARPETA_RETIRADOS, CARPETA_IMPORTADOS, importarFirmados, type FirmadoImportado, type ResumenSync } from '../sync/sincronizador'
-import { Marco, confirmar, guardarHandle, leerHandle, olvidarHandle as olvidarCarpeta } from '@qillqa/tiqsi'
-import { olvidarCarpetaSincronizada as olvidarMapaEnMemoria } from '../componentes/qillqasqa/apoyo'
-
-/** Olvidar la carpeta también olvida su mapa: sin servidor ya no se abre nada de ella. */
-async function olvidarHandle(): Promise<void> {
-  await olvidarCarpeta()
-  olvidarMapaEnMemoria()
-}
+import LaptopOutlinedIcon from '@mui/icons-material/LaptopOutlined'
+import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
+import { vaciarRetirados, CARPETA_RETIRADOS, CARPETA_IMPORTADOS, type FirmadoImportado, type ResumenSync } from '../sync/sincronizador'
+import { CarpetaNoDisponible, DESTINOS, ORDEN_DESTINOS, elegirCarpeta, leerCarpeta, permisoDado, sincronizarEn, ultimaVez, type Destino } from '../sync/destinos'
+import { Marco, confirmar } from '@qillqa/tiqsi'
 
 function pesoLegible(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -37,22 +32,30 @@ function pesoLegible(bytes: number): string {
 
 export default function Sincronizar() {
   const soportado = typeof window !== 'undefined' && 'showDirectoryPicker' in window
-  const [handle, setHandle] = useState<FileSystemDirectoryHandle | null>(null)
-  const [sincronizando, setSincronizando] = useState(false)
+  // Una carpeta por destino (2026-10-26): la de la laptop y la del USB, cada una con su botón.
+  const [carpetas, setCarpetas] = useState<Record<Destino, FileSystemDirectoryHandle | null>>({ laptop: null, usb: null })
+  const [sincronizando, setSincronizando] = useState<Destino | null>(null)
   const [prog, setProg] = useState<{ hecho: number; total: number; ruta: string } | null>(null)
-  const [resumen, setResumen] = useState<ResumenSync | null>(null)
+  // Qué se hace antes de tener archivos que contar (permiso, carpeta, firmados, lista del servidor; 2026-11-23).
+  const [paso, setPaso] = useState('')
+  // Qué hacer en el selector cuando se abre para volver a dar el permiso (2026-11-23).
+  const [guia, setGuia] = useState('')
+  // El resumen dice DÓNDE se copió: la confusión que esto viene a evitar.
+  const [resumen, setResumen] = useState<{ destino: Destino; carpeta: string; r: ResumenSync } | null>(null)
   // Firmados «…[R].pdf» hallados en la carpeta e incorporados al sistema (USB del firmador).
   const [firmados, setFirmados] = useState<FirmadoImportado[]>([])
   const [error, setError] = useState('')
   const [vaciando, setVaciando] = useState(false)
   const [ayuda, setAyuda] = useState(false)
+  const [ultimas, setUltimas] = useState<Record<Destino, string>>(() => ({ laptop: ultimaVez('laptop'), usb: ultimaVez('usb') }))
 
   // Borrado DEFINITIVO de lo apartado: lo pide la persona, nunca la
   // sincronización. Se confirma porque es lo único de este flujo que no tiene
   // vuelta atrás.
   const vaciar = async () => {
-    if (!handle) return
-    const cuantos = resumen?.retirados ?? 0
+    const dir = resumen ? carpetas[resumen.destino] : null
+    if (!dir) return
+    const cuantos = resumen?.r.retirados ?? 0
     if (
       !(await confirmar(
         `Se van a borrar definitivamente ${cuantos} archivo(s) de «${CARPETA_RETIRADOS}» ` +
@@ -64,92 +67,69 @@ export default function Sincronizar() {
     }
     setVaciando(true)
     try {
-      await vaciarRetirados(handle)
-      setResumen((r) => (r ? { ...r, retirados: 0 } : r))
+      await vaciarRetirados(dir)
+      setResumen((x) => (x ? { ...x, r: { ...x.r, retirados: 0, carpetas: 0 } } : x))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo vaciar la carpeta.')
     } finally {
       setVaciando(false)
     }
   }
-  const [ultima, setUltima] = useState(() => localStorage.getItem('qillqa_sync_ultima') || '')
 
-  // Recupera la carpeta elegida antes (mismo origen); si el enlace cambió,
-  // el usuario la reelige y el índice de la carpeta evita re-descargas.
+  // Recupera las carpetas elegidas antes (mismo origen); si el enlace cambió,
+  // se reeligen y el índice de cada carpeta evita re-descargas.
   useEffect(() => {
-    leerHandle()
-      .then((h) => h && setHandle(h))
-      .catch(() => {})
+    void Promise.all(ORDEN_DESTINOS.map(leerCarpeta)).then(([laptop, usb]) => setCarpetas({ laptop, usb }))
   }, [])
 
-  const correr = async (dir: FileSystemDirectoryHandle) => {
+  const correr = async (d: Destino, dir: FileSystemDirectoryHandle) => {
     setError('')
     setResumen(null)
+    setFirmados([])
     try {
-      // Permiso ANTES de cualquier otro await (conserva el gesto del usuario).
-      const ok = await asegurarPermiso(dir)
-      if (!ok) {
-        setError('No se concedió permiso de escritura sobre la carpeta.')
-        return
-      }
-      setSincronizando(true)
+      setSincronizando(d)
       setProg({ hecho: 0, total: 0, ruta: '' })
-      // Primero lo que VUELVE firmado en el USB (así el FIRM-… que baja después ya es el suyo).
-      setFirmados(await importarFirmados(dir, (hecho, total, ruta) => setProg({ hecho, total, ruta: `Firmado: ${ruta}` })))
-      const items = await obtenerManifiesto()
-      const r = await sincronizar(dir, items, (hecho, total, ruta) =>
-        setProg({ hecho, total, ruta }),
-      )
-      setResumen(r)
-      const ahora = new Date().toISOString()
-      localStorage.setItem('qillqa_sync_ultima', ahora)
-      setUltima(ahora)
+      setPaso('')
+      const { resumen: r, firmados: f } = await sincronizarEn(d, dir, (hecho, total, ruta) => setProg({ hecho, total, ruta }), setPaso)
+      setFirmados(f)
+      setResumen({ destino: d, carpeta: dir.name, r })
+      setUltimas((u) => ({ ...u, [d]: ultimaVez(d) }))
     } catch (e) {
-      // Validación de §4: si la carpeta recordada se movió/borró o se revocó
-      // el permiso, se olvida el handle y se pide elegir de nuevo.
+      // Una carpeta movida o un permiso revocado a media copia: se dice cuál y qué hacer (la carpeta se conserva:
+      // con el USB, casi siempre basta conectarlo).
       const nombre = (e as DOMException)?.name
-      if (nombre === 'NotFoundError' || nombre === 'NotAllowedError') {
-        await olvidarHandle()
-        setHandle(null)
-        setError(
-          'La carpeta de sincronización ya no está disponible (se movió, se ' +
-            'borró o se revocó el permiso). Elige de nuevo la carpeta.',
-        )
-      } else {
-        setError(e instanceof Error ? e.message : 'Error al sincronizar.')
-      }
+      setError(e instanceof CarpetaNoDisponible || !(nombre === 'NotFoundError' || nombre === 'NotAllowedError')
+        ? (e instanceof Error ? e.message : 'Error al sincronizar.')
+        : DESTINOS[d].noEsta(dir.name))
     } finally {
-      setSincronizando(false)
+      setSincronizando(null)
       setProg(null)
+      setPaso('')
     }
   }
 
-  const elegirCarpeta = async () => {
+  const elegir = async (d: Destino, inicio: FileSystemDirectoryHandle | null = null) => {
+    setError('')
     try {
-      // startIn: 'documents' abre el selector en la carpeta Documentos (lo más
-      // cerca que puede el navegador de «buscar Qillqa ahí»; no puede recorrer
-      // rutas por su cuenta). id: 'qillqa' hace que recuerde la última ubicación.
-      const dir = await window.showDirectoryPicker!({
-        id: 'qillqa',
-        mode: 'readwrite',
-        startIn: 'documents',
-      })
-      await guardarHandle(dir)
-      setHandle(dir)
-      await correr(dir)
+      const dir = await elegirCarpeta(d, carpetas[d === 'laptop' ? 'usb' : 'laptop'], inicio)
+      setGuia('')
+      if (!dir) return
+      setCarpetas((c) => ({ ...c, [d]: dir }))
+      await correr(d, dir)
     } catch (e) {
-      // Cancelar el selector no es un error.
-      if ((e as DOMException)?.name !== 'AbortError') {
-        setError(e instanceof Error ? e.message : 'No se pudo abrir la carpeta.')
-      }
+      setError(e instanceof Error ? e.message : 'No se pudo abrir la carpeta.')
+    } finally {
+      setGuia('')
     }
   }
 
-  const cambiarCarpeta = async () => {
-    await olvidarHandle()
-    setHandle(null)
-    setResumen(null)
-    await elegirCarpeta()
+  // EL BOTÓN DE SINCRONIZAR SIN EL AVISO DE CHROME (2026-11-23). Sin permiso, Chrome lo pide con un aviso propio que en
+  // la laptop de la secretaria nunca apareció: la pantalla quedaba «Esperando el permiso…». Elegir la carpeta en el
+  // selector lo concede ahí mismo, así que, sin permiso, se abre el selector ya parado en la carpeta de siempre.
+  const sincronizarBoton = async (d: Destino, dir: FileSystemDirectoryHandle) => {
+    if (await permisoDado(dir)) return correr(d, dir)
+    setGuia(`Chrome pide confirmar la carpeta «${dir.name}»: en la ventana que se abre, pulse «Seleccionar carpeta» y luego acepte que Qillqa vea y edite los archivos.`)
+    await elegir(d, dir)
   }
 
   const pct = prog && prog.total ? Math.round((prog.hecho / prog.total) * 100) : 0
@@ -159,8 +139,8 @@ export default function Sincronizar() {
     // Marco da la barra, la franja de opciones y la vuelta a la bandeja.
     <Marco modulo="documentos">
       <Container maxWidth="md" sx={{ mt: { xs: 2, sm: 4 }, mb: 6, px: { xs: 1.5, sm: 3 } }}>
-        <Typography component="h2" sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 600, fontSize: { xs: 17, sm: 19 }, mb: 1.5 }}>
-          <CloudSyncIcon color="primary" /> Sincronizar documentos a este dispositivo
+        <Typography component="h2" sx={{ display: 'flex', alignItems: 'center', gap: 1, fontWeight: 600, fontSize: { xs: 16, sm: 20 }, mb: 1.5 }}>
+          <CloudSyncIcon color="primary" /> Sincronizar documentos
         </Typography>
         {!soportado ? (
           <Alert severity="warning">
@@ -171,7 +151,7 @@ export default function Sincronizar() {
           <>
             {/* Revisión 9.7 (2026-10-12): dos líneas directas; el detalle, en «Cómo funciona». */}
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              Copia los PDF, firmados, adjuntos y recibidos a una carpeta de este dispositivo; cada vez baja solo lo nuevo. Sin conexión, el sistema los abre de ahí.{' '}
+              Copia los PDF, firmados, adjuntos y recibidos a la laptop o al USB; cada vez baja solo lo nuevo.{' '}
               <Link component="button" type="button" variant="body2" onClick={() => setAyuda(true)} sx={{ verticalAlign: 'baseline' }}>
                 Cómo funciona
               </Link>
@@ -181,9 +161,10 @@ export default function Sincronizar() {
               <DialogContent>
                 {/* Revisión 2026-10-12 («mensajes breves»): una línea por idea. */}
                 <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { mb: 0.75 }, typography: 'body2' }}>
+                  <li>La laptop y el USB tienen cada uno su carpeta; el botón dice a cuál se copia.</li>
                   <li>En la carpeta se crean Oficios, Cartas, Informes…, cada una con sus documentos, y Recibidos, por mes.</li>
                   <li>Bajan solo PDF, cargos, firmados, adjuntos y recibidos; nada interno.</li>
-                  <li>Sin conexión, la bandeja, el editor y Recibidos abren el PDF de esta carpeta, sin guardarlo otra vez en el navegador.</li>
+                  <li>Sin conexión, la bandeja, el editor y Recibidos abren el PDF de la carpeta de la laptop, sin guardarlo otra vez en el navegador.</li>
                   <li>El navegador pide autorizar la carpeta una vez por sesión.</li>
                   <li>Si un archivo cambia de nombre, la copia vieja pasa a <code>{CARPETA_RETIRADOS}</code>; lo demás no se toca.</li>
                   <li>Los firmados <code>…[R].pdf</code> que deje en la carpeta se incorporan solos.</li>
@@ -194,54 +175,63 @@ export default function Sincronizar() {
               </DialogActions>
             </Dialog>
 
-            {/* En el celular, los botones a lo ancho y uno bajo otro (se
-                alcanzan con el pulgar); en pantallas anchas, en fila. */}
-            <Stack
-              direction={{ xs: 'column', sm: 'row' }}
-              spacing={1.5}
-              useFlexGap
-              sx={{ mb: 2, flexWrap: 'wrap', alignItems: { xs: 'stretch', sm: 'center' } }}
-            >
-              {handle ? (
-                <>
-                  <Chip
-                    icon={<FolderOpenIcon />}
-                    label={`Carpeta: ${handle.name}`}
-                    variant="outlined"
-                    color="primary"
-                    sx={{ maxWidth: '100%', alignSelf: { xs: 'flex-start', sm: 'center' } }}
-                  />
-                  <Button
-                    variant="contained"
-                    startIcon={<CloudSyncIcon />}
-                    onClick={() => correr(handle)}
-                    disabled={sincronizando}
-                  >
-                    Sincronizar ahora
-                  </Button>
-                  <Button onClick={cambiarCarpeta} disabled={sincronizando}>
-                    Cambiar carpeta
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  variant="contained"
-                  size="large"
-                  startIcon={<FolderSyncIcon />}
-                  onClick={elegirCarpeta}
-                  disabled={sincronizando}
-                >
-                  Elegir carpeta y sincronizar
-                </Button>
-              )}
-            </Stack>
+            {/* Dos destinos, cada uno con su carpeta y su botón (2026-10-26): quien sincroniza ve dónde copia. En el
+                celular, uno bajo otro; en pantallas anchas, lado a lado. */}
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5, mb: 2 }}>
+              {ORDEN_DESTINOS.map((d) => {
+                const dir = carpetas[d]
+                const Icono = d === 'laptop' ? LaptopOutlinedIcon : UsbOutlinedIcon
+                return (
+                  <Paper key={d} variant="outlined" sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 1, borderRadius: 2 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Icono fontSize="small" color="action" />
+                      <Typography sx={{ fontWeight: 600, fontSize: 16 }}>{DESTINOS[d].titulo}</Typography>
+                    </Box>
+                    <Typography variant="body2" color="text.secondary">{DESTINOS[d].ayuda}</Typography>
+                    <Typography variant="body2" sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                      <FolderOpenIcon fontSize="small" color={dir ? 'primary' : 'disabled'} />
+                      <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {dir ? <>Carpeta: <b>{dir.name}</b></> : 'Sin carpeta elegida'}
+                      </Box>
+                    </Typography>
+                    {dir && (
+                      <Typography variant="caption" color="text.secondary">
+                        {ultimas[d] ? `Última vez: ${new Date(ultimas[d]).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}` : 'Aún no se sincronizó aquí'}
+                      </Typography>
+                    )}
+                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 'auto', pt: 0.5 }}>
+                      {dir ? (
+                        <>
+                          <Button variant="contained" disableElevation startIcon={<CloudSyncIcon />} onClick={() => void sincronizarBoton(d, dir)} disabled={sincronizando !== null}>
+                            {DESTINOS[d].boton}
+                          </Button>
+                          <Button onClick={() => void elegir(d)} disabled={sincronizando !== null}>Cambiar carpeta</Button>
+                        </>
+                      ) : (
+                        <Button variant="outlined" startIcon={<FolderSyncIcon />} onClick={() => void elegir(d)} disabled={sincronizando !== null}>
+                          {DESTINOS[d].elegir}
+                        </Button>
+                      )}
+                    </Box>
+                  </Paper>
+                )
+              })}
+            </Box>
+
+            {guia && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                {guia}
+              </Alert>
+            )}
 
             {sincronizando && prog && (
               <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
                 <Typography variant="body2" sx={{ mb: 1 }}>
-                  Sincronizando… {prog.hecho} / {prog.total}
+                  {prog.total === 0 && paso
+                    ? paso
+                    : `Copiando ${DESTINOS[sincronizando].en}${carpetas[sincronizando] ? ` «${carpetas[sincronizando]!.name}»` : ''}… ${prog.hecho} / ${prog.total}`}
                 </Typography>
-                <LinearProgress variant="determinate" value={pct} sx={{ mb: 1, height: 8, borderRadius: 1 }} />
+                <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ mb: 1, height: 8, borderRadius: 1 }} />
                 <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>
                   {prog.ruta}
                 </Typography>
@@ -249,33 +239,37 @@ export default function Sincronizar() {
             )}
 
             {resumen && !sincronizando && (
-              <Alert severity={resumen.errores ? 'warning' : 'success'} sx={{ mb: 2 }}>
+              <Alert severity={resumen.r.errores ? 'warning' : 'success'} sx={{ mb: 2 }}>
                 <AlertTitle>
-                  <CheckCircleIcon fontSize="small" sx={{ verticalAlign: 'middle', mr: 0.5 }} />
-                  Sincronización completa
+                  Copiado {DESTINOS[resumen.destino].en}, carpeta «{resumen.carpeta}»
                 </AlertTitle>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 0.5 }}>
-                  <Chip size="small" color="success" label={`${resumen.bajados} nuevos`} />
-                  <Chip size="small" color="info" label={`${resumen.actualizados} actualizados`} />
-                  <Chip size="small" label={`${resumen.alDia} ya al día`} />
-                  {resumen.errores > 0 && (
-                    <Chip size="small" color="error" label={`${resumen.errores} con error`} />
+                  <Chip size="small" color="success" label={`${resumen.r.bajados} nuevos`} />
+                  <Chip size="small" color="info" label={`${resumen.r.actualizados} actualizados`} />
+                  <Chip size="small" label={`${resumen.r.alDia} ya al día`} />
+                  {resumen.r.errores > 0 && (
+                    <Chip size="small" color="error" label={`${resumen.r.errores} con error`} />
                   )}
-                  {resumen.retirados > 0 && (
+                  {resumen.r.retirados > 0 && (
                     <Chip
                       size="small"
                       color="warning"
                       variant="outlined"
-                      label={`${resumen.retirados} versiones anteriores apartadas`}
+                      label={`${resumen.r.retirados} versiones anteriores apartadas`}
                     />
                   )}
-                  <Chip size="small" variant="outlined" label={`descargado: ${pesoLegible(resumen.bytes)}`} />
+                  {resumen.r.carpetas > 0 && (
+                    <Chip size="small" color="warning" variant="outlined"
+                      label={`${resumen.r.carpetas} carpeta${resumen.r.carpetas === 1 ? '' : 's'} con nombre anterior apartada${resumen.r.carpetas === 1 ? '' : 's'}`} />
+                  )}
+                  <Chip size="small" variant="outlined" label={`descargado: ${pesoLegible(resumen.r.bytes)}`} />
                 </Stack>
-                {resumen.retirados > 0 && (
+                {(resumen.r.retirados > 0 || resumen.r.carpetas > 0) && (
                   <Box sx={{ mt: 1.5 }}>
                     <Typography variant="body2" sx={{ mb: 1 }}>
-                      Se apartaron {resumen.retirados} archivo(s) que el sistema ya no reconoce
-                      —normalmente copias con el nombre anterior— en la carpeta{' '}
+                      Se apartaron {resumen.r.carpetas > 0 ? `${resumen.r.carpetas} carpeta(s) y ` : ''}{resumen.r.retirados} archivo(s)
+                      que el sistema ya no reconoce (copias con el nombre anterior, de un documento que cambió de fecha,
+                      asunto o número) en la carpeta{' '}
                       <b>{CARPETA_RETIRADOS}</b>, dentro de la carpeta que eligió. No se borró
                       nada: revíselos si quiere y vacíelos cuando esté conforme.
                     </Typography>
@@ -294,26 +288,34 @@ export default function Sincronizar() {
               </Alert>
             )}
 
-            {firmados.length > 0 && !sincronizando && (
-              <Alert severity={firmados.some((f) => f.estado === 'pendiente' || f.estado === 'error') ? 'warning' : 'success'} sx={{ mb: 2 }}>
+            {firmados.length > 0 && !sincronizando && (() => {
+              // Lo que la persona tiene que saber: lo que no se pudo incorporar, lo que se quitó de Qillqa a
+              // propósito y lo que se mandó pero sigue en la carpeta (2026-12-03).
+              const porSaber = firmados.filter(
+                (f) => f.estado === 'pendiente' || f.estado === 'error' || f.estado === 'retirado' || f.apartado === false,
+              )
+              const retirados = firmados.filter((f) => f.estado === 'retirado').length
+              const porRevisar = firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error').length
+              return (
+              <Alert severity={porSaber.length ? 'warning' : 'success'} sx={{ mb: 2 }}>
                 <AlertTitle>Firmados encontrados en la carpeta</AlertTitle>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 1 }}>
                   <Chip size="small" color="success" label={`${firmados.filter((f) => f.estado === 'incorporado').length} incorporados`} />
                   {firmados.some((f) => f.estado === 'ya_estaba') && <Chip size="small" label={`${firmados.filter((f) => f.estado === 'ya_estaba').length} ya estaban`} />}
-                  {firmados.some((f) => f.estado === 'pendiente' || f.estado === 'error') && (
-                    <Chip size="small" color="warning" label={`${firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error').length} por revisar`} />
-                  )}
+                  {retirados > 0 && <Chip size="small" label={`${retirados} se habían eliminado`} />}
+                  {porRevisar > 0 && <Chip size="small" color="warning" label={`${porRevisar} por revisar`} />}
                 </Stack>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                   Los incorporados se apartaron a <b>{CARPETA_IMPORTADOS}</b> (el sistema baja su copia con el nombre oficial FIRM-…). Los demás siguen donde estaban:
                 </Typography>
-                {firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error').map((f) => (
+                {porSaber.map((f) => (
                   <Typography key={f.ruta} variant="body2" sx={{ mt: 0.5, wordBreak: 'break-all' }}>
                     <b>{f.ruta}</b>{f.motivos?.length ? ` — ${f.motivos.join(' ')}` : ''}
                   </Typography>
                 ))}
               </Alert>
-            )}
+              )
+            })()}
 
             {error && (
               <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
@@ -321,12 +323,6 @@ export default function Sincronizar() {
               </Alert>
             )}
 
-            {ultima && (
-              <Typography variant="caption" color="text.secondary">
-                Última sincronización en este navegador:{' '}
-                {new Date(ultima).toLocaleString('es-PE')}
-              </Typography>
-            )}
           </>
         )}
       </Container>

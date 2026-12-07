@@ -39,11 +39,15 @@ import { api, esSinServidor, subirArchivo, confirmar, Marco } from '@qillqa/tiqs
 import { Bloque, Titulo } from '@qillqa/tiqsi/estilo'
 import { apiPdf, descargarPdf, ofrecerAlVolver } from '../componentes/qillqasqa/apoyo'
 import { EquipoEnLinea } from '../componentes/qillqasqa/piezas'
+import CambiarDocumento from '../componentes/CambiarDocumento'
+import DialogoRevision from '../componentes/DialogoRevision'
+import DialogoEnviar from '../componentes/DialogoEnviar'
 
 interface Documento {
   id: number
   tipo: string
   numero_completo: string
+  numero?: number | null
   estado: string
   // 'framework' = del archivo (.tex a mano); 'manual' = elaborado fuera del
   // sistema e incorporado con su PDF (sin .tex: no se recompila ni convierte,
@@ -170,22 +174,28 @@ export default function VistaHeredada() {
   }, [id])
 
 
-  const cambiarEstado = async (nuevo: string) => {
+  // A revisión, siempre con revisor (Edison 2026-10-26): la ventana de revisión, solo con personal.
+  const [dlgRevision, setDlgRevision] = useState(false)
+  // «06 Enviar» (2026-10-31): en los externos, primero la vía (mesa de partes, WhatsApp, correo o en físico).
+  const [dlgEnviar, setDlgEnviar] = useState(false)
+  const cambiarEstado = async (nuevo: string, extra: { responsable_id?: number; comentario?: string } = {}): Promise<boolean> => {
     setMenuEstado(null)
     try {
       const r = await api<{ estado: string; transiciones: string[] }>(
         `/api/documentos/${id}/estado`,
-        { method: 'PUT', body: JSON.stringify({ estado: nuevo }) },
+        { method: 'PUT', body: JSON.stringify({ estado: nuevo, ...extra }) },
       )
       setDoc((d) => (d ? { ...d, estado: r.estado, transiciones: r.transiciones } : d))
       api<Documento>(`/api/documentos/${id}`).then(setDoc).catch(() => {})
       setAviso({ tipo: 'success', texto: `Estado: ${ETIQUETA_ESTADO[r.estado] ?? r.estado}` })
+      return true
     } catch (e) {
       if (esSinServidor(e)) {
         void ofrecerAlVolver('estado', `Cambiar el estado de ${doc?.numero_completo || 'el documento'} a «${ETIQUETA_ESTADO[nuevo] ?? nuevo}»`, `/documentos/${id}`)
-        return
+        return false
       }
       setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'Error al cambiar estado.' })
+      return false
     }
   }
 
@@ -239,7 +249,7 @@ export default function VistaHeredada() {
 
   if (!doc) {
     return (
-      <Marco modulo="documentos" volver="/documentos" sinBarraInferior>
+      <Marco modulo="documentos" volver="/documentos" sinBarraInferior trasTitulo={<CambiarDocumento id={Number(id)} />}>
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}>
           <CircularProgress />
         </Box>
@@ -251,8 +261,10 @@ export default function VistaHeredada() {
   const pasoEnviar = etapaDe(etapas, 'enviar')
   const puedeEnviar = doc.transiciones.includes('ENVIADO')
   // 2026-10-06: la bandera no repite «Enviar» (ya es el botón de la barra),
-  // como la lista de otros estados del editor.
-  const otrosEstados = doc.transiciones.filter((t) => t !== 'ENVIADO')
+  // como la lista de otros estados del editor. Desde el 2026-10-31, en un externo «Enviar» abre la elección de la
+  // vía; el cambio manual a «Enviado» queda en la bandera.
+  const externo = doc.tramite?.ambito !== 'interno'
+  const otrosEstados = doc.transiciones.filter((t) => t !== 'ENVIADO' || externo)
   const esManual = doc.origen === 'manual'
   // El ISR viene de su Semana de representación: allí se corrige y, al aprobar una versión
   // nueva, su PDF se reemplaza aquí solo. Reemplazarlo a mano lo separaría de lo aprobado.
@@ -273,6 +285,7 @@ export default function VistaHeredada() {
     <Marco
       modulo="documentos"
       titulo={doc.numero_completo}
+      trasTitulo={<CambiarDocumento id={Number(id)} />}
       volver="/documentos"
       sinBarraInferior
       equipo={<EquipoEnLinea documentoId={Number(id)} />}
@@ -284,10 +297,11 @@ export default function VistaHeredada() {
             paso={pasoEnviar}
             sobreOscuro
             color="inherit"
-            onClick={() => cambiarEstado('ENVIADO')}
-            disabled={!puedeEnviar}
+            onClick={() => (externo ? setDlgEnviar(true) : void cambiarEstado('ENVIADO'))}
+            disabled={externo ? doc.numero == null : !puedeEnviar}
             ayudaDeshabilitado={
-              pasoEnviar?.hecho ? 'El documento ya salió de la entidad.' : 'Se habilita con el documento firmado.'
+              externo ? 'Primero genere el número oficial.'
+                : pasoEnviar?.hecho ? 'El documento ya salió de la entidad.' : 'Se habilita con el documento firmado.'
             }
           >
             Enviar
@@ -361,7 +375,7 @@ export default function VistaHeredada() {
             onClose={() => setMenuEstado(null)}
           >
             {otrosEstados.map((t) => (
-              <MenuItem key={t} onClick={() => cambiarEstado(t)}>
+              <MenuItem key={t} onClick={() => (t === 'EN_REVISION' ? (setMenuEstado(null), setDlgRevision(true)) : cambiarEstado(t))}>
                 Pasar a «{ETIQUETA_ESTADO[t] ?? t}»
               </MenuItem>
             ))}
@@ -516,7 +530,9 @@ export default function VistaHeredada() {
               trámite no depende de cómo se redactó el documento. */}
           <PanelArchivos
             documentoId={id!}
+            alVer={(aid) => visorRef.current?.mostrar(aid)}
             interno={doc.tramite?.ambito === 'interno'}
+            numerado={doc.numero != null}
             destinatarios={destinatariosDe(doc.campos)}
             etapas={doc.tramite?.etapas}
             alAvisar={(tipo, texto) => setAviso({ tipo, texto })}
@@ -562,6 +578,13 @@ export default function VistaHeredada() {
         abierto={cajonAbierto}
         alCerrar={() => setCajonAbierto(false)}
         incluirVersiones={false}
+      />
+      <DialogoEnviar documentoId={dlgEnviar ? Number(id) : null} alCerrar={() => setDlgEnviar(false)}
+        alCambiar={() => { void api<Documento>(`/api/documentos/${id}`).then(setDoc).catch(() => {}) }} />
+      <DialogoRevision
+        abierto={dlgRevision}
+        alCerrar={() => setDlgRevision(false)}
+        alEnviar={(quien, nota) => cambiarEstado('EN_REVISION', { responsable_id: quien ?? undefined, comentario: nota })}
       />
     </Marco>
   )

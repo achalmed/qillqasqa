@@ -1,0 +1,106 @@
+%% =====================================================================
+%%  core/config/siglas.tex  --  La declaracion de siglas de un documento
+%% ---------------------------------------------------------------------
+%%  Pedido de Edison (2026-11-29): «preparar la declaracion de siglas
+%%  para LaTeX, pero no vamos a mostrar en documentos a menos que sea
+%%  necesario; se puede activar».
+%%
+%%  DE DONDE SALEN LOS SIGNIFICADOS. Qillqa escribe
+%%  `siglas-diccionario.tex` desde su diccionario compartido (las
+%%  palabras de ambito «siglas» que tienen significado; el Directorio ya
+%%  guarda el nombre completo al lado de cada institucion) y
+%%  scripts/lib/env.sh pone esa carpeta en TEXINPUTS. Si el archivo no
+%%  esta, aqui no pasa nada: no hay siglas declaradas y el documento
+%%  compila igual que siempre.
+%%
+%%  COMO SE USA
+%%     \sigla{UGEL}                   escribe «UGEL» y la anota
+%%     \usasigla{UGEL}                la anota sin escribir nada
+%%     \siglasdeldocumento{UGEL,DRE}  anota varias (las que pone Qillqa)
+%%     \declaraciondesiglas           imprime la lista de las anotadas
+%%
+%%  APAGADO POR OMISION: \declaraciondesiglas no imprime NADA hasta que
+%%  el documento diga \mostrar{siglas=true}. Asi el mecanismo queda
+%%  listo sin cambiar ni uno de los documentos que ya se emiten.
+%% =====================================================================
+
+\newif\ifdespachosiglas \despachosiglasfalse
+\newcommand{\siglastitulo}{Declaraci\'on de siglas}
+
+%% --- El diccionario: \DeclararSigla{SIGLA}{significado} --------------
+\newcommand{\DeclararSigla}[2]{%
+  \expandafter\gdef\csname despacho@sigla@#1\endcsname{#2}}
+
+%% --- Recorrer una lista «A,B,C» --------------------------------------
+%%  Loop propio en vez de \@for: \@for no expande una lista guardada en
+%%  una macro, y la nuestra lo esta.
+\def\despacho@fin{\@nil}
+\def\despacho@recorrer#1,{%
+  \def\despacho@uno{#1}%
+  \ifx\despacho@uno\despacho@fin
+  \else
+    \despacho@cada{#1}%
+    \expandafter\despacho@recorrer
+  \fi}
+\newcommand{\despacho@cada}[1]{}
+
+%% --- Anotar las siglas que este documento usa ------------------------
+\newcommand{\despacho@siglasusadas}{}
+\newcommand{\usasigla}[1]{%
+  \ifcsname despacho@sigla@#1\endcsname
+    \ifcsname despacho@usada@#1\endcsname\else
+      \expandafter\gdef\csname despacho@usada@#1\endcsname{}%
+      \ifx\despacho@siglasusadas\@empty
+        \xdef\despacho@siglasusadas{#1}%
+      \else
+        \xdef\despacho@siglasusadas{\despacho@siglasusadas,#1}%
+      \fi
+    \fi
+  \else
+    \ifdespachosiglas
+      \ClassWarning{despacho}{La sigla «#1» no tiene significado en el
+        diccionario: no saldra en la declaracion. Agreguela en Qillqa
+        (Administracion / Diccionario) con su significado}%
+    \fi
+  \fi}
+
+\newcommand{\sigla}[1]{\usasigla{#1}#1}
+
+\newcommand{\siglasdeldocumento}[1]{%
+  \edef\despacho@lista{\zap@space#1 \@empty}%
+  \let\despacho@cada\usasigla
+  \expandafter\despacho@recorrer\despacho@lista,\@nil,%
+  \renewcommand{\despacho@cada}[1]{}}
+
+%% --- Imprimir la declaracion, si esta activada -----------------------
+\newcommand{\declaraciondesiglas}{%
+  \ifdespachosiglas
+    \ifx\despacho@siglasusadas\@empty
+      \ClassWarning{despacho}{Las siglas estan activadas pero el documento
+        no marco ninguna: la declaracion sale vacia. Marquelas con
+        \string\sigla{} en el texto o con \string\siglasdeldocumento{}}%
+    \else
+      \par\addvspace{\baselineskip}%
+      {\bfseries\siglastitulo\par}%
+      \addvspace{0.4\baselineskip}%
+      \begingroup
+      \small
+      \renewcommand{\despacho@cada}[1]{%
+        \item[\textbf{##1}]\csname despacho@sigla@##1\endcsname}%
+      \begin{list}{}{%
+        \setlength{\leftmargin}{6.5em}%
+        \setlength{\labelwidth}{5.8em}%
+        \setlength{\labelsep}{0.7em}%
+        \setlength{\itemsep}{0pt}%
+        \setlength{\parsep}{0pt}%
+        \renewcommand{\makelabel}[1]{##1\hfill}}%
+        \expandafter\despacho@recorrer\despacho@siglasusadas,\@nil,%
+      \end{list}%
+      \endgroup
+      \addvspace{\baselineskip}%
+      \renewcommand{\despacho@cada}[1]{}%
+    \fi
+  \fi}
+
+%% --- Lo que escribe Qillqa, si esta ----------------------------------
+\InputIfFileExists{siglas-diccionario.tex}{}{}

@@ -5,8 +5,8 @@
  * información y también donde se construye y genera su informe final»).
  *
  * El recorrido sigue el orden del trabajo real: datos de la semana y días →
- * actividades → pedidos → fotos → textos del informe → generar, aprobar y
- * registrar el ISR. Cada sección se monta una vez y se oculta (no se desmonta)
+ * actividades → pedidos → fotos → informe (textos, generar, aprobar y
+ * registrar el ISR). Cada sección se monta una vez y se oculta (no se desmonta)
  * para no perder lo que se está escribiendo al cambiar de pestaña.
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -19,7 +19,6 @@ import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined'
 import DirectionsWalkOutlinedIcon from '@mui/icons-material/DirectionsWalkOutlined'
 import AssignmentOutlinedIcon from '@mui/icons-material/AssignmentOutlined'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
-import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined'
 import { Etiquetas, ProveedorSala, useSala } from '../componentes/Presencia'
@@ -27,21 +26,22 @@ import DatosSemana from '../componentes/semana/DatosSemana'
 import Actividades from '../componentes/semana/Actividades'
 import Pedidos from '../componentes/semana/Pedidos'
 import Fotos from '../componentes/semana/Fotos'
-import TextosInforme from '../componentes/semana/TextosInforme'
+import TextosInforme, { type BarraPagina } from '../componentes/semana/TextosInforme'
 import { OrigenCitas } from '../componentes/semana/AreaMarkdown'
-import GenerarInforme from '../componentes/semana/GenerarInforme'
 import { type Avisar, type SemanaDetalle, type Vocabularios, temaDe } from '../componentes/semana/modelo'
 import { PALETA, api, Marco } from '@qillqa/tiqsi'
 import type { OpcionPagina } from '@qillqa/tiqsi'
 import { textoDeMensaje } from '../componentes/qillqasqa/pegar'
 
-const SECCIONES = ['datos', 'actividades', 'pedidos', 'fotos', 'textos', 'informe'] as const
+const SECCIONES = ['datos', 'actividades', 'pedidos', 'fotos', 'textos'] as const
 type Seccion = (typeof SECCIONES)[number]
 
 export default function SemanaSR() {
   const { id } = useParams()
   const [consulta, setConsulta] = useSearchParams()
-  const seccion: Seccion = (SECCIONES as readonly string[]).includes(consulta.get('ver') ?? '') ? (consulta.get('ver') as Seccion) : 'textos'
+  // «Generar informe» vive desde el 2026-11-09 en la misma pestaña que los textos: el enlace viejo `?ver=informe` llega allí.
+  const pedida = consulta.get('ver') === 'informe' ? 'textos' : consulta.get('ver') ?? ''
+  const seccion: Seccion = (SECCIONES as readonly string[]).includes(pedida) ? (pedida as Seccion) : 'textos'
   const [s, setS] = useState<SemanaDetalle | null>(null)
   const [voc, setVoc] = useState<Vocabularios | null>(null)
   const [error, setError] = useState('')
@@ -49,6 +49,8 @@ export default function SemanaSR() {
   // El rol lo deja el login (navegacion.ts: esAdmin); el servidor vuelve a comprobarlo.
   const rol = localStorage.getItem('qillqa_rol') ?? ''
   const [vistas, setVistas] = useState<Set<Seccion>>(new Set([seccion]))
+  // La barra del informe (Guardar, Actualizar, Generar y «⋮»), como en Documentos: la pone su pestaña (2026-11-11).
+  const [barraInforme, setBarraInforme] = useState<BarraPagina | null>(null)
   // `?pegar=<id de mensaje>` (chat): el registro de la jornada se lee solo en Actividades.
   const [textoPegar, setTextoPegar] = useState('')
   // «Nueva semana» desde el registro pegado (InformesSR) llega con el texto en el estado de la navegación.
@@ -93,8 +95,8 @@ export default function SemanaSR() {
     ['actividades', 'Actividades', <DirectionsWalkOutlinedIcon key="a" />, s?.actividades.length],
     ['pedidos', 'Pedidos', <AssignmentOutlinedIcon key="p" />, s?.pedidos.filter((p) => p.datos.estado === 'registrado').length],
     ['fotos', 'Fotos', <PhotoLibraryOutlinedIcon key="f" />, s?.fotos.filter((f) => f.datos.estado === 'revisar').length],
-    ['textos', 'Textos del informe', <ArticleOutlinedIcon key="t" />, s?.pendientes.length],
-    ['informe', 'Generar informe', <PictureAsPdfOutlinedIcon key="i" />],
+    // Textos y generación en una sola pestaña (2026-11-09): el contador dice cuántos textos faltan.
+    ['textos', 'Informe', <PictureAsPdfOutlinedIcon key="t" />, s?.pendientes.length],
   ]
   const opciones: OpcionPagina[] = etiquetas.map(([clave, etiqueta, icono, contador]) => ({
     clave, etiqueta, icono, contador, activa: seccion === clave, alPulsar: () => ir(clave),
@@ -108,7 +110,8 @@ export default function SemanaSR() {
   const sala = useSala(id ? `sala:sr:${id}` : null)
 
   return (
-    <Marco modulo="representacion" titulo={s ? `${s.codigo} · ${tema}` : 'Semana'} volver="/informes" opciones={opciones} fondo={PALETA.fondo}>
+    <Marco modulo="representacion" titulo={s ? `${s.codigo} · ${tema}` : 'Semana'} volver="/informes" opciones={opciones} fondo={PALETA.fondo}
+      acciones={seccion === 'textos' ? barraInforme?.acciones : undefined} accionesFijas={seccion === 'textos' ? barraInforme?.accionesFijas : undefined}>
       <ProveedorSala sala={sala}>
       {/* Las citas escritas en los textos son relaciones de ESTA semana (AreaMarkdown). */}
       <OrigenCitas.Provider value={id ? `sr:${id}` : null}>
@@ -128,8 +131,7 @@ export default function SemanaSR() {
               {c === 'actividades' && <Actividades {...props} textoPegar={textoPegar} alConsumirPegar={() => setTextoPegar('')} />}
               {c === 'pedidos' && <Pedidos {...props} />}
               {c === 'fotos' && <Fotos {...props} />}
-              {c === 'textos' && <TextosInforme {...props} />}
-              {c === 'informe' && <GenerarInforme {...props} puedeAprobar={rol === 'administrador' || rol === 'diputado'} />}
+              {c === 'textos' && <TextosInforme {...props} puedeAprobar={rol === 'administrador' || rol === 'diputado'} ponerBarra={setBarraInforme} />}
             </Box>
           )
         })}

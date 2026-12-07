@@ -1,0 +1,24 @@
+%% =====================================================================
+%%  structures/declaracion-jurada/structure.tex  --  Esqueleto de la DJ
+%% ---------------------------------------------------------------------
+%%     DECLARACION JURADA            (centrado, negrita)
+%%     Yo, …, identificado con DNI …, declaro bajo juramento:
+%%     … lo declarado …
+%%     advertencia (art. 438 del Codigo Penal; TUO Ley 27444, art. 51)
+%%     Lugar, fecha (derecha)  ·  \bloquefirma (sin antefirma)
+%%
+%%  \lugaryfecha viene de structures/solicitud; \bloquefirma, de
+%%  core/lib/partes-comunes.tex. Guardia anti doble carga; sin @.
+%% =====================================================================
+\ifcsname despachoEstructuraDeclaracion\endcsname
+  \expandafter\endinput
+\fi
+\expandafter\def\csname despachoEstructuraDeclaracion\endcsname{cargada}
+
+%% --- Titulo (centrado, en negrita y mayusculas) ----------------------
+\newcommand{\titulodeclaracion}[1]{%
+  \begin{center}%
+    {\large\textbf{\MakeUppercase{#1}}}%
+  \end{center}%
+  \par\vspace{1.2\baselineskip}%
+}

@@ -19,6 +19,7 @@ Reparto (nada se duplica):
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shutil
@@ -43,8 +44,10 @@ from qillqasqa import eventos as qillqasqa_eventos
 from qillqasqa.servicios import comentarios as svc_com
 from qillqasqa.servicios import incorporacion, pedidos_md
 from qillqasqa.servicios import semanas_sr as sr
+from qillqasqa.servicios import semana_agenda
 from qillqasqa.servicios.carpetas import carpeta as carpeta_documento
 from qillqasqa.tipos import TIPOS
+from qillqasqa.servicios import visibilidad as svc_vis
 from tiqsi.modulo import Perezosa, hay
 
 # La Mediateca por el contrato (fase 10.2b): «medios.v2» (2026-10-21, sin sus modelos: pide operaciones y la Mediateca
@@ -155,7 +158,8 @@ async def estructura(sesion: AsyncSession, semana: SemanaSR) -> dict:
         "expediente": expediente,
         "informe": informe,
         "resto": dict(semana.resto or {}),
-        "actividades": [dict(a.datos) for a in filas["actividades"]],
+        # Lo compartido con la Agenda, vigente; lo excluido no va al informe (2026-11-09, servicios/semana_agenda.py).
+        "actividades": [semana_agenda.para_informe(d) for d in await semana_agenda.vigentes(filas["actividades"])],
         "pedidos": pedidos,
         "fotos": [dict(f.datos) for f in filas["fotos"]],
     }
@@ -198,16 +202,34 @@ async def vocabularios(_: Usuario = Depends(usuario_actual)) -> dict:
         raise HTTPException(503, str(error))
 
 
+@router.get("/portadas/{estilo}/miniatura")
+async def miniatura_portada(estilo: str, peticion: Request, _: Usuario = Depends(usuario_actual)) -> Response:
+    """La miniatura de una portada elegible (generadores/informe-sr/portadas/<estilo>.png, la escribe
+    miniaturas_portada.py): para VER cada estilo antes de elegirlo en la pestaña «Informe»."""
+    ruta = Path(config.mdd_ruta) / "generadores" / "informe-sr" / "portadas" / f"{estilo}.png"
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", estilo) or not ruta.is_file():
+        raise HTTPException(404, "Esa portada no tiene miniatura.")
+    return enviar_archivo(ruta, f"portada-{estilo}.png", media_type="image/png", peticion=peticion)
+
+
 @router.get("")
 async def listar(
     _: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa)
 ) -> dict:
     """Las semanas registradas en el sistema (con su PDF vigente, leído de `salida/`) y las
-    carpetas del expediente que aún no se importaron."""
+    carpetas del expediente que aún no se importaron. Lo de cada semana sale de la base, no de su
+    `expediente.yaml`, que solo se reescribe al generar (auditoría SR-08, 2026-11-14): provincias y
+    distritos del ámbito, y los pedidos contados por su estado (`pedidos_estado`)."""
     raiz = raiz_informes_sr()
     semanas = list((await sesion.execute(select(SemanaSR).order_by(SemanaSR.carpeta.desc()))).scalars())
     conteo = dict((await sesion.execute(
         select(PedidoSR.semana_id, func.count()).group_by(PedidoSR.semana_id))).all())
+    por_estado: dict[int, dict[str, int]] = {}
+    # Agrupado por la etiqueta: con la expresión repetida, el SELECT y el GROUP BY llevarían parámetros distintos.
+    estado_pedido = PedidoSR.datos["estado"].astext.label("estado")
+    for semana_id, estado, n in (await sesion.execute(
+            select(PedidoSR.semana_id, estado_pedido, func.count()).group_by(PedidoSR.semana_id, estado_pedido))).all():
+        por_estado.setdefault(semana_id, {})[estado or ""] = n
     actividades = dict((await sesion.execute(
         select(ActividadSR.semana_id, func.count()).group_by(ActividadSR.semana_id))).all())
     registradas = {s.carpeta for s in semanas}
@@ -221,11 +243,14 @@ async def listar(
             "informe": f"ISR-{s.numero:02d}", "tema": exp.get("tema") or s.carpeta.split("_", 2)[-1],
             "inicio": periodo.get("inicio") or "", "fin": periodo.get("fin") or "",
             "provincias": list((exp.get("ambito") or {}).get("provincias") or []),
+            "distritos": list((exp.get("ambito") or {}).get("distritos") or []),
             "actividades": actividades.get(s.id, 0), "pedidos": conteo.get(s.id, 0),
+            "pedidos_estado": sr.etapas_pedidos(por_estado.get(s.id, {})),
             "version": str((s.informe or {}).get("version") or ""),
             "estado_informe": str((s.informe or {}).get("estado") or ""),
             "documento_id": s.documento_id,
             "pdfs": ficha.get("pdfs") or [],
+            "borrador": ficha.get("borrador") or [],
         })
     sin_importar = [f["carpeta"] for f in informes_sr.listar(raiz) if f["carpeta"] not in registradas]
     return {"semanas": salida, "sin_importar": sin_importar}
@@ -381,6 +406,37 @@ async def _doc_por_codigo(sesion: AsyncSession, codigo) -> Documento | None:
     return (await sesion.execute(consulta.limit(1))).scalar_one_or_none()
 
 
+@router.get("/{semana_id}/convocatorias")
+async def convocatorias(
+    semana_id: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> list[dict]:
+    """Los oficios que parecen convocar a esta semana (2026-10-22, Edison: «oficios de convocatoria se debe
+    autoidentificar»), del más probable al menos, sin los ya anotados: `seguro` si el puntaje lo da por cierto
+    (`sr.puntaje_convocatoria`). La web añade los seguros y propone los demás; nada se guarda aquí."""
+    semana = await _semana(sesion, semana_id)
+    exp = semana.expediente or {}
+    periodo = exp.get("periodo") or {}
+    inicio, fin = str(periodo.get("inicio") or ""), str(periodo.get("fin") or periodo.get("inicio") or "")
+    ya = {str(c).strip().upper() for c in exp.get("oficios") or []}
+    docs = (await sesion.execute(select(Documento).where(Documento.numero.is_not(None)))).scalars().all()
+    salida = []
+    for d in docs:
+        if not svc_vis.visible_para(d, usuario):
+            continue
+        campos = d.campos or {}
+        puntos = sr.puntaje_convocatoria(str(campos.get("asunto") or ""), str(campos.get("fecha") or ""),
+                                         inicio, fin, semana.codigo, str(exp.get("tema") or ""))
+        if puntos < sr.CONVOCATORIA_PROPONER:
+            continue
+        codigo = f"{d.serie}-{d.numero:04d}-{d.periodo}"
+        if codigo.upper() in ya or f"{d.serie}-{d.numero:04d}".upper() in ya:
+            continue
+        salida.append({"codigo": codigo, "documento_id": d.id, "asunto": str(campos.get("asunto") or "")[:160],
+                       "fecha": str(campos.get("fecha") or "")[:10], "puntaje": puntos,
+                       "seguro": puntos >= sr.CONVOCATORIA_SEGURA})
+    return sorted(salida, key=lambda x: (-x["puntaje"], x["fecha"]))[:15]
+
+
 @router.get("/origen/{documento_id}")
 async def origen(
     documento_id: int,
@@ -458,6 +514,16 @@ async def equipo_del_despacho(sesion: AsyncSession) -> list[dict]:
             for u in filas if u.rol != "invitado" and u.nombre_completo]
 
 
+def casar_nombre(nombre: str | None, nombres: list[str]) -> str | None:
+    """El único de `nombres` que es `nombre` con el criterio común de la plataforma (`tiqsi.nombres_de_persona.casar`,
+    2026-11-12: el orden y alguna palabra de menos no importan); None si ninguno, varios o un Tiqsi anterior. Pura."""
+    try:
+        from tiqsi.nombres_de_persona import casar
+    except ImportError:
+        return None
+    return casar(nombre, nombres, lambda x: x)
+
+
 async def equipo_vigente(sesion: AsyncSession, equipo: list) -> list:
     """Los créditos con el cargo vigente de quien tiene cuenta (por nombre, sin tildes)."""
     import unicodedata
@@ -466,11 +532,17 @@ async def equipo_vigente(sesion: AsyncSession, equipo: list) -> list:
         t = unicodedata.normalize("NFD", (t or "").lower())
         return " ".join("".join(c for c in t if unicodedata.category(c) != "Mn").split())
 
-    vigentes = {plano(m["nombre"]): m["rol"] for m in await equipo_del_despacho(sesion)}
+    del_despacho = await equipo_del_despacho(sesion)
+    vigentes = {plano(m["nombre"]): m["rol"] for m in del_despacho}
+    por_nombre = {m["nombre"]: m["rol"] for m in del_despacho}
     salida = []
     for m in equipo:
         if isinstance(m, dict):
             cargo = vigentes.get(plano(str(m.get("nombre") or "")))
+            if cargo is None:
+                # El nombre escrito en otro orden o con alguna palabra de menos (2026-11-12): si casa con UNA cuenta.
+                otra = casar_nombre(str(m.get("nombre") or ""), list(por_nombre))
+                cargo = por_nombre.get(otra) if otra else None
             salida.append({**m, "rol": cargo} if cargo else m)
         else:
             salida.append(m)
@@ -515,25 +587,46 @@ async def ver(
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     semana = await _semana(sesion, semana_id)
+    # La agenda alimenta la semana (2026-11-09): lo que entra solo se crea al abrirla, lo que dejó de cumplir se marca.
+    agenda = await semana_agenda.sincronizar(sesion, semana, date.today().isoformat())
+    if agenda is not None:
+        await sesion.commit()
+        await semana_agenda.renombrar_albumes(agenda["albumes"])
+        semana = await _semana(sesion, semana_id)
     filas = {lista: await _filas(sesion, semana.id, lista) for lista in MODELOS}
     docs = await _documentos(sesion, {p.documento_id for p in filas["pedidos"]} | {semana.documento_id or 0})
     ficha = informes_sr.semana(_carpeta_semana(semana)) or {}
+    vigentes = await semana_agenda.vigentes(filas["actividades"], con_excluidas=True)
     plantilla = _plantilla_informe()
     return {
         "id": semana.id, "codigo": semana.codigo, "numero": semana.numero, "carpeta": semana.carpeta,
         "estado": semana.estado, "version": semana.version_contenido,
-        "expediente": semana.expediente, "informe": semana.informe, "resto": semana.resto,
-        "actividades": [{"id": a.id, "codigo": a.codigo, **{"datos": a.datos}} for a in filas["actividades"]],
+        # Los créditos con el cargo vigente, como los imprime `estructura` (2026-11-12, «Todo vinculado, lo que falta»): antes
+        # el editor mostraba el rol copiado al crear la semana y el PDF otro.
+        "expediente": semana.expediente, "resto": semana.resto,
+        "informe": {**(semana.informe or {}), "equipo": await equipo_vigente(sesion, (semana.informe or {}).get("equipo") or [])}
+        if (semana.informe or {}).get("equipo") else semana.informe,
+        "actividades": [{"id": a.id, "codigo": a.codigo, "datos": d} for a, d in zip(filas["actividades"], vigentes)],
+        "agenda": agenda,
         "pedidos": [{"id": p.id, "codigo": p.codigo, "datos": p.datos,
                      "documento": _ficha_doc(docs.get(p.documento_id))} for p in filas["pedidos"]],
         "fotos": [{"id": f.id, "codigo": f.codigo, "datos": f.datos} for f in filas["fotos"]],
         "isr": _ficha_doc(docs.get(semana.documento_id)),
         # Sobre el informe tal como se exportaría (con la portada automática), no el guardado.
         "pendientes": sr.pendientes((await estructura(sesion, semana))["informe"], plantilla),
+        "textos_total": sr.textos_a_escribir(semana.informe or {}, plantilla),
         # El borrador posterior a la aprobada primero: es lo que se está revisando.
         "pdfs": (ficha.get("borrador") or []) + (ficha.get("pdfs") or []),
         "generacion": _estado_trabajo(semana.id),
+        # Quién guardó los textos del informe por última vez y cuándo (2026-11-11: «Última edición», como en Documentos).
+        "editado": (semana.resto or {}).get("_editado"),
     }
+
+
+def editado_por(usuario) -> dict:
+    """La marca de la última edición de los textos: nombre de la cuenta (si el anfitrión lo da) y la hora."""
+    return {"por": getattr(usuario, "nombre_completo", None) or getattr(usuario, "usuario", None) or "",
+            "en": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
 class CambioSemana(BaseModel):
@@ -548,7 +641,7 @@ class CambioSemana(BaseModel):
 async def guardar(
     semana_id: int,
     datos: CambioSemana,
-    _: Usuario = Depends(usuario_actual),
+    usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     """Guarda los datos generales y los textos. Cada bloque REEMPLAZA solo las claves que
@@ -597,6 +690,7 @@ async def guardar(
     # que redacta la crónica.
     if datos.informe:
         semana.version_contenido += 1
+        semana.resto = {**(semana.resto or {}), "_editado": editado_por(usuario)}
         # Una cita insertada en los textos (autocompletado «@», 2026-10-06) que ya no aparece
         # en ellos deja de ser relación de la semana.
         from qillqasqa.servicios import relaciones
@@ -649,14 +743,20 @@ async def agregar(
     semana_id: int,
     lista: str,
     fila: Fila,
-    _: Usuario = Depends(usuario_actual),
+    u: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     lista = _lista(lista)
     await _semana(sesion, semana_id, bloquear=True)
     existentes = await _filas(sesion, semana_id, lista)
     codigo = sr.siguiente_codigo(lista, [f.codigo for f in existentes])
-    datos = {"id": codigo, **{k: v for k, v in fila.datos.items() if k != "id"}}
+    datos = {"id": codigo, **{k: v for k, v in fila.datos.items() if k not in ("id", *semana_agenda.INTERNAS)}}
+    if lista == "actividades":
+        # Una actividad registrada aquí también se agenda: el evento es su lugar de verdad (2026-11-09).
+        try:
+            datos = await semana_agenda.agendar(semana_id, datos, u.id)
+        except ValueError as er:
+            raise HTTPException(422, str(er)) from er
     nueva = MODELOS[lista](semana_id=semana_id, codigo=codigo,
                            orden=max((f.orden for f in existentes), default=0) + 1, datos=datos)
     sesion.add(nueva)
@@ -665,6 +765,9 @@ async def agregar(
     if lista == "actividades":
         await sesion.flush()
         await _ordenar_dia(sesion, semana_id, datos.get("fecha"))
+        # La actividad registrada se cuenta (2026-11-12, auditoría de integraciones, pendiente 7).
+        _, entidad, hecho, clave = semana_agenda.hecho_actividad(await _semana(sesion, semana_id), codigo, datos, "a mano")
+        await qillqasqa_eventos.emitir(sesion, "sr.actividad_registrada", entidad, hecho, clave=clave, usuario=u)
     if lista == "fotos" and not datos.get("pie") and datos.get("actividad"):
         datos["pie"] = await _pie_de(sesion, semana_id, datos.get("actividad"))
         nueva.datos = datos
@@ -688,12 +791,14 @@ async def cambiar(
     lista: str,
     codigo: str,
     fila: Fila,
-    _: Usuario = Depends(usuario_actual),
+    u: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     lista = _lista(lista)
     actual = await _fila(sesion, semana_id, lista, codigo)
     datos = {**fila.datos, "id": codigo}
+    if lista == "actividades":
+        datos = await cambiar_actividad_datos(actual.datos, datos, u.id)
     if lista == "pedidos" and datos.get("actividad") != actual.datos.get("actividad"):
         await _enlazar_pedido(sesion, semana_id, datos.get("actividad"), codigo, quitar=codigo)
     if lista == "fotos":
@@ -728,11 +833,86 @@ async def quitar(
                                      "muévalos a otra actividad o quítelos primero.")
     if lista == "pedidos":
         await _enlazar_pedido(sesion, semana_id, None, codigo, quitar=codigo)
+    if lista == "actividades" and semana_agenda.evento_de(fila.datos):
+        # Quitarla de la semana no borra el evento de la agenda: se excluye, para que no vuelva a entrar sola.
+        semana = await _semana(sesion, semana_id)
+        await _ajustar_agenda(semana, excluir=semana_agenda.evento_de(fila.datos))
     # Una foto quitada del registro conserva su original en el banco.
     await sesion.delete(fila)
     await _tocar(sesion, semana_id)
     await sesion.commit()
     return {"ok": True}
+
+
+async def cambiar_actividad_datos(antes: dict, datos: dict, usuario_id: int | None) -> dict:
+    """Los datos de una actividad que se guardan al cambiarla: las claves internas, las de antes (la web no las cambia); lo
+    compartido con la Agenda, escrito en el evento (2026-11-09). 422 si la Agenda lo rechaza."""
+    datos = {**{k: v for k, v in datos.items() if k not in semana_agenda.INTERNAS},
+             **{k: antes[k] for k in ("evento", "origen", "excluida") if k in antes}}
+    try:
+        return await semana_agenda.escribir_compartidos(antes, datos, usuario_id)
+    except ValueError as er:
+        raise HTTPException(422, str(er)) from er
+
+
+async def _ajustar_agenda(semana: SemanaSR, automatica: bool | None = None, incluir: int | None = None,
+                          excluir: int | None = None, automatico: int | None = None) -> dict:
+    """Escribe los ajustes de la agenda de la semana (`resto["agenda"]`; sin commit)."""
+    a = semana_agenda.ajustes_de(semana.resto)
+    if automatica is not None:
+        a["automatica"] = automatica
+    for eid, poner, sacar in ((incluir, "incluir", "excluir"), (excluir, "excluir", "incluir"), (automatico, None, None)):
+        if eid is None:
+            continue
+        a["incluir"] = [i for i in a["incluir"] if i != eid]
+        a["excluir"] = [i for i in a["excluir"] if i != eid]
+        if poner:
+            a[poner].append(eid)
+    semana.resto = {**(semana.resto or {}), "agenda": a}
+    return a
+
+
+class AjusteAgenda(BaseModel):
+    automatica: bool | None = None
+    evento_id: int | None = None
+    # incluir | excluir | automatico (vuelve a la regla) | realizado | no_realizado (lo cambia en la Agenda)
+    accion: str | None = None
+
+
+@router.post("/{semana_id}/agenda")
+async def ajustar_agenda(
+    semana_id: int,
+    datos: AjusteAgenda,
+    u: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Lo automático de la agenda se ve y se apaga (2026-11-09): encender o apagar que la agenda alimente la semana, incluir
+    o excluir un evento a mano o volverlo a la regla, y decir si un confirmado que ya pasó se realizó o no (eso lo cambia en
+    la Agenda: es su dato). Devuelve el resumen de la agenda de la semana."""
+    semana = await _semana(sesion, semana_id, bloquear=True)
+    if datos.automatica is not None:
+        await _ajustar_agenda(semana, automatica=datos.automatica)
+    if datos.accion:
+        if datos.evento_id is None:
+            raise HTTPException(422, "Falta el evento.")
+        if datos.accion in ("incluir", "excluir", "automatico"):
+            await _ajustar_agenda(semana, **{datos.accion: datos.evento_id})
+        elif datos.accion in ("realizado", "no_realizado"):
+            agenda = semana_agenda._agenda()
+            if agenda is None:
+                raise HTTPException(409, "La Agenda no está disponible.")
+            try:
+                await agenda.cambiar_actividad(datos.evento_id, {"estado": "realizado" if datos.accion == "realizado" else "cancelado"}, u.id)
+            except ValueError as er:
+                raise HTTPException(422, str(er)) from er
+        else:
+            raise HTTPException(422, f"Acción desconocida: {datos.accion}.")
+    resumen = await semana_agenda.sincronizar(sesion, semana, date.today().isoformat())
+    await _tocar(sesion, semana_id)
+    await sesion.commit()
+    if resumen:
+        await semana_agenda.renombrar_albumes(resumen["albumes"])
+    return {"agenda": resumen}
 
 
 # --- Derivar un pedido ------------------------------------------------------------------
@@ -757,8 +937,12 @@ async def derivar(
 
     semana = await _semana(sesion, semana_id)
     pedido = await _fila(sesion, semana_id, "pedidos", codigo)
+    # Un pedido unido a otro se deriva con su grupo, desde el principal (2026-10-22).
+    if pedido.datos.get("grupo") and pedido.datos["grupo"] != codigo:
+        raise HTTPException(409, f"{codigo} está unido a {pedido.datos['grupo']}: genere el oficio desde ese pedido.")
     if pedido.documento_id:
         raise HTTPException(409, "El pedido ya tiene su oficio.")
+    unidos = [f for f in await _filas(sesion, semana_id, "pedidos") if f.datos.get("grupo") == codigo and f.codigo != codigo]
     nuevo = await crear_documento(NuevoDocumento(tipo="oficio"), usuario=usuario, sesion=sesion)
     doc = (await sesion.execute(select(Documento).where(Documento.id == nuevo["id"]))).scalar_one()
     d = pedido.datos
@@ -773,6 +957,18 @@ async def derivar(
     # docs/redaccion-administrativa.md §11), sin los códigos internos P-NNN/SR-NN, que a la
     # entidad no le dicen nada; se revisa y se completa en el editor antes de numerar.
     donde = (f", en el marco de la actividad «{titulo}»" + (f" (distrito de {distrito})" if distrito else "")) if titulo else ""
+    texto_asunto = texto
+    if unidos:
+        # El mismo pedido recogido en varias visitas: un solo oficio que dice dónde se planteó cada vez.
+        actividades = {a.codigo: a.datos for a in await _filas(sesion, semana_id, "actividades")}
+        lugares = []
+        for f in [pedido, *unidos]:
+            act = actividades.get(f.datos.get("actividad") or "", {})
+            t, dist = str(act.get("titulo") or "").strip(), str(act.get("distrito") or "").strip()
+            if t:
+                lugares.append(f"«{t}»" + (f" (distrito de {dist})" if dist else ""))
+        donde = (", en las actividades " + ", ".join(dict.fromkeys(lugares[:-1])) + f" y {lugares[-1]}") if len(set(lugares)) > 1 else donde
+        texto = f"{texto}. La misma necesidad se me planteó en {len(unidos) + 1} ocasiones durante el recorrido"
     parrafos = [
         "Es grato dirigirme a usted para saludarlo cordialmente y, en ejercicio de la función de "
         f"representación, hacer de su conocimiento que durante la Semana de Representación del {cuando}"
@@ -790,7 +986,7 @@ async def derivar(
                       f"{semana.codigo}: {accion}", tipo="nota")
     campos = {
         **doc.campos,
-        "asunto": f"Solicito atención al pedido recogido en la Semana de Representación: {texto[:150]}",
+        "asunto": f"Solicito atención al pedido recogido en la Semana de Representación: {texto_asunto[:150]}",
         "sumilla": f"Pedido {codigo} {semana.codigo}",
     }
     # El destinatario: la primera entidad competente, si está en el directorio.
@@ -810,11 +1006,12 @@ async def derivar(
                                         clave=f"sr:{semana_id}:pedido:{codigo}:derivado:{doc.id}", usuario=usuario)
     bitacora.registrar(sesion, doc.id, usuario, "derivado_de_pedido",
                        f"Creado para derivar el pedido {codigo} de la {semana.codigo}")
-    pedido.documento_id = doc.id
-    pedido.datos = {**pedido.datos, "estado": "derivado"}
+    for f in [pedido, *unidos]:
+        f.documento_id = doc.id
+        f.datos = {**f.datos, "estado": "derivado"}
     await _tocar(sesion, semana_id)
     await sesion.commit()
-    return {"documento_id": doc.id}
+    return {"documento_id": doc.id, "pedidos": [pedido.codigo, *[f.codigo for f in unidos]]}
 
 
 @router.post("/{semana_id}/pedidos/{codigo}/vincular")
@@ -833,12 +1030,85 @@ async def vincular(
         doc = await _doc_por_codigo(sesion, (datos.codigo or "").strip().upper())
     if doc is None:
         raise HTTPException(404, "No hay un documento con ese código (p. ej. OF-0100).")
-    pedido.documento_id = doc.id
-    estado = pedido.datos.get("estado")
-    pedido.datos = {**pedido.datos, "estado": "derivado" if estado == "registrado" else estado}
+    grupo = pedido.datos.get("grupo") or codigo
+    for f in [x for x in await _filas(sesion, semana_id, "pedidos") if x.codigo == codigo or (x.datos.get("grupo") or x.codigo) == grupo]:
+        f.documento_id = doc.id
+        estado = f.datos.get("estado")
+        f.datos = {**f.datos, "estado": "derivado" if estado == "registrado" else estado}
     await _tocar(sesion, semana_id)
     await sesion.commit()
     return {"ok": True, "documento": _ficha_doc(doc)}
+
+
+@router.get("/{semana_id}/pedidos-parecidos")
+async def pedidos_parecidos(
+    semana_id: int, _: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Los pedidos que parecen el mismo, recogido en varias visitas (2026-10-22): código → códigos. Solo los que aún no
+    tienen oficio (los ya derivados no se reúnen)."""
+    filas = [(f.codigo, f.datos) for f in await _filas(sesion, semana_id, "pedidos") if not f.documento_id]
+    return sr.pedidos_parecidos(filas)
+
+
+class Unir(BaseModel):
+    con: list[str] = Field(min_length=1, max_length=50)
+
+
+@router.post("/{semana_id}/pedidos/{codigo}/unir")
+async def unir(
+    semana_id: int, codigo: str, datos: Unir, usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Une pedidos parecidos bajo `codigo` (el principal): se derivan con UN oficio (2026-10-22, Edison: «enlazar pedidos
+    similares para hacer un solo documento»). Cada pedido conserva su texto, su actividad y sus fotos."""
+    semana = await _semana(sesion, semana_id, bloquear=True)
+    filas = {f.codigo: f for f in await _filas(sesion, semana_id, "pedidos")}
+    principal = filas.get(codigo)
+    if principal is None:
+        raise HTTPException(404, f"{codigo} no existe en esta semana.")
+    if principal.datos.get("grupo") and principal.datos["grupo"] != codigo:
+        principal = filas[principal.datos["grupo"]]
+    unidos = []
+    for c in dict.fromkeys(datos.con):
+        f = filas.get(c)
+        if f is None or f.codigo == principal.codigo:
+            continue
+        if f.documento_id and f.documento_id != principal.documento_id:
+            raise HTTPException(409, f"{c} ya tiene su oficio: no se une.")
+        for miembro in [x for x in filas.values() if x.datos.get("grupo") == c]:   # lo que ya estaba unido a él
+            miembro.datos = {**miembro.datos, "grupo": principal.codigo}
+            unidos.append(miembro.codigo)
+        f.datos = {**f.datos, "grupo": principal.codigo}
+        if principal.documento_id:
+            f.documento_id = principal.documento_id
+        unidos.append(c)
+    if not unidos:
+        raise HTTPException(422, "No hay pedidos que unir.")
+    principal.datos = {**principal.datos, "grupo": principal.codigo}
+    bitacora_texto = f"Pedidos unidos a {principal.codigo}: {', '.join(unidos)}"
+    log.info("%s · %s", semana.codigo, bitacora_texto)
+    await _tocar(sesion, semana_id)
+    await sesion.commit()
+    return {"principal": principal.codigo, "unidos": unidos}
+
+
+@router.post("/{semana_id}/pedidos/{codigo}/separar")
+async def separar(
+    semana_id: int, codigo: str, _: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Saca un pedido de su grupo (el principal, el grupo entero). Su oficio, si lo tenía, se conserva."""
+    await _semana(sesion, semana_id, bloquear=True)
+    filas = await _filas(sesion, semana_id, "pedidos")
+    pedido = next((f for f in filas if f.codigo == codigo), None)
+    if pedido is None:
+        raise HTTPException(404, f"{codigo} no existe en esta semana.")
+    grupo = pedido.datos.get("grupo")
+    afectados = [f for f in filas if grupo and f.datos.get("grupo") == grupo] if grupo == codigo else [pedido]
+    for f in afectados:
+        f.datos = {k: v for k, v in f.datos.items() if k != "grupo"}
+    await _tocar(sesion, semana_id)
+    await sesion.commit()
+    return {"separados": [f.codigo for f in afectados]}
 
 
 @router.delete("/{semana_id}/pedidos/{codigo}/vincular")
@@ -885,10 +1155,9 @@ def _banco(semana: SemanaSR) -> Path:
 async def _pie_de(sesion: AsyncSession, semana_id: int, actividad: str | None) -> str:
     """Pie propuesto para una foto: el título y el lugar de su actividad («Visita de trabajo al
     Hospital …, Huanta»). Se corrige en la foto si hace falta; no nombra a personas."""
-    act = next((a.datos for a in await _filas(sesion, semana_id, "actividades") if a.codigo == actividad), {})
-    titulo = str(act.get("titulo") or "").strip()
-    lugar = str(act.get("localidad") or act.get("distrito") or "").strip()
-    return f"{titulo}, {lugar}" if titulo and lugar and lugar.lower() not in titulo.lower() else titulo
+    filas = [a for a in await _filas(sesion, semana_id, "actividades") if a.codigo == actividad]
+    # El título vigente (el de la agenda, si la actividad viene de ella): 2026-11-09.
+    return semana_agenda.pie((await semana_agenda.vigentes(filas, con_excluidas=True) or [{}])[0])
 
 
 def _medidas(ruta: Path) -> tuple[int, int] | None:
@@ -920,7 +1189,7 @@ def _invalidar_foto(semana: SemanaSR, antes: dict, despues: dict) -> None:
     """El generador rehace una foto preparada (`fotos/seleccion/`) solo si falta: si cambia
     el recorte, la actividad o el original, la de antes se borra para que el PDF muestre lo
     elegido en la web y no el recorte viejo."""
-    if all(antes.get(k) == despues.get(k) for k in ("recorte", "actividad", "origen")):
+    if all(antes.get(k) == despues.get(k) for k in ("recorte", "recorte_x", "actividad", "origen")):
         return
     sel = _carpeta_semana(semana) / "fotos" / "seleccion"
     codigo = str(antes.get("id") or "")
@@ -977,7 +1246,7 @@ async def subir_fotos(
         orden += 1
         datos = {"id": codigo, "origen": _origen(banco, ruta), "actividad": actividad or None,
                  "estado": "revisar", "tipo": "actividad", "seleccion": False, "pie": pie,
-                 "observaciones": None, "fototeca_id": foto["id"]}
+                 "observaciones": None, "fototeca_id": foto["id"], "tomada_en": foto.get("tomada_en")}
         if medidas:
             datos.update({"ancho": medidas[0], "alto": medidas[1],
                           "orientacion": "horizontal" if medidas[0] >= medidas[1] else "vertical"})
@@ -1038,7 +1307,8 @@ async def fotos_desde_fototeca(
         orden += 1
         datos = {"id": codigo, "origen": _origen(banco, ruta), "actividad": pedido.actividad or None,
                  "estado": fototeca.estado_hacia_semana(foto["estado"]), "tipo": "actividad", "seleccion": False,
-                 "pie": foto["descripcion"] or pie_actividad, "observaciones": None, "fototeca_id": foto["id"]}
+                 "pie": foto["descripcion"] or pie_actividad, "observaciones": None, "fototeca_id": foto["id"],
+                 "tomada_en": foto.get("tomada_en")}
         if medidas:
             datos.update({"ancho": medidas[0], "alto": medidas[1],
                           "orientacion": "horizontal" if medidas[0] >= medidas[1] else "vertical"})
@@ -1057,7 +1327,7 @@ async def fotos_desde_fototeca(
 
 # Claves que el lote puede cambiar; `pedidos` e `instituciones` relacionan la foto con lo que
 # muestra (las exporta fotos.yaml; el generador no las lee).
-CLAVES_LOTE = {"actividad", "estado", "seleccion", "pie", "tipo", "recorte", "observaciones",
+CLAVES_LOTE = {"actividad", "estado", "seleccion", "pie", "tipo", "recorte", "recorte_x", "observaciones",
                "pedidos", "instituciones"}
 
 
@@ -1143,6 +1413,38 @@ async def fotos_lote(
     await _tocar(sesion, semana_id)
     await sesion.commit()
     return resumen
+
+
+class ReemplazoFoto(BaseModel):
+    antes: str = Field(min_length=1, max_length=20)
+    despues: str = Field(min_length=1, max_length=20)
+
+
+@router.post("/{semana_id}/fotos-reemplazar")
+async def fotos_reemplazar(
+    semana_id: int,
+    r: ReemplazoFoto,
+    _: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Una foto del informe por otra, en un paso (2026-10-22): la nueva entra en el mismo lugar (orden, actividad y,
+    si no tenía, el pie) y en las mismas menciones del informe (portada, evidencia, crónicas); la vieja sale del
+    informe sin borrarse. Una reservada no puede entrar."""
+    semana = await _semana(sesion, semana_id, bloquear=True)
+    fotos = {f.codigo: f for f in await _filas(sesion, semana_id, "fotos")}
+    vieja, nueva = fotos.get(r.antes), fotos.get(r.despues)
+    if vieja is None or nueva is None or r.antes == r.despues:
+        raise HTTPException(404, "Una de las dos fotos no está en esta semana.")
+    if nueva.datos.get("estado") == "reservada":
+        raise HTTPException(422, f"{r.despues} es reservada: no puede ir en el informe.")
+    sale, entra = sr.datos_del_reemplazo(dict(vieja.datos), dict(nueva.datos))
+    _invalidar_foto(semana, nueva.datos, entra)
+    vieja.datos, nueva.datos = sale, entra
+    vieja.orden, nueva.orden = nueva.orden, vieja.orden
+    semana.informe = sr.citar_otra_foto(dict(semana.informe or {}), r.antes, r.despues)
+    await _tocar(sesion, semana_id)
+    await sesion.commit()
+    return {"ok": True}
 
 
 async def _vincular_fototeca(semana: SemanaSR, banco: Path, datos: dict, usuario_id: int, cuenta: dict) -> dict:
@@ -1262,8 +1564,9 @@ async def vista(
 
 class Generar(BaseModel):
     edicion: str = "publica"
-    # Las dos variantes de la edición pública: revista (2) y lectura en el celular (1).
-    columnas: list[int] = Field(default_factory=lambda: [2, 1])
+    # Las variantes de la edición pública: revista (2) y lectura en el celular (1). Por omisión solo la de dos columnas
+    # (2026-11-12, Edison: la del celular, apagada; se pide cuando se activa en el editor).
+    columnas: list[int] = Field(default_factory=lambda: [2])
     # Aprobar: fija la versión, el estado «aprobado» e incorpora el PDF al ISR.
     aprobar: bool = False
     version: str | None = None
@@ -1284,6 +1587,23 @@ def _estado_trabajo(semana_id: int) -> dict | None:
     if not t:
         return None
     return {k: v for k, v in t.items() if k != "tarea"}
+
+
+@router.get("/{semana_id}/automaticos")
+async def automaticos(
+    semana_id: int,
+    _: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Lo que el generador escribió solo en el último borrador (editables/automaticos.json, lib/control.py del
+    generador): títulos y textos por defecto, cifras, la ruta, el párrafo del balance, los pedidos urgentes y, por día,
+    el titular y la galería automáticos. El editor lo muestra junto a cada parte; vacío hasta la primera generación."""
+    semana = await _semana(sesion, semana_id)
+    ruta = _carpeta_semana(semana) / "editables" / "automaticos.json"
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8")) if ruta.is_file() else {}
+    except (OSError, ValueError):
+        return {}
 
 
 @router.get("/{semana_id}/generacion")
@@ -1357,7 +1677,8 @@ async def generar(
                            "pdfs": [], "avisos": [], "registro": "", "error": None, "isr": None}
     TRABAJOS[semana_id]["tarea"] = asyncio.create_task(
         _trabajo(semana_id, semana.carpeta, datos, usuario.id))
-    return {"estado": "en_curso"}
+    # La versión de los textos subió (se fijaron versión y estado): la pestaña que guardó la toma y no choca consigo.
+    return {"estado": "en_curso", "version": semana.version_contenido}
 
 
 async def _exigir_correlativo(sesion: AsyncSession, numero: int) -> None:
@@ -1375,15 +1696,33 @@ async def _exigir_correlativo(sesion: AsyncSession, numero: int) -> None:
 
 
 async def _trabajo(semana_id: int, carpeta: str, datos: Generar, usuario_id: int) -> None:
+    """Genera las variantes pedidas. Un BORRADOR queda «listo» en cuanto sale el de dos columnas (el que se revisa,
+    2026-11-12: Guardar genera el borrador y no se espera al del celular); el del celular sigue después y se informa en
+    `celular`. Al aprobar se esperan las dos: el ISR se registra con el PDF final."""
     t = TRABAJOS[semana_id]
+    variantes = sorted(datos.columnas, reverse=True)
     try:
         async with generador_sr.candado(carpeta):
-            for columnas in sorted(datos.columnas, reverse=True):
-                r = await generador_sr.generar(raiz_informes_sr(), carpeta, datos.edicion, columnas)
+            for i, columnas in enumerate(variantes):
+                if i and not datos.aprobar:
+                    t["celular"] = "en_curso"
+                try:
+                    r = await generador_sr.generar(raiz_informes_sr(), carpeta, datos.edicion, columnas)
+                except Exception as error:
+                    if i and not datos.aprobar:  # el borrador de dos columnas ya está: solo falló el del celular
+                        t["celular"] = "error"
+                        t["error_celular"] = str(getattr(error, "detail", None) or error)
+                        break
+                    raise
                 t["pdfs"].append(r["pdf"])
                 # Las dos variantes avisan lo mismo (fotos): una vez basta.
                 t["avisos"] = list(dict.fromkeys(t["avisos"] + r["avisos"]))
                 t["registro"] = r["registro"]
+                if i and not datos.aprobar:
+                    t["celular"] = "listo"
+                if not datos.aprobar and i == 0:
+                    t["estado"] = "listo"
+                    t["fin"] = datetime.now().isoformat(timespec="seconds")
         if datos.aprobar:
             t["isr"] = await _registrar_isr(semana_id, usuario_id, t["pdfs"][0])
         t["estado"] = "listo"
@@ -1392,6 +1731,48 @@ async def _trabajo(semana_id: int, carpeta: str, datos: Generar, usuario_id: int
         t["error"] = str(getattr(error, "detail", None) or error)
     finally:
         t["fin"] = datetime.now().isoformat(timespec="seconds")
+        if datos.aprobar:
+            await _avisar_aprobado(semana_id, usuario_id, t)
+
+
+# El informe APROBADO se cuenta en el tema «Semana de representación» con su PDF, para revisarlo y corregirlo
+# (2026-11-10, Edison: «solo cuando lo ponga en aprobado en Qillqa, no cuando esté como borrador»). Se emite al terminar
+# la generación que aprobó (antes no hay PDF): con el PDF si salió; sin él, el aviso dice que no se pudo generar. Un aviso
+# por aprobación: la clave lleva la versión y el inicio de esa generación. Un borrador o la edición interna no emiten.
+
+
+def datos_informe_aprobado(semana: SemanaSR, trabajo: dict, usuario_id: int | None) -> tuple[dict, str]:
+    """(datos, clave) del evento «sr.informe_aprobado» (puro). `trabajo` es el de TRABAJOS al terminar."""
+    exp = semana.expediente or {}
+    inf = semana.informe or {}
+    periodo = exp.get("periodo") or {}
+    texto_periodo = str(inf.get("periodo_texto") or "").strip() or " al ".join(
+        x for x in (str(periodo.get("inicio") or ""), str(periodo.get("fin") or "")) if x)
+    version = str(inf.get("version") or (exp.get("informe_aprobado") or {}).get("version") or "")
+    pdfs = list(trabajo.get("pdfs") or [])
+    isr = trabajo.get("isr") or {}
+    datos = {
+        "semana": semana.id, "codigo": semana.codigo, "tema": str(exp.get("tema") or ""),
+        "isr": str(isr.get("codigo") or f"ISR-{semana.numero:02d}"), "periodo": texto_periodo, "version": version,
+        "pdf": pdfs[0] if pdfs else "", "aprobo_id": usuario_id,
+        "error": "" if pdfs else str(trabajo.get("error") or "El PDF no se generó.")[:300],
+    }
+    return datos, f"sr:{semana.id}:informe:aprobado:v{version}:{trabajo.get('inicio') or ''}"
+
+
+async def _avisar_aprobado(semana_id: int, usuario_id: int | None, trabajo: dict) -> None:
+    """Emite «sr.informe_aprobado» en su propia sesión. Nunca falla: la aprobación ya está hecha."""
+    try:
+        async with SesionQillqasqa() as sesion:
+            semana = await sesion.get(SemanaSR, semana_id)
+            if semana is None:
+                return
+            datos, clave = datos_informe_aprobado(semana, trabajo, usuario_id)
+            await qillqasqa_eventos.emitir(sesion, "sr.informe_aprobado", f"sr:{semana_id}", datos, clave=clave,
+                                           usuario_id=usuario_id)
+            await sesion.commit()
+    except Exception:  # noqa: BLE001
+        log.warning("No se pudo contar en el chat el informe aprobado de la semana %s.", semana_id, exc_info=True)
 
 
 async def _registrar_isr(semana_id: int, usuario_id: int, pdf: str) -> dict:
@@ -1626,7 +2007,11 @@ async def pegar(
         if n in nombres_equipo:
             return nombres_equipo[n], True
         parciales = [v for k, v in nombres_equipo.items() if len(n) >= 6 and (n in k or k in n)]
-        return (parciales[0], True) if len(parciales) == 1 else (str(nombre), False)
+        if len(parciales) == 1:
+            return parciales[0], True
+        # Sin nadie por lo escrito, el criterio común (otro orden, alguna palabra de menos; 2026-11-12), si es UNO.
+        comun = None if parciales else casar_nombre(nombre, sorted(set(nombres_equipo.values())))
+        return (comun, True) if comun else (str(nombre), False)
 
     actividades = []
     for i, a in enumerate(le.valores.get("actividades") or [], 1):

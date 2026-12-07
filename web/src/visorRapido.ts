@@ -96,11 +96,12 @@ const esPdf = (a: AdjuntoRapido) => a.tipo_mime === 'application/pdf' || /\.pdf$
 const ROTULO: Record<string, string> = {
   firmado: 'Firmado',
   recepcion: 'Cargo',
+  recepcion_copia: 'Cargo de copia',
   recepcion_anulada: 'Cargo anulado',
   respuesta: 'Recibido',
   '': 'Adjunto',
 }
-const ORDEN = ['firmado', 'recepcion', 'recepcion_anulada', 'respuesta', '']
+const ORDEN = ['firmado', 'recepcion', 'recepcion_copia', 'recepcion_anulada', 'respuesta', '']
 
 /**
  * Los archivos de un documento, en el orden en que se ofrecen: el firmado, el PDF del sistema, los

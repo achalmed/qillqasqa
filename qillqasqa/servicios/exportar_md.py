@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from qillqasqa.latex.hoja import completar_tabla
+
 
 def _linea(hijos: list[dict], notas: list[str]) -> str:
     partes: list[str] = []
@@ -50,7 +52,11 @@ def _bloques(nodos: list[dict], notas: list[str], nivel: int = 0) -> list[str]:
         elif t == "heading":
             salida.append("#" * min(max(int(attrs.get("level") or 2), 1), 6) + " " + _linea(n.get("content") or [], notas))
         elif t in ("bulletList", "orderedList"):
-            for i, item in enumerate(n.get("content") or [], start=1):
+            try:
+                desde = max(1, int(attrs.get("start") or 1))
+            except (TypeError, ValueError):
+                desde = 1
+            for i, item in enumerate(n.get("content") or [], start=desde):
                 vineta = "-" if t == "bulletList" else f"{i}."
                 hijos = item.get("content") or []
                 primero = True
@@ -61,6 +67,7 @@ def _bloques(nodos: list[dict], notas: list[str], nivel: int = 0) -> list[str]:
                     else:
                         salida.extend(_bloques([hijo], notas, nivel + 1))
         elif t == "table":
+            n = completar_tabla(n)  # la hoja: número de orden, subtotales, totales y formatos, como en el PDF
             filas = [f for f in (n.get("content") or []) if f.get("type") == "tableRow"]
             for i, f in enumerate(filas):
                 celdas = [" ".join(_linea(h.get("content") or [], notas) for h in (c.get("content") or [])) for c in (f.get("content") or [])]
@@ -72,6 +79,23 @@ def _bloques(nodos: list[dict], notas: list[str], nivel: int = 0) -> list[str]:
             salida.append("\n---\n")
         elif t == "fotografia":
             salida.append(f"![{attrs.get('titulo') or 'Fotografía'}]()")
+        elif t == "grafico":
+            # La figura como su cuadro de datos (2026-11-18): el Markdown no dibuja; el PDF sí.
+            from qillqasqa.latex import grafico
+
+            d = grafico.leer(attrs)
+            cab, filas = grafico.datos_planos(attrs)
+            salida.append(f"**Figura.** *{d['titulo']}*")
+            salida.append("")
+            salida.append("| " + " | ".join(cab) + " |")
+            salida.append("|" + "---|" * len(cab))
+            salida.extend("| " + " | ".join(c.replace("|", "/") for c in fila) + " |" for fila in filas)
+            salida.append("")
+            if d["fuente"]:
+                salida.append(f"Fuente: {d['fuente']}")
+            if d["nota"]:
+                salida.append(f"*Nota.* {d['nota']}")
+            salida.append("")
         elif t == "blockquote":
             salida.extend("> " + x for x in _bloques(n.get("content") or [], notas, 0))
         elif n.get("content"):

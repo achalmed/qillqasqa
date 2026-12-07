@@ -1,0 +1,59 @@
+%% =====================================================================
+%%  core/config/mostrar.tex  --  Mostrar u ocultar elementos en una orden
+%% ---------------------------------------------------------------------
+%%  Una sola orden de preámbulo, en forma de lista clave=valor, para los
+%%  interruptores que hasta ahora eran órdenes sin argumento (\sinfolio,
+%%  \sinmarcaagua…). Existe para que LaTeX Studio pueda ponerlos y
+%%  quitarlos desde su formulario (config/latex-studio.yml, destino
+%%  `lista`; 2026-11-08): una orden sin argumento no tiene valor que
+%%  leer ni escribir. Solo llama a las órdenes de siempre, en el punto
+%%  del preámbulo donde aparece: lo que venga después (\confolio a mano)
+%%  la pisa, como cualquier selección.
+%%
+%%     \mostrar{folio=true, marcaagua=false}
+%%
+%%  claves (true | false):
+%%     membrete       false = \sinmembrete (true: el que fija la clase)
+%%     filete         filete bajo el membrete (\sinfileteencabezado)
+%%     marcaagua      \conmarcaagua / \sinmarcaagua
+%%     folio          \confolio / \sinfolio («Pág. x de y»)
+%%     pie            false = \sinpieinstitucional (true: el de la clase)
+%%     bandaprensa    \conbandaprensa / \sinbandaprensa (comunicado)
+%%     fotobanda      \confotobanda / \sinfotobanda (retrato de la banda)
+%%     consignabanda  \conconsignabanda / \sinconsignabanda
+%%     siglas         imprime la declaracion de siglas donde el documento
+%%                    ponga \declaraciondesiglas (false por omision:
+%%                    2026-11-29, «no vamos a mostrar en documentos a
+%%                    menos que sea necesario»)
+%%  Sin \mostrar, nada cambia: cada clase conserva sus defaults.
+%%  El sello no está aquí: su interruptor ya es \setmeta{sello}{si|no}.
+%% =====================================================================
+
+\RequirePackage{keyval}
+
+%% \despacho@siono{valor}{si-true}{si-false}: true/false (también si/no)
+\newcommand{\despacho@siono}[3]{%
+  \def\despacho@mostrar@v{#1}%
+  \def\despacho@mostrar@t{true}\def\despacho@mostrar@s{si}%
+  \def\despacho@mostrar@f{false}\def\despacho@mostrar@n{no}%
+  \ifx\despacho@mostrar@v\despacho@mostrar@t #2\else
+  \ifx\despacho@mostrar@v\despacho@mostrar@s #2\else
+  \ifx\despacho@mostrar@v\despacho@mostrar@f #3\else
+  \ifx\despacho@mostrar@v\despacho@mostrar@n #3\else
+    \ClassWarning{despacho}{\string\mostrar: valor «#1» no es true ni false; se ignora}%
+  \fi\fi\fi\fi}
+
+\define@key{despachomostrar}{membrete}[true]{\despacho@siono{#1}{}{\sinmembrete}}
+\define@key{despachomostrar}{filete}[true]{%
+  \despacho@siono{#1}{\despachofileteencabezadotrue}{\despachofileteencabezadofalse}}
+\define@key{despachomostrar}{marcaagua}[true]{\despacho@siono{#1}{\conmarcaagua}{\sinmarcaagua}}
+\define@key{despachomostrar}{folio}[true]{\despacho@siono{#1}{\confolio}{\sinfolio}}
+\define@key{despachomostrar}{pie}[true]{\despacho@siono{#1}{}{\sinpieinstitucional}}
+\define@key{despachomostrar}{bandaprensa}[true]{\despacho@siono{#1}{\conbandaprensa}{\sinbandaprensa}}
+\define@key{despachomostrar}{fotobanda}[true]{\despacho@siono{#1}{\confotobanda}{\sinfotobanda}}
+\define@key{despachomostrar}{consignabanda}[true]{%
+  \despacho@siono{#1}{\conconsignabanda}{\sinconsignabanda}}
+\define@key{despachomostrar}{siglas}[true]{%
+  \despacho@siono{#1}{\despachosiglastrue}{\despachosiglasfalse}}
+
+\newcommand{\mostrar}[1]{\setkeys{despachomostrar}{#1}}

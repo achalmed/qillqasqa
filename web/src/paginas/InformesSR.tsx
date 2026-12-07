@@ -53,6 +53,7 @@ import MenuItem from '@mui/material/MenuItem'
 import { PALETA, api, confirmar, Marco, VisorPdf, EstadoVacio, ElegirEntrada } from '@qillqa/tiqsi'
 import { esAdmin } from '../componentes/qillqasqa/apoyo'
 import { mensajePegado, textoDeMensaje } from '../componentes/qillqasqa/pegar'
+import Link from '@mui/material/Link'
 
 interface Pdf {
   nombre: string
@@ -77,6 +78,26 @@ interface Semana {
   pdfs: Pdf[]
 }
 type EtapaPedido = 'registrados' | 'derivados' | 'respondidos' | 'cerrados'
+/** Una semana registrada, tal como la da `GET /api/semanas` (de la base; auditoría SR-08). */
+interface SemanaRegistrada {
+  id: number
+  codigo: string
+  carpeta: string
+  estado: string
+  informe: string
+  tema: string
+  inicio: string
+  fin: string
+  provincias: string[]
+  distritos?: string[]
+  pedidos: number
+  pedidos_estado?: Partial<Record<EtapaPedido, number>>
+  pdfs: Pdf[]
+}
+const desdeLaBase = (s: SemanaRegistrada): Semana => ({
+  carpeta: s.carpeta, id: s.codigo, informe: s.informe, tema: s.tema, inicio: s.inicio, fin: s.fin, estado: s.estado,
+  provincias: s.provincias, distritos: s.distritos ?? [], pedidos: s.pedidos || null, pedidos_estado: s.pedidos_estado ?? {}, pdfs: s.pdfs,
+})
 const ETAPAS: EtapaPedido[] = ['registrados', 'derivados', 'respondidos', 'cerrados']
 interface Elegido {
   carpeta: string
@@ -118,8 +139,8 @@ function Cifra({ icono, valor, texto }: { icono: React.ReactNode; valor: React.R
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, p: { xs: 1.25, sm: 1.5 }, borderRadius: 2, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', minWidth: 0 }}>
       <Box sx={{ color: 'primary.main', display: 'grid', placeItems: 'center', '& svg': { fontSize: 22 } }}>{icono}</Box>
       <Box sx={{ minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: { xs: 17, sm: 19 }, lineHeight: 1.15 }}>{valor}</Typography>
-        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{texto}</Typography>
+        <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 20 }, lineHeight: 1.15 }}>{valor}</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.3 }}>{texto}</Typography>
       </Box>
     </Box>
   )
@@ -161,27 +182,26 @@ function TarjetaSemana({ s, reciente, elegido, alLeer, registro, alAbrir, alImpo
       >
         {/* El número de la semana, como una ficha de calendario. */}
         <Box sx={{ minWidth: 64, px: 1, flexShrink: 0, borderRadius: 1.5, bgcolor: PALETA.primarioSuave, color: 'primary.main', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', py: 0.75 }}>
-          <Typography sx={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.6 }}>SEMANA</Typography>
-          <Typography sx={{ fontSize: 20, fontWeight: 800, lineHeight: 1.1 }}>{s.id.replace(/^SR-0?/, '')}</Typography>
-          {dias(s) > 0 && <Typography sx={{ fontSize: 10.5, opacity: 0.8 }}>{dias(s)} días</Typography>}
+          <Typography sx={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.6 }}>SEMANA</Typography>
+          <Typography sx={{ fontSize: 20, fontWeight: 700, lineHeight: 1.1 }}>{s.id.replace(/^SR-0?/, '')}</Typography>
+          {dias(s) > 0 && <Typography sx={{ fontSize: 11, opacity: 0.8 }}>{dias(s)} días</Typography>}
         </Box>
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>{periodo(s)}</Typography>
             {reciente && <Chip size="small" label="Más reciente" color="primary" sx={{ height: 19, fontSize: 11 }} />}
           </Box>
-          <Typography sx={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, mt: 0.25 }}>{conMayuscula(s.tema)}</Typography>
+          <Typography sx={{ fontWeight: 600, fontSize: 16, lineHeight: 1.3, mt: 0.25 }}>{conMayuscula(s.tema)}</Typography>
           {s.provincias.length > 0 && (
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.75, flexWrap: 'nowrap', overflow: 'hidden', minWidth: 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.75, minWidth: 0 }}>
               <PlaceOutlinedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
-              {visibles.map((p) => <Chip key={p} size="small" variant="outlined" label={p} sx={{ height: 21, fontSize: 11.5, minWidth: 0, flexShrink: 1 }} />)}
-              {s.provincias.length > visibles.length && (
-                <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>+{s.provincias.length - visibles.length}</Typography>
-              )}
+              <Typography variant="caption" color="text.secondary" sx={{ minWidth: 0, lineHeight: 1.3 }}>
+                {visibles.join(', ')}{s.provincias.length > visibles.length ? ` y ${s.provincias.length - visibles.length} más` : ''}
+              </Typography>
             </Box>
           )}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
-            <Chip size="small" label={est} color={COLOR_ESTADO[est] ?? 'default'} variant={est === 'aprobado' ? 'filled' : 'outlined'} sx={{ height: 21, fontSize: 11.5, textTransform: 'capitalize' }} />
+            <Chip size="small" label={est} color={COLOR_ESTADO[est] ?? 'default'} variant={est === 'aprobado' ? 'filled' : 'outlined'} sx={{ height: 21, fontSize: 12, textTransform: 'capitalize' }} />
             {s.pdfs[0] && <Typography variant="caption" color="text.secondary">{s.informe} v{s.pdfs[0].version}</Typography>}
             {(s.distritos?.length ?? 0) > 0 && <Typography variant="caption" color="text.secondary">· {s.distritos.length} distritos</Typography>}
             {s.pedidos ? <Typography variant="caption" color="text.secondary">· {s.pedidos} pedidos</Typography> : null}
@@ -220,7 +240,7 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2, alignItems: 'start' }}>
       <Box sx={{ borderRadius: 2.5, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', p: 2 }}>
-        <Typography sx={{ fontWeight: 650, fontSize: 15 }}>Provincias recorridas</Typography>
+        <Typography sx={{ fontWeight: 600, fontSize: 16 }}>Provincias recorridas</Typography>
         <Typography variant="caption" color="text.secondary">Toque una semana para ver su informe.</Typography>
         {provincias.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Las semanas aún no registran provincias.</Typography>}
         {provincias.map(([p, ss]) => (
@@ -228,15 +248,15 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
             <PlaceOutlinedIcon sx={{ fontSize: 18, color: 'primary.main' }} />
             <Typography sx={{ fontWeight: 600, fontSize: 14, flex: 1, minWidth: 120 }}>{p}</Typography>
             <Typography variant="caption" color="text.secondary">{ss.length} {ss.length === 1 ? 'semana' : 'semanas'}</Typography>
-            <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-              {ss.map((s) => <Chip key={s.carpeta} size="small" label={s.id} onClick={() => alVerSemana(s)} sx={{ height: 22, fontSize: 11.5 }} />)}
-            </Box>
+            <Typography variant="caption" component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              {ss.map((s) => <Link key={s.carpeta} component="button" variant="caption" underline="hover" onClick={() => alVerSemana(s)}>{s.id}</Link>)}
+            </Typography>
           </Box>
         ))}
       </Box>
       <Box sx={{ borderRadius: 2.5, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', p: 2 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography sx={{ fontWeight: 650, fontSize: 15, flex: 1 }}>Pedidos de la población</Typography>
+          <Typography sx={{ fontWeight: 600, fontSize: 16, flex: 1 }}>Pedidos de la población</Typography>
           {conPedidos.length > 0 && (
             <Button
               size="small"
@@ -259,7 +279,7 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
               const n = semanas.reduce((t, s) => t + (s.pedidos_estado?.[e] ?? 0), 0)
               return (
                 <Box key={e} sx={{ textAlign: 'center', py: 0.75, borderRadius: 1.5, bgcolor: PALETA.superficieTenue }}>
-                  <Typography sx={{ fontWeight: 700, fontSize: 17 }}>{n}</Typography>
+                  <Typography sx={{ fontWeight: 700, fontSize: 16 }}>{n}</Typography>
                   <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>{e}</Typography>
                 </Box>
               )
@@ -271,7 +291,7 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
           <ButtonBase key={s.carpeta} onClick={() => alVerSemana(s)} sx={{ display: 'block', width: '100%', textAlign: 'left', mt: 1.25, borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
               <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{s.id}</Typography>
-              <Typography sx={{ fontSize: 13, flex: 1 }} noWrap>{conMayuscula(s.tema)}</Typography>
+              <Typography sx={{ fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>{conMayuscula(s.tema)}</Typography>
               <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{s.pedidos}</Typography>
             </Box>
             <LinearProgress variant="determinate" value={(100 * (s.pedidos ?? 0)) / maxPedidos} sx={{ height: 8, borderRadius: 4, mt: 0.5, bgcolor: PALETA.superficieMedia }} />
@@ -375,8 +395,8 @@ function DialogoPegarNuevaSemana({ abierto, alCerrar, alLeido }: { abierto: bool
     <Dialog open={abierto} onClose={cerrar} fullWidth maxWidth="sm">
       <DialogTitle>Pegar el registro de la jornada</DialogTitle>
       <DialogContent dividers sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Typography variant="body2" color="text.secondary">
-          Pegue el resultado del prompt de la Semana de representación (empieza por «tipo: registro-representacion»). Si su fecha cae en una semana del sistema, se abre allí; si no, se crea la semana.
+        <Typography variant="body2" color="text.secondary" title="Si su fecha cae en una semana del sistema, se abre allí; si no, se crea la semana.">
+          Pegue el resultado del prompt de la Semana (empieza por «tipo: registro-representacion»).
         </Typography>
         <TextField multiline minRows={6} maxRows={16} autoFocus size="small" value={texto} onChange={(e) => setTexto(e.target.value)} label="Resultado del prompt" />
         {leyendo && <LinearProgress />}
@@ -414,14 +434,21 @@ export default function InformesSR() {
   // deduce por la primera fecha del bloque; si no cae en una sola semana registrada, se elige.
   const [pegar, setPegar] = useState<{ mid: number; fecha: string } | null>(null)
   const [semanaElegida, setSemanaElegida] = useState('')
+  // Las semanas del sistema salen de la base (`/api/semanas`): su `expediente.yaml` solo se reescribe al generar, y
+  // una semana sin carpeta en disco desaparecía de la lista (auditoría SR-08, 2026-11-14). De `/api/informes-sr`
+  // (los YAML de disco) quedan solo las carpetas sueltas que aún no se importaron.
   const cargar = () => {
-    api<Semana[]>('/api/informes-sr').then(setSemanas).catch((e) => setError(e instanceof Error ? e.message : 'No se pudo leer.'))
-    api<{ semanas: { id: number; carpeta: string }[]; sin_importar: string[] }>('/api/semanas')
-      .then((r) => {
+    Promise.all([
+      api<{ semanas: SemanaRegistrada[]; sin_importar: string[] }>('/api/semanas'),
+      api<Semana[]>('/api/informes-sr').catch(() => [] as Semana[]),
+    ])
+      .then(([r, disco]) => {
         setRegistro(Object.fromEntries(r.semanas.map((x) => [x.carpeta, x.id])))
         setSinImportar(r.sin_importar)
+        const sueltas = disco.filter((x) => r.sin_importar.includes(x.carpeta))
+        setSemanas([...r.semanas.map(desdeLaBase), ...sueltas].sort((a, b) => b.carpeta.localeCompare(a.carpeta)))
       })
-      .catch(() => {})
+      .catch((e) => setError(e instanceof Error ? e.message : 'No se pudo leer.'))
   }
   useEffect(cargar, [])
   // `?nuevo=1` (opción «Nueva semana» del módulo) abre el alta.
@@ -575,7 +602,7 @@ export default function InformesSR() {
               </Box>
             </Box>
             {ancha && (
-              <Box sx={{ minWidth: 0, position: 'sticky', top: 12 }}>
+              <Box sx={{ minWidth: 0, position: 'sticky', top: 'calc(var(--marco-alto, 0px) + 12px)' }}>
                 <Typography variant="subtitle2" sx={{ mb: 1 }} noWrap>{elegido?.titulo ?? 'Informe'}</Typography>
                 {visor('calc(100vh - 190px)')}
               </Box>
@@ -633,7 +660,7 @@ export default function InformesSR() {
       <Dialog fullScreen open={hoja && !ancha} onClose={() => setHoja(false)}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.75, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
           <IconButton color="inherit" onClick={() => setHoja(false)} aria-label="Cerrar el informe"><CloseIcon /></IconButton>
-          <Typography noWrap sx={{ fontSize: 14.5, fontWeight: 600, flex: 1 }}>{elegido?.titulo}</Typography>
+          <Typography noWrap sx={{ fontSize: 14, fontWeight: 600, flex: 1 }}>{elegido?.titulo}</Typography>
         </Box>
         <Box sx={{ flex: 1, p: 1, display: 'flex', flexDirection: 'column' }}>{visor('100%')}</Box>
       </Dialog>

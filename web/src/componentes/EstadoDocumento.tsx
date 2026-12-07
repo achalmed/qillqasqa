@@ -27,7 +27,8 @@ export function EstadoDocumento({
 }) {
   const color = COLOR_ESTADO[estado] ?? PALETA.textoTenue
   const texto = ETIQUETA_ESTADO[estado] ?? estado
-  const alto = tamano === 'sm' ? 20 : 24
+  // Ley de Fitts (WCAG 2.5.8, 2026-11-12): pulsable, nunca menos de 24 px de alto; la chica solo cuando es un rótulo.
+  const alto = tamano === 'sm' && !onClick ? 20 : 24
   return (
     <Tooltip title={DESCRIPCION_ESTADO[estado] ?? ''}>
       <Box
@@ -43,7 +44,7 @@ export function EstadoDocumento({
           borderRadius: alto / 2,
           border: 'none',
           font: 'inherit',
-          fontSize: tamano === 'sm' ? 11.5 : 12.5,
+          fontSize: tamano === 'sm' ? 12 : 13,
           fontWeight: 600,
           letterSpacing: '0.01em',
           lineHeight: 1,

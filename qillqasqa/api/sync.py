@@ -42,29 +42,55 @@ from pathlib import Path as _Path
 from fastapi import File, Form, UploadFile
 from sqlalchemy import select
 
-from qillqasqa.api.adjuntos import _exigir_firmado_valido
+from qillqasqa.api.adjuntos import SIN_NUMERO, _exigir_firmado_valido
 from qillqasqa.modelos import Adjunto, Documento
 from qillqasqa.servicios import adjuntos as svc_adjuntos
-from qillqasqa.servicios import bitacora, envio, vigencia
+from qillqasqa.servicios import bitacora, envio, nombres, vigencia
 from qillqasqa.servicios.carpetas import carpeta as carpeta_de
 
 _RE_R = _re.compile(r"\s*\[\s*R\s*\]\s*$", _re.I)
 
 
+def _cuando(momento) -> str:
+    """« el 03/12/2026 a las 11:49», o vacío: para decir en palabras cuándo se quitó un firmado. Pura."""
+    if momento is None:
+        return ""
+    try:
+        local = momento.astimezone() if momento.tzinfo else momento
+        return f" el {local.strftime('%d/%m/%Y a las %H:%M')}"
+    except (ValueError, OSError):
+        return ""
+
+
+def codigo_del_firmado(nombre: str) -> tuple[str, int, str] | None:
+    """(serie, número, periodo) que dice el nombre de un «…[R].pdf» («OF-0127-2026-2027_Asunto [R].pdf», también
+    con el prefijo FIRM-), o None. El de un cargo, una respuesta o un adjunto (CR-, RESP-, ADJ-) no es el documento.
+    Pura."""
+    leido = nombres.leer(_RE_R.sub("", _Path(nombre).stem.strip()).upper())
+    if not leido or leido[0] not in ("", "FIRM"):
+        return None
+    return leido[1], leido[2], leido[3]
+
+
 async def _documento_de(sesion: AsyncSession, nombre: str, ruta: str) -> Documento | None:
-    """El documento al que pertenece un «…[R].pdf»: por el código del nombre (OF-0127-2026-2027)
-    o, si no, por la carpeta del USB donde estaba. Solo si la identificación es única."""
-    stem = _RE_R.sub("", _Path(nombre).stem.strip())
-    codigo = stem.split("_", 1)[0].strip()
+    """El documento al que pertenece un «…[R].pdf»: por la serie, el número y el periodo de su nombre (auditoría
+    SY-01, 2026-11-14), no por el nombre del PDF guardado, que un documento heredado, manual o migrado puede no tener;
+    si el nombre no lo dice, por la carpeta del USB donde estaba, y solo entre los numerados (un borrador no se firma,
+    GD-02). Solo si la identificación es única."""
     candidatos: list[Documento] = []
-    if _re.fullmatch(r"[A-Z]{2,5}-\d{3,5}-\d{4}(?:-\d{4})?", codigo, _re.I):
-        docs = (await sesion.execute(select(Documento).where(Documento.pdf_archivo.ilike(f"{codigo}%")))).scalars().all()
-        candidatos = list(docs)
+    if codigo := codigo_del_firmado(nombre):
+        serie, numero, periodo = codigo
+        candidatos = list((await sesion.execute(select(Documento).where(
+            Documento.serie == serie, Documento.numero == numero, Documento.periodo == periodo))).scalars().all())
+        if not candidatos:   # una serie guardada distinta de la impresa: el nombre del PDF, como antes
+            candidatos = list((await sesion.execute(select(Documento).where(
+                Documento.pdf_archivo.ilike(f"{nombres.base_de(serie, numero, periodo)}%")))).scalars().all())
     if not candidatos:
         partes = [p for p in ruta.split("/") if p]
         carpeta_usb = partes[-2] if len(partes) >= 2 else ""
         if carpeta_usb:
-            docs = (await sesion.execute(select(Documento).where(Documento.oculto.is_(False)))).scalars().all()
+            docs = (await sesion.execute(select(Documento).where(
+                Documento.oculto.is_(False), Documento.numero.is_not(None)))).scalars().all()
             candidatos = [d for d in docs if (c := carpeta_de(d)) is not None and c.name == carpeta_usb]
     return candidatos[0] if len(candidatos) == 1 else None
 
@@ -78,7 +104,8 @@ async def incorporar_firmado(
 ) -> dict:
     """Incorpora un «…[R].pdf» hallado en la carpeta sincronizada como FIRMADO de su documento.
     Idempotente: el mismo archivo (sha256) no se registra dos veces. Respuestas:
-    incorporado · ya_estaba · pendiente (con `motivos`, y el archivo se queda donde está)."""
+    incorporado · ya_estaba · retirado (se quitó a propósito: no vuelve) · pendiente (con `motivos`, y el archivo
+    se queda donde está)."""
     if usuario.rol == "invitado":
         return {"estado": "pendiente", "motivos": ["Su rol no permite subir firmados."]}
     contenido = await archivo.read()
@@ -87,12 +114,23 @@ async def incorporar_firmado(
     doc = await _documento_de(sesion, nombre, ruta)
     if doc is None:
         return {"estado": "pendiente", "motivos": ["No se pudo saber de qué documento es (ni por el nombre ni por la carpeta)."]}
+    if doc.numero is None:   # el orden del trámite lo impone el servidor (GD-02)
+        return {"estado": "pendiente", "documento": doc.id, "motivos": [SIN_NUMERO]}
     huella = vigencia.sha256_bytes(contenido)
     repetido = (await sesion.execute(
         select(Adjunto.id).where(Adjunto.documento_id == doc.id, Adjunto.sha256 == huella)
     )).first()
     if repetido:
         return {"estado": "ya_estaba", "documento": doc.id, "numero": doc.pdf_archivo or ""}
+    # Quitado a propósito (2026-12-03): el firmado se elimina para corregir el documento y volver a firmarlo, pero el
+    # archivo sigue en la carpeta de quien lo trajo y, sin esta memoria, cada «Sincronizar» lo metía de nuevo: el
+    # oficio 0263 reingresó cuatro veces y la secretaria no podía dejar el casillero vacío. El firmado NUEVO tiene
+    # otra huella, así que entra sin estorbo; este, solo si alguien lo sube a mano desde la pantalla del documento.
+    if retiro := await vigencia.retiro_de(sesion, doc, huella):
+        return {"estado": "retirado", "documento": doc.id, "motivos": [
+            f"Este firmado se quitó de Qillqa{_cuando(retiro.retirado_en)}: no se vuelve a incorporar solo.",
+            "Si lo quiere de vuelta, súbalo desde la pantalla del documento.",
+        ]}
     try:
         await _exigir_firmado_valido(sesion, doc, archivo, None, usuario)
     except Exception as e:  # noqa: BLE001 — 422 con los motivos

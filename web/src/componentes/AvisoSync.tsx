@@ -1,25 +1,35 @@
 import { useEffect, useState } from 'react'
 import Alert from '@mui/material/Alert'
+import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import LinearProgress from '@mui/material/LinearProgress'
 import Collapse from '@mui/material/Collapse'
 import Snackbar from '@mui/material/Snackbar'
 import CloudSyncIcon from '@mui/icons-material/CloudSync'
-import { asegurarPermiso, contarPendientes, obtenerManifiesto, sincronizar } from '../sync/sincronizador'
-import { leerHandle } from '@qillqa/tiqsi'
+import LaptopOutlinedIcon from '@mui/icons-material/LaptopOutlined'
+import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
+import { carpetaDisponible, contarPendientes } from '../sync/sincronizador'
+import { DESTINOS, ORDEN_DESTINOS, leerCarpeta, sincronizarEn, textoResumen, type Destino } from '../sync/destinos'
+
+interface Estado {
+  dir: FileSystemDirectoryHandle
+  /** null: no se pudo contar (falta el permiso de esta sesión). */
+  pendientes: number | null
+  /** false: la carpeta no responde (el USB no está conectado). */
+  disponible: boolean
+}
 
 /**
- * Aviso automático en la bandeja: si el dispositivo ya tiene una carpeta de
- * sincronización elegida (mismo origen), invita a copiar los documentos nuevos
- * o modificados sin salir de la lista. Cuenta los pendientes SIN pedir permiso
- * (si ya está concedido); si el permiso está en «prompt», muestra un aviso
- * genérico. No aparece en navegadores sin soporte ni si no hay carpeta.
+ * Aviso automático en la bandeja: si el dispositivo ya tiene carpetas de sincronización elegidas (mismo origen),
+ * invita a copiar lo nuevo sin salir de la lista. Desde el 2026-10-26, una línea por destino, la laptop y el USB, con
+ * su carpeta y su botón: quien copia ve dónde (antes un solo «Sincronizar ahora» copiaba a la carpeta que hubiera,
+ * sin decir cuál). Cuenta los pendientes SIN pedir permiso (si ya está concedido); sin él, la línea se muestra sin
+ * número. No aparece en navegadores sin soporte ni si no hay carpetas.
  */
 export default function AvisoSync() {
   const soportado = typeof window !== 'undefined' && 'showDirectoryPicker' in window
-  const [handle, setHandle] = useState<FileSystemDirectoryHandle | null>(null)
-  const [pendientes, setPendientes] = useState<number | null>(null)
-  const [sincronizando, setSincronizando] = useState(false)
+  const [destinos, setDestinos] = useState<Partial<Record<Destino, Estado>>>({})
+  const [sincronizando, setSincronizando] = useState<Destino | null>(null)
   const [prog, setProg] = useState<{ hecho: number; total: number } | null>(null)
   const [aviso, setAviso] = useState<{ texto: string; tipo: 'success' | 'error' } | null>(null)
   const [oculto, setOculto] = useState(false)
@@ -27,88 +37,88 @@ export default function AvisoSync() {
   useEffect(() => {
     if (!soportado) return
     let vivo = true
-    leerHandle()
-      .then(async (h) => {
-        if (!h || !vivo) return
-        setHandle(h)
+    for (const d of ORDEN_DESTINOS) {
+      void leerCarpeta(d).then(async (dir) => {
+        if (!dir || !vivo) return
+        let estado: Estado = { dir, pendientes: null, disponible: true }
         try {
-          // queryPermission NO requiere gesto: si ya está concedido, contamos.
-          if ((await h.queryPermission?.({ mode: 'readwrite' })) === 'granted') {
-            const n = await contarPendientes(h)
-            if (vivo) setPendientes(n)
+          // queryPermission NO requiere gesto: si ya está concedido, se mira la carpeta y se cuenta.
+          if ((await dir.queryPermission?.({ mode: 'readwrite' })) === 'granted') {
+            const disponible = await carpetaDisponible(dir)
+            estado = { dir, disponible, pendientes: disponible ? await contarPendientes(dir) : null }
           }
         } catch {
-          /* la carpeta pudo moverse/borrarse: se ignora el conteo */
+          /* la carpeta pudo moverse o borrarse: se ofrece igual y, al copiar, se dice qué pasó */
         }
+        if (vivo) setDestinos((x) => ({ ...x, [d]: estado }))
       })
-      .catch(() => {})
+    }
     return () => {
       vivo = false
     }
   }, [soportado])
 
-  const correr = async () => {
-    if (!handle) return
-    const ok = await asegurarPermiso(handle)
-    if (!ok) {
-      setAviso({ texto: 'No se concedió permiso de escritura a la carpeta.', tipo: 'error' })
-      return
-    }
-    setSincronizando(true)
+  const correr = async (d: Destino) => {
+    const estado = destinos[d]
+    if (!estado) return
+    setSincronizando(d)
     setProg({ hecho: 0, total: 0 })
     try {
-      const items = await obtenerManifiesto()
-      const r = await sincronizar(handle, items, (hecho, total) => setProg({ hecho, total }))
-      setPendientes(0)
-      localStorage.setItem('qillqa_sync_ultima', new Date().toISOString())
-      setAviso({
-        texto: `Sincronización lista: ${r.bajados} nuevos, ${r.actualizados} actualizados, ${r.alDia} ya al día${r.errores ? `, ${r.errores} con error` : ''}.`,
-        tipo: r.errores ? 'error' : 'success',
-      })
+      const { resumen } = await sincronizarEn(d, estado.dir, (hecho, total) => setProg({ hecho, total }))
+      setDestinos((x) => ({ ...x, [d]: { ...estado, pendientes: 0, disponible: true } }))
+      setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.`, tipo: resumen.errores ? 'error' : 'success' })
     } catch (e) {
       setAviso({ texto: e instanceof Error ? e.message : 'Error al sincronizar.', tipo: 'error' })
     } finally {
-      setSincronizando(false)
+      setSincronizando(null)
       setProg(null)
     }
   }
 
-  // Mostrar solo si: hay soporte + carpeta elegida + no lo cerró + hay algo que
-  // hacer (sincronizando, conteo desconocido, o pendientes > 0).
-  const mostrar =
-    soportado &&
-    !!handle &&
-    !oculto &&
-    (sincronizando || pendientes === null || (pendientes ?? 0) > 0)
+  // Una línea por destino que tenga algo que hacer (o que no se pudo contar); el aviso, si queda alguna.
+  const lineas = ORDEN_DESTINOS.filter((d) => {
+    const e = destinos[d]
+    return e && (sincronizando === d || e.pendientes === null || e.pendientes > 0)
+  })
+  const mostrar = soportado && !oculto && lineas.length > 0
   const pct = prog && prog.total ? Math.round((prog.hecho / prog.total) * 100) : 0
 
   return (
     <>
       <Collapse in={mostrar}>
-        <Alert
-          severity="info"
-          icon={<CloudSyncIcon />}
-          action={
-            <Button color="inherit" size="small" onClick={correr} disabled={sincronizando}>
-              {sincronizando ? 'Sincronizando…' : 'Sincronizar ahora'}
-            </Button>
-          }
-          onClose={sincronizando ? undefined : () => setOculto(true)}
-          sx={{ mb: 2 }}
-        >
-          {sincronizando && prog
-            ? `Copiando a «${handle?.name}»… ${prog.hecho}/${prog.total}`
-            : pendientes === null
-              ? `Tienes documentos para copiar a tu carpeta «${handle?.name}».`
-              : `Tienes ${pendientes} documento(s) nuevos o actualizados para copiar a «${handle?.name}».`}
-          {sincronizando && prog && (
-            <LinearProgress variant="determinate" value={pct} sx={{ mt: 1, borderRadius: 1 }} />
-          )}
+        <Alert severity="info" icon={<CloudSyncIcon />} onClose={sincronizando ? undefined : () => setOculto(true)}
+          sx={{ mb: 2, '& .MuiAlert-message': { flex: 1, minWidth: 0 } }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+            {lineas.map((d) => {
+              const e = destinos[d]!
+              const Icono = d === 'laptop' ? LaptopOutlinedIcon : UsbOutlinedIcon
+              const lugar = `${d === 'usb' ? 'USB' : 'Laptop'} «${e.dir.name}»`
+              const texto = sincronizando === d && prog
+                ? `Copiando ${DESTINOS[d].en} «${e.dir.name}»… ${prog.hecho}/${prog.total}`
+                : !e.disponible
+                  ? `${lugar}: no está conectado`
+                  : e.pendientes === null
+                    ? `${lugar}: hay documentos para copiar`
+                    : `${lugar}: ${e.pendientes} nuevo${e.pendientes === 1 ? '' : 's'} o actualizado${e.pendientes === 1 ? '' : 's'}`
+              return (
+                <Box key={d}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Icono fontSize="small" sx={{ color: 'text.secondary' }} />
+                    <Box component="span" sx={{ flex: 1, minWidth: 160 }}>{texto}</Box>
+                    <Button color="inherit" size="small" variant="outlined" onClick={() => void correr(d)} disabled={sincronizando !== null}>
+                      {sincronizando === d ? 'Copiando…' : DESTINOS[d].boton}
+                    </Button>
+                  </Box>
+                  {sincronizando === d && prog && <LinearProgress variant="determinate" value={pct} sx={{ mt: 0.75, borderRadius: 1 }} />}
+                </Box>
+              )
+            })}
+          </Box>
         </Alert>
       </Collapse>
       <Snackbar
         open={aviso !== null}
-        autoHideDuration={6000}
+        autoHideDuration={aviso?.tipo === 'error' ? 10000 : 6000}
         onClose={() => setAviso(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       >

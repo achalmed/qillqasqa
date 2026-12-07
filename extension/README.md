@@ -27,14 +27,22 @@ página de otra entidad: el navegador lo impide.
    `contenido.js` pregunta a `fondo.js` por las cuentas del sitio (`GET /api/contrasenas/sitio`,
    con la sesión que Qillqa le pasó al abrirse) y, si hay, ofrece «Autocompletar acceso». La
    clave se pide recién al elegir la cuenta (queda registrada como «autocompletar»).
+6. **La moción en el STD** (1.2, 2026-10-26). Con un documento `mocion` en modo `std`, el paquete trae `std.mocion`
+   (`paquete_std` de `../qillqasqa/servicios/mociones.py`). El autocompletado llena:
+   - Tipo Doc. (MOCION), Tipo Moción, Título, Fecha Doc. y Firmantes;
+   - Autor(es) y Adherentes, que son listas de selección múltiple. Los nombres se casan por palabras, sin orden ni
+     tildes, así que «APELLIDO APELLIDO NOMBRE» casa con «Nombre Apellido Apellido».
+
+   «Dirigido a» lo fija el STD (Área de Trámite Documentario) y no se toca. En la pestaña «Adjuntar Documentos»,
+   «Adjuntar el firmado aquí» pone el PDF firmado en el «Archivo principal»; nunca se pulsa Grabar ni Enviar.
 
 Las reglas del autocompletado son las de `../../qillqa/frontend/src/autocompletar.ts`: si se cambia una, se
 cambia la otra.
 
 ## Instalación (una vez por computadora)
 
-1. En Qillqa, Directorio → Mesas de partes → «Descargar la extensión» (`GET /api/mesa/extension.zip`),
-   y descomprimir el archivo en una carpeta que no se vaya a borrar.
+1. En Qillqa, menú de la cuenta → «Descargar la extensión» (o Directorio → Mesas de partes;
+   `GET /api/mesa/extension.zip`), y descomprimir el archivo en una carpeta que no se vaya a borrar.
 2. En Chrome, abrir `chrome://extensions` (en Edge, `edge://extensions`) y activar **Modo de
    desarrollador**.
 3. Pulsar **Cargar descomprimida** y elegir la carpeta `qillqa-mesa-de-partes`.
@@ -48,6 +56,8 @@ salida permanente es firmarla en addons.mozilla.org como «sin publicar». El ma
 arma el endpoint: fondo como `scripts` (Firefox no admite `service_worker`) e id gecko.
 
 Para actualizarla, se descarga de nuevo, se reemplaza la carpeta y se pulsa ↻ en `chrome://extensions`.
+Qillqa avisa sola cuando hay una versión nueva: compara `data-qillqa-extension` con `GET /api/mesa/extension`
+(la versión de `manifest.json`), así que **subir la versión del manifiesto es lo único que hace falta para publicarla**.
 
 ## Archivos
 

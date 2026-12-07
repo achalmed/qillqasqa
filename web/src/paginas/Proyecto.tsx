@@ -17,6 +17,7 @@
  * turnos de arriba, partiendo de lo último escrito (el borrador vivo).
  */
 import { subirFirmado } from '../firmados'
+import RutaDelProyecto from '../componentes/RutaDelProyecto'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useEditor, EditorContent } from '@tiptap/react'
@@ -30,6 +31,7 @@ import MenuItem from '@mui/material/MenuItem'
 import Menu from '@mui/material/Menu'
 import ListItemIcon from '@mui/material/ListItemIcon'
 import Divider from '@mui/material/Divider'
+import CloseIcon from '@mui/icons-material/Close'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
 import AddIcon from '@mui/icons-material/Add'
 import Checkbox from '@mui/material/Checkbox'
@@ -46,6 +48,7 @@ import FormatQuoteIcon from '@mui/icons-material/FormatQuote'
 import TableChartIcon from '@mui/icons-material/TableChartOutlined'
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
 import CircularProgress from '@mui/material/CircularProgress'
+import AnunciarContexto from '../componentes/AnunciarContexto'
 import BuscarZotero from '../componentes/BuscarZotero'
 import Avatar from '@mui/material/Avatar'
 import Paper from '@mui/material/Paper'
@@ -66,6 +69,8 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import EditIcon from '@mui/icons-material/Edit'
 import SaveIcon from '@mui/icons-material/Save'
 import HistoryIcon from '@mui/icons-material/History'
+import TagIcon from '@mui/icons-material/TagOutlined'
+import AnalisisTexto from '../componentes/AnalisisTexto'
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows'
 import LockIcon from '@mui/icons-material/Lock'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
@@ -76,25 +81,32 @@ import { extensionesParte } from '../extensiones/esquema'
 import { AutocompletarReferencias, crearControl } from '../extensiones/AutocompletarReferencias'
 import PopupReferencias, { avisarRelaciones, useAvisoReferencias } from '../componentes/PopupReferencias'
 import BotonFotografia from '../componentes/BotonFotografia'
+import BotonGrafico from '../componentes/BotonGrafico'
 import CargarWord from '../componentes/CargarWord'
 import BarraFormato, { MenuTabla, barraFija, barraPanel, estiloContenido, useMenuTabla } from '../componentes/BarraFormato'
+import { notasAntesDe } from '../notasDelProyecto'
 import { EditorTitulo, MenuEstructura } from '../componentes/EstructuraLey'
 import { usePartesProyecto } from '../componentes/PartesProyecto'
 import ElegirModalidad from '../componentes/ElegirModalidad'
 import { MenuAnidado } from '../componentes/word/BarraWord'
 import { plantillaParte, vacia } from '../estructuraLey'
+import { dependenciasDe, enOrdenDeEscritura, faltanAntes, porDondeEmpezar } from '../ordenDeEscritura'
+import MargenDeLaGuia from '../componentes/MargenDeLaGuia'
+import SustentoDelTexto from '../componentes/SustentoDelTexto'
+import { bloqueDelCursor, fuentesDeLaNota } from '../sustento'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
 import EditorParteCompartida from '../componentes/EditorParteCompartida'
 import ComparadorVersiones from '../componentes/ComparadorVersiones'
 import { ConPresencia, ProveedorSala, useSala } from '../componentes/Presencia'
-import { PALETA, api, descargarArchivo, ErrorApi, subirArchivo, confirmar, pedirTexto, VisorPdf, Marco, MapaLocal } from '@qillqa/tiqsi'
+import { Desplazable, PALETA, api, descargarArchivo, ErrorApi, subirArchivo, confirmar, pedirTexto, VisorPdf, Marco, MapaLocal } from '@qillqa/tiqsi'
 import type { ArchivoVisor, OpcionPagina } from '@qillqa/tiqsi'
-import { apiPdf, fechaLarga, guardarPreferencia, hayColaboracion, hoyIso, iniciales, leerPreferencias, modalidadAlAbrir, preferenciasInmediatas, useEnlaceOpenProject, usePresencia } from '../componentes/qillqasqa/apoyo'
+import { apiPdf, fechaCorta, fechaLarga, guardarPreferencia, hayColaboracion, hoyIso, iniciales, leerPreferencias, modalidadAlAbrir, preferenciasInmediatas, useEnlaceOpenProject, usePresencia } from '../componentes/qillqasqa/apoyo'
 import type { Modalidad, Persona } from '../componentes/qillqasqa/apoyo'
 import { registrarPegado } from '../componentes/qillqasqa/pegar'
 import { BotonOpenProject, EquipoEnLinea, PegarResultado } from '../componentes/qillqasqa/piezas'
 import { ETIQUETA_ESTADO_PROYECTO } from '../componentes/qillqasqa/publico'
+import { referenciaDeFuente } from '../fuentesApa'
 
 // --- Tipos -------------------------------------------------------------------
 
@@ -106,7 +118,12 @@ interface Seccion {
   clave: string
   titulo: string
   grupo: string
+  /** Describe la fórmula legal y se escribió antes del último cambio de la fórmula: puede haber
+   *  dejado de ser verdad. Se señala, no se corrige. */
+  por_revisar?: boolean
   obligatoria: boolean
+  /** Apagada: conserva su texto, su historia y su sitio, pero no se imprime (ni PDF ni Word). */
+  apagada?: boolean
   estado: string
   contenido: object
   version: number
@@ -144,8 +161,11 @@ interface Tarea {
 }
 interface Fuente {
   id: number; tipo: string; referencia: string; url: string; clave_externa: string; seccion: string; nota: string
-  /** Lo que hoy es su clave externa (Biblioteca, datafw, documento de Qillqa). */
-  resuelta?: { origen: string; titulo: string; detalle: string; ruta?: string } | null
+  /** Lo que hoy es su clave externa (Biblioteca, datafw, documento de Qillqa, la evidencia de Yachay). */
+  resuelta?: { origen: string; titulo: string; detalle: string; ruta?: string; cita?: string } | null
+  /** Los artículos y las disposiciones que sustenta, por su clave («7», «II», «dcf:PRIMERA»). Se engancha en el
+   *  Taller, que es el único sitio con la matriz y el articulado a la vista (propuesta del Taller §9.7.C). */
+  sustenta?: string[]
 }
 interface Archivo { id: number; categoria: string; etiqueta: string; nombre: string; tamano: number; subido_en: string; subido_por: string; sha256?: string }
 interface FichaPdf { id: number; etiqueta: string; subido_en: string | null; al_dia: boolean }
@@ -153,13 +173,22 @@ interface Miembro { usuario_id: number; nombre: string; usuario: string; rol: st
 interface ProyectoDatos {
   id: number; codigo: string; tipo_nombre: string; grupos: Record<string, string>; titulo: string; estado: string
   estados: string[]; numero_oficial: string; fecha_presentacion: string; datos: Record<string, string>
+  /** Lo que el camino ve mirando hacia atrás: una fase avanzada con otra anterior sin terminar, un
+   *  expediente sin fuentes. No bloquea nada; se dice y la persona decide. */
+  avisos_camino?: string[]
+  /** El mismo proyecto en el Congreso, de Yachay (2026-11-12): su estado y dónde abrirlo. */
+  congreso?: { numero: string; titulo: string; estado: string; fecha: string; ruta: string } | null
+  /** La idea de ley de Yachay de la que nació (2026-11-15): su título vivo y dónde abrirla. */
+  idea?: { id: number; titulo: string; estado: string; ruta: string; vigente: boolean } | null
   responsable_id: number | null; creado_por: string; creado_en: string; miembros: Miembro[]; fases: Fase[]
   colaboracion: boolean
   /** El administrador, o el responsable mientras es borrador (API). */
   puede_eliminar?: boolean
   secciones: Seccion[]; tareas: Tarea[]; fuentes: Fuente[]; archivos: Archivo[]
   documentos: { documento_id: number; numero: string; tipo: string; asunto: string; estado: string; rol: string }[]
-  avance: { fases_hechas: number; fases_total: number; partes_aprobadas: number; partes_total: number; tareas_abiertas: number }
+  avance: { fases_hechas: number; fases_total: number; partes_aprobadas: number; partes_total: number; tareas_abiertas: number
+    // 2026-11-18: el avance del texto (escrita = la mitad, aprobada = entera) sobre las partes en uso.
+    partes_en_uso?: number; partes_escritas?: number; partes_listas?: number; texto?: number }
   bloqueos: number
   /** PDF que se abre al entrar: último generado y último firmado, y si siguen al día. */
   pdf?: { generado: FichaPdf | null; firmado: FichaPdf | null; ultimo_cambio: string | null }
@@ -178,10 +207,28 @@ const COLOR_SECCION: Record<string, string> = { borrador: PALETA.apagado, en_rev
 const ETIQUETA_FASE: Record<string, string> = { pendiente: 'Pendiente', en_curso: 'En curso', hecha: 'Hecha', omitida: 'No aplica' }
 const ROLES = { responsable: 'Responsable', redactor: 'Redacción', revisor: 'Revisión', colaborador: 'Colaboración' } as Record<string, string>
 const TIPOS_FUENTE = { norma: 'Norma', jurisprudencia: 'Jurisprudencia', dato: 'Dato o estadística', estudio: 'Estudio', prensa: 'Prensa', proyecto: 'Proyecto de ley', otro: 'Otro' } as Record<string, string>
+/** Lo que se nombra en la lista sin ofrecerse al agregar: la idea de ley de la que nació el proyecto (2026-11-15). */
+const ETIQUETA_FUENTE = { ...TIPOS_FUENTE, idea: 'Idea de ley' } as Record<string, string>
+/** Cómo se nombra la unidad del articulado que una fuente sustenta (2026-12-02, §9.7.C). Su clave es la que calcula
+ *  `ley_taller.articulos` de Yachay: el número o el romano de un artículo, y «<parte>:<ORDINAL>» para una disposición
+ *  complementaria. La grafía se repite aquí a propósito, porque la web de Qillqasqa no importa a la de Yachay. */
+const DISPOSICION = { dcf: 'final', dct: 'transitoria', dcm: 'modificatoria', dcd: 'derogatoria' } as Record<string, string>
+export const nombreDeUnidad = (clave: string) => {
+  const i = clave.indexOf(':')
+  if (i < 0) return `el artículo ${clave}`
+  const [clase, ordinal] = [clave.slice(0, i), clave.slice(i + 1)]
+  return DISPOSICION[clase] ? `la ${ordinal} disposición complementaria ${DISPOSICION[clase]}` : ordinal
+}
 const yo = () => localStorage.getItem('qillqa_nombre') ?? ''
+/** En qué orden se lee la lista de partes (2026-12-02, §9.6): el de escritura por omisión; el de impresión es el del PDF. */
+type OrdenPartes = 'escritura' | 'impresion'
+const CLAVE_ORDEN_PARTES = 'qillqasqa.partes.orden'
+const leerOrdenPartes = (): OrdenPartes => {
+  try { return localStorage.getItem(CLAVE_ORDEN_PARTES) === 'impresion' ? 'impresion' : 'escritura' } catch { return 'escritura' }
+}
 // Alto de cada columna del Texto en escritorio: la pantalla menos un margen
 // arriba y abajo (las tres quietas y alineadas al desplazar la página).
-const ALTO_COLUMNA = 'calc(100vh - 24px)'
+const ALTO_COLUMNA = 'calc(100vh - 24px - var(--marco-alto, 0px))'
 /** Todo el texto de un documento TipTap, en una línea. */
 const textoPlano = (doc: unknown): string => {
   const plano = (n: { type?: string; text?: string; content?: unknown[] }): string =>
@@ -196,6 +243,19 @@ const PRESENTADO = ['presentado', 'en_comision', 'dictaminado', 'en_pleno', 'apr
 const sinRepetirGuia = (avisos: string[]) => avisos.filter((x) => !/^Falta la parte obligatoria|^Quedan textos por completar/.test(x))
 const RE_POR_COMPLETAR = /\[[^\]]{2,80}\]/
 const fecha = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '')
+
+/** Cuándo se compiló el PDF que se está viendo, para la línea tenue del panel.
+    El PDF solo se rehace cuando cambia el texto, así que decir desde cuándo es
+    el que está a la vista evita la duda de si quedó viejo (2026-12-03). */
+const selloDelPdf = (iso?: string) => {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const hoy = d.toDateString() === new Date().toDateString()
+  return hoy
+    ? ` · hecho a las ${d.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}`
+    : ` · hecho el ${d.toLocaleDateString('es-PE', { day: '2-digit', month: 'short' })}`
+}
 
 // --- Editor de una parte -----------------------------------------------------
 
@@ -214,11 +274,21 @@ export interface Vaciado {
 const PAUSA_AUTOGUARDADO = 4000
 
 function EditorParte({
-  pid, s, editable, alGuardar, alAvisar, alPrevisualizar, enPanel = false, separador, registrar,
+  pid, s, editable, alGuardar, alAvisar, alPrevisualizar, enPanel = false, separador, registrar, alMoverCursor, registrarTexto,
+  fuentes = [], notasAntes = 0,
 }: {
   pid: number; s: Seccion; editable: boolean
+  /** Cuántas notas al pie van antes de esta parte en el documento impreso: el editor numera desde ahí, como el PDF. */
+  notasAntes?: number
+  /** Las fuentes del expediente: el diálogo de la nota al pie las ofrece en APA 7 para no teclearlas (2026-12-03). */
+  fuentes?: Fuente[]
+  /** En qué bloque del texto está el cursor (-1 si en ninguno): lo usa el panel del sustento (2026-12-02). */
+  alMoverCursor?: (bloque: number) => void
   /** La página recibe cómo vaciar lo pendiente antes de cambiar de parte o salir. */
   registrar: (v: Vaciado | null) => void
+  /** Y cómo leer lo que hay escrito AHORA, sin guardar nada: lo pide «De qué habla esta parte», que si no
+   *  analizaría lo último guardado y quien acaba de escribir un párrafo no lo vería. */
+  registrarTexto?: (leer: (() => unknown) | null) => void
   /** Separador del número del artículo y la disposición («.-»), de la ficha. */
   separador?: string
   /** Escritorio (tres columnas): barra quieta y solo el texto se desplaza dentro del recuadro. */
@@ -259,6 +329,8 @@ function EditorParte({
     // Solo lo que cambia el TEXTO: setEditable también emite «update» (sin
     // cambio) y abrir una parte parecía escribir en ella.
     onUpdate: ({ editor: e, transaction }) => { if (transaction.docChanged) marcarEscrito(e.getJSON()) },
+    onSelectionUpdate: ({ editor: e }) => alMoverCursor?.(bloqueDelCursor(e)),
+    onCreate: ({ editor: e }) => alMoverCursor?.(bloqueDelCursor(e)),
   })
   useAvisoReferencias(editor, `pl:${pid}`, s.clave)
   // Al cambiar de parte o recibir una versión nueva AJENA, cargarla (sin
@@ -350,7 +422,7 @@ function EditorParte({
     const tarea = (async () => {
       setEstadoGuardado({ t: 'guardando' })
       try {
-        const r = await api<{ version: number }>(`/api/proyectos/${pid}/secciones/${clave}`, {
+        const r = await api<{ version: number; citas_sin_fuente?: string[] }>(`/api/proyectos/${pid}/secciones/${clave}`, {
           method: 'PUT',
           body: JSON.stringify({ contenido: editor.getJSON(), version_base: base.current, nota: auto ? '' : nota, auto }),
         })
@@ -367,6 +439,11 @@ function EditorParte({
         if (!auto) {
           setNota('')
           alAvisar('success', `Guardado: «${s.titulo}» v${r.version}.`)
+          // El texto y el expediente eran dos almacenes sin contrato: esta parte podía citar diez
+          // proyectos de ley sin que ninguno tuviera fila en «Fuentes y archivos». Se avisa y no se
+          // corrige nada; en el guardado automático no, que sería una lata.
+          const sinFuente = r.citas_sin_fuente ?? []
+          if (sinFuente.length) alAvisar('info', `Esta parte cita ${sinFuente.join(', ')} y no está en «Fuentes y archivos».`)
         }
         alGuardar()
         // Como en los documentos: guardar refresca la vista previa (la
@@ -420,6 +497,11 @@ function EditorParte({
     })
   })
   useEffect(() => () => window.clearTimeout(temporizador.current), [])
+  // Leer lo escrito no guarda nada: es `getJSON()`, no un PUT.
+  useEffect(() => {
+    registrarTexto?.(editor ? () => editor.getJSON() : null)
+    return () => registrarTexto?.(null)
+  }, [editor, registrarTexto])
 
   return (
     <Box sx={enPanel ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } : undefined}>
@@ -429,12 +511,14 @@ function EditorParte({
           ...(enPanel ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, p: 0, overflow: 'hidden' } : {}),
           bgcolor: editable ? 'background.paper' : PALETA.superficieTenue,
           ...estiloContenido,
-          '& .ProseMirror': { outline: 'none', minHeight: 240, fontSize: 14.5, lineHeight: 1.55 },
+          // Las notas siguen la numeración del PDF: esta parte empieza donde terminó la anterior (2026-12-03).
+          counterReset: `nota ${notasAntes}`,
+          '& .ProseMirror': { outline: 'none', minHeight: 240, fontSize: 14, lineHeight: 1.55 },
           '& .ProseMirror p': { my: 0.75 },
-          '& .ProseMirror h3': { fontSize: 15, fontWeight: 700, mt: 1.5, mb: 0.5 },
+          '& .ProseMirror h3': { fontSize: 16, fontWeight: 700, mt: 1.5, mb: 0.5 },
           // Niveles de agrupación (Libro, Sección, Título, Capítulo…):
           // centrados, como en el PDF (estructuraLey.ts).
-          '& .ProseMirror h2': { fontSize: 14.5, fontWeight: 700, textAlign: 'center', mt: 2, mb: 0.25 },
+          '& .ProseMirror h2': { fontSize: 14, fontWeight: 700, textAlign: 'center', mt: 2, mb: 0.25 },
           // Texto citado de otra norma: sangrado, como sale en el PDF.
           '& .ProseMirror blockquote': { ml: 4, pl: 1.5, my: 1, borderLeft: '3px solid', borderColor: 'divider', color: 'text.secondary' },
         }}
@@ -452,9 +536,11 @@ function EditorParte({
             titulo="Título de artículo, disposición o apartado"
             // Fija arriba al bajar por el texto, sin perder el marco del recuadro.
             sx={enPanel ? barraPanel : barraFija(true)}
+            fuentesDeNota={() => fuentesDeLaNota(editor, fuentes, s.clave)}
             extras={<>
             <MenuEstructura editor={editor} clave={s.clave} separador={separador} alAvisar={(t, x) => alAvisar(t, x)} />
             <BotonFotografia editor={editor} pid={pid} alAvisar={alAvisar} />
+            <BotonGrafico editor={editor} alAvisar={alAvisar} />
             <Tooltip title="Cita de otra norma; sale sangrada en el PDF.">
               <Button
                 size="small"
@@ -494,7 +580,7 @@ function EditorParte({
           />
         )}
         {enPanel ? (
-          <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 2, py: 1.5 }}><EditorContent editor={editor} /></Box>
+          <Desplazable sx={{ flex: 1 }} sxContenido={{ px: 2, py: 1.5 }}><EditorContent editor={editor} /></Desplazable>
         ) : (
           <EditorContent editor={editor} />
         )}
@@ -528,6 +614,15 @@ export default function Proyecto() {
   // 2026-10-01: «esa barrita no debe ocultarse… solo el texto debe scrollar»).
   const tresColumnas = useMediaQuery(tema.breakpoints.up('lg'))
   const [panel, setPanel] = useState<'partes' | 'redactar' | 'pdf'>('redactar')
+  const [ordenPartes, setOrdenPartes] = useState<OrdenPartes>(leerOrdenPartes)
+  // La tercera columna: el PDF o el sustento de lo que se está leyendo (2026-12-02). Es estado aparte del `modo` del
+  // visor: componer la vista previa cambia `modo`, y no debe arrancarle el sustento a quien lo está mostrando.
+  const [panelDerecho, setPanelDerecho] = useState<'pdf' | 'sustento'>('pdf')
+  /** En qué bloque del texto está el cursor: el panel del sustento sigue al cursor. */
+  const [bloqueCursor, setBloqueCursor] = useState(-1)
+  // Al cambiar de parte, el cursor vuelve a «en ninguno»: el editor por turnos no se vuelve a montar, así que el
+  // bloque de la parte anterior se quedaba puesto hasta que alguien tocaba el texto.
+  useEffect(() => { setBloqueCursor(-1) }, [sel])
   const setSel = useCallback((v: string | ((x: string) => string)) => {
     setSelBase(v)
     if (typeof v === 'string') setPanel('redactar')
@@ -557,6 +652,10 @@ export default function Proyecto() {
   // Desde un aviso: «?ir=parte:fundamentos», «?ir=tarea:12»… lleva directo al trabajo.
   const [buscar, setBuscar] = useSearchParams()
   const [resaltar, setResaltar] = useState('')
+  const enTaller = buscar.get('taller') === '1'
+  // Dentro del Taller la página es la herramienta de UN paso (2026-11-29): «en=documento» es el PDF del proyecto; lo
+  // demás, el editor. Lo que no es de ese paso (eliminar, OpenProject, generar el PDF desde el editor) no se ofrece.
+  const enDocumento = enTaller && buscar.get('en') === 'documento'
   // Si el servidor de edición simultánea falla al abrir, esta pestaña trabaja
   // por turnos (con candado) hasta que se pida reintentar.
   const [sinColab, setSinColab] = useState('')
@@ -566,6 +665,11 @@ export default function Proyecto() {
   const vaciado = useRef<Vaciado | null>(null)
   const registrarVaciado = useCallback((v: Vaciado | null) => { vaciado.current = v }, [])
   const vaciar = useCallback(async () => (await vaciado.current?.vaciar()) ?? true, [])
+  // «De qué habla esta parte» (componentes/AnalisisTexto): el editor activo —por turnos o compartido— deja
+  // aquí cómo leer lo que hay escrito ahora; el contenido se fija al abrir, para no recontar en cada tecla.
+  const textoVivo = useRef<(() => unknown) | null>(null)
+  const registrarTexto = useCallback((leer: (() => unknown) | null) => { textoVivo.current = leer }, [])
+  const [analisis, setAnalisis] = useState<unknown | null>(null)
 
   // Modalidad al entrar (2026-10-19): formulario o Formato Word según la preferencia de la cuenta
   // (`?modalidad=` y `?ir=` mandan); sin preferencia, se pregunta. En Word se redirige.
@@ -757,18 +861,21 @@ export default function Proyecto() {
   // Vista previa (como en los documentos): compila el proyecto tal como va,
   // con la parte que se escribe aunque no esté guardada; no crea versión.
   const compilando = useRef(false)
-  const previsualizar = useCallback(async (contenido: object | null, auto = false) => {
+  // `forzar`: «Recompilar ahora» del panel. Sin él, el servidor solo vuelve a
+  // compilar si cambió lo que se le da al compilador (servicios/vista_previa.py):
+  // abrir, mirar o pasar de una parte a otra sirven el PDF que ya está.
+  const previsualizar = useCallback(async (contenido: object | null, auto = false, forzar = false) => {
     // Un doble clic no lanza dos compilaciones sobre la misma carpeta.
     if (compilando.current) return
     compilando.current = true
     setPrevisualizando(true)
     try {
-      const r = await api<{ paginas: number; avisos: string[]; marca: number }>(`/api/proyectos/${pid}/vista-previa`, {
+      const r = await api<{ paginas: number; avisos: string[]; marca: number; compilado?: boolean; generado_en?: string }>(`/api/proyectos/${pid}/vista-previa`, {
         method: 'POST',
-        body: JSON.stringify({ clave: contenido ? escribiendo || (compartido ? sel : '') : '', contenido }),
+        body: JSON.stringify({ clave: contenido ? escribiendo || (compartido ? sel : '') : '', contenido, forzar }),
       })
       setAvisosTL(sinRepetirGuia(r.avisos))
-      setVisor({ ruta: `/api/proyectos/${pid}/vista-previa`, version: r.marca, titulo: `${r.paginas} págs.${contenido ? ' · con cambios sin guardar' : ''}` })
+      setVisor({ ruta: `/api/proyectos/${pid}/vista-previa`, version: r.marca, titulo: `${r.paginas} págs.${selloDelPdf(r.generado_en)}${contenido ? ' · con cambios sin guardar' : ''}` })
       // La que se compone sola al entrar no quita la pestaña que la persona
       // haya elegido mientras tanto (el firmado, el generado).
       if (!auto) {
@@ -795,10 +902,10 @@ export default function Proyecto() {
   // El PDF es un PRODUCTO de las partes (latex/proyecto_ley.py): cada
   // generación es una versión nueva, nunca reemplaza a la anterior. Se ve a
   // la derecha, dentro del sistema.
-  const generar = async () => {
+  const generar = async (forzar = false) => {
     setGenerando(true)
     try {
-      const r = await api<{ id: number; version: number; paginas: number; avisos: string[] }>(`/api/proyectos/${pid}/generar`, { method: 'POST' })
+      const r = await api<{ id: number; version: number; paginas: number; avisos: string[] }>(`/api/proyectos/${pid}/generar`, { method: 'POST', body: JSON.stringify({ forzar }) })
       setAvisosTL(sinRepetirGuia(r.avisos))
       avisar('success', `PDF generado v${r.version} (${r.paginas} págs.).`)
       cargar()
@@ -806,6 +913,13 @@ export default function Proyecto() {
       setPestana('texto')
       setPanel('pdf')
     } catch (e) {
+      // Quedan textos [entre corchetes] (PL-06): el PDF que se firma no los lleva sin decirlo.
+      const d = e instanceof ErrorApi && e.estado === 409 ? (e.detalle as { codigo?: string; mensaje?: string } | null) : null
+      if (d?.codigo === 'texto_incompleto') {
+        setGenerando(false)
+        if (await confirmar(`${d.mensaje ?? 'Quedan textos por completar.'} El PDF los imprimirá tal cual.`, { titulo: 'Textos por completar', aceptar: 'Generar igual' })) await generar(true)
+        return
+      }
       avisar('error', e instanceof Error ? e.message : 'No se pudo generar el PDF.')
     } finally {
       setGenerando(false)
@@ -824,6 +938,8 @@ export default function Proyecto() {
       setResaltar(`${tipo}-${valor}`)
     } else if (tipo === 'conversacion') setPestana('conversacion')
     else if (tipo === 'resumen') setPestana('resumen')
+    // Desde el banco del Taller (2026-11-29): la herramienta de un paso abre su pestaña exacta.
+    else if (tipo === 'texto' || tipo === 'fases' || tipo === 'fuentes') setPestana(tipo)
     const resto = new URLSearchParams(buscar)
     resto.delete('ir')
     setBuscar(resto, { replace: true })
@@ -912,42 +1028,30 @@ export default function Proyecto() {
     alVerTramite: () => setPestana('fases'),
   }
   // En modo compacto, cada columna del Texto se muestra solo en su panel.
-  const enPanel = (x: typeof panel) => (compacta && panel !== x ? { display: 'none' } : {})
+  // «El documento» del Taller es solo el PDF: ni las partes ni el editor, que son de otro paso.
+  const enPanel = (x: typeof panel) => (enDocumento ? (x !== 'pdf' ? { display: 'none' } : {}) : compacta && panel !== x ? { display: 'none' } : {})
 
-  return (
-    <ProveedorSala sala={sala}>
-    <Marco
-      modulo="proyectos"
-      titulo={`${p.codigo} · ${p.titulo}`}
-      volver="/proyectos"
-      sinBarraInferior
-      fondo={PALETA.fondo}
-      equipo={<EquipoEnLinea equipoExterno={equipo} />}
-      opciones={opciones}
-    >
+  // LAS PARTES EN DOS ÓRDENES (2026-12-02, §9.6 de ../qillqa/docs/plataforma/propuesta-taller-de-produccion.md): el de
+  // ESCRITURA, que es el que sigue la mano (el articulado primero, el preliminar después, las complementarias cuando
+  // hay artículos que citar y la exposición al final, porque describe la fórmula ya escrita), y el de IMPRESIÓN, que
+  // fija la técnica legislativa y manda en el PDF. Esto es solo cómo se LEE la lista: el PDF sale siempre en el de
+  // impresión, que vive en el backend (`qillqasqa/servicios/proyectos_plantillas.py`).
+  const tramosDePartes: { clave: string; nombre: string; porque?: string; heredado?: boolean; partes: Seccion[] }[] =
+    ordenPartes === 'escritura'
+      ? enOrdenDeEscritura(p.secciones)
+      : Object.entries(p.grupos).map(([g, nombre]) => ({ clave: g, nombre, partes: p.secciones.filter((x) => x.grupo === g) }))
+  // Por dónde empezar, o por dónde sigue: la primera parte vacía en orden de escritura, sin contar lo que traen los
+  // pasos anteriores del camino (eso se lee, no se escribe aquí).
+  const empezarPor = porDondeEmpezar(p.secciones)
+  const nadaEscrito = !p.secciones.some((x) => x.palabras > 0)
+  // Qué alimenta a la parte que se escribe y a qué alimenta ella (§9.6, tabla de dependencias).
+  const dep = dependenciasDe(p.secciones, s?.clave ?? '')
 
-      {/* Cabecera: estado y avance a la izquierda; la acción principal a la derecha. */}
-      <Box sx={{ bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider', px: { xs: 2, md: 3 } }}>
-        {compacta ? (
-          // Celular y tableta (revisión 9.7): una fila con el avance y la acción del
-          // paso; lo demás en el menú ⋮.
-          <CabeceraCompacta
-            p={p}
-            manejos={manejosPaso}
-            generando={generando}
-            alGenerar={() => void generar()}
-            alColaborar={(v) => void accion('', { colaboracion: v }, 'PATCH', v ? 'Edición simultánea encendida.' : 'Edición simultánea apagada.')}
-            alCargarWord={() => abrirWord.current?.()}
-            alEliminar={() => setConfirmarEliminar(true)}
-          />
-        ) : (<>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 2 }, flexWrap: 'wrap', py: 1.25 }}>
-          <Chip size="small" color="primary" label={ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado} />
-          {p.numero_oficial && <Typography variant="body2" sx={{ fontWeight: 600 }}>Proyecto de Ley N.º {p.numero_oficial}</Typography>}
-          <Avance etiqueta="Partes aprobadas" hechas={a.partes_aprobadas} total={a.partes_total} />
-          <Avance etiqueta="Fases" hechas={a.fases_hechas} total={a.fases_total} />
-          {/* 2026-10-06: sin «N tareas abiertas»; duplicaba el contador de la pestaña «Fases y tareas». */}
-          <Box sx={{ flex: 1 }} />
+  // Las acciones del texto (edición simultánea, cargar desde Word, generar el PDF). Dentro del Taller suben a la barra
+  // de arriba de la ventana —`acciones` del marco, que las pinta donde la pantalla anfitriona ofrezca (2026-11-30,
+  // Edison: «podemos subir a este espacio en vez de que esté abajo»)—; fuera, van en la cabecera de la página.
+  const controlesDelTexto = (
+    <>
           {/* Edición simultánea: a la vista, y diciendo su estado con palabras (sin servidor, sola, no se ofrece). */}
           {hayColaboracion() && <Tooltip title={p.colaboracion
             ? 'Escriben varias personas a la vez. Guarde versión antes de apagar.'
@@ -961,41 +1065,105 @@ export default function Proyecto() {
               </Typography>
             </Box>
           </Tooltip>}
+          {!enDocumento && <CargarWord pid={pid} deshabilitado={esInvitado()} alTerminar={() => { setAvisosTL([]); cargar() }} alAvisar={avisar} />}
+          {(!enTaller || enDocumento) && <Tooltip title="Genera una versión nueva del PDF.">
+            <span>
+              {/* Relleno solo cuando generar el PDF es el paso pendiente (ese paso no trae botón propio en escritorio); el
+                  resto del tiempo se delinea y la acción rellena es la de la pestaña (Von Restorff, 2026-11-14: había tres). */}
+              <Button size="small" variant={pasoActual(p) === 3 ? 'contained' : 'outlined'} startIcon={<PictureAsPdfIcon />} onClick={() => void generar()} disabled={generando}>
+                {generando ? 'Generando…' : 'Generar PDF'}
+              </Button>
+            </span>
+          </Tooltip>}
+    </>
+  )
+
+  return (
+    <ProveedorSala sala={sala}>
+    <Marco
+      modulo="proyectos"
+      titulo={`${p.codigo} · ${p.titulo}`}
+      volver="/proyectos"
+      sinBarraInferior
+      fondo={PALETA.fondo}
+      equipo={<EquipoEnLinea equipoExterno={equipo} />}
+      opciones={opciones}
+      acciones={enTaller && !compacta && pestana === 'texto' ? controlesDelTexto : undefined}
+    >
+      {/* Lo que la última vista previa observó, para la compañera del anfitrión (2026-11-24). */}
+      <AnunciarContexto
+        clave={`proyecto:${pid}`}
+        titulo={p.codigo}
+        notas={avisosTL.length ? [{ id: `proyecto:${pid}:tecnica`, texto: avisosTL.length === 1 ? avisosTL[0] : `${avisosTL.length} avisos de técnica legislativa`, alAbrir: () => { setPestana('texto'); window.scrollTo({ top: 0, behavior: 'smooth' }) } }] : []}
+        herramientas={[]}
+      />
+
+      {/* Cabecera: estado y avance a la izquierda; la acción principal a la derecha. Dentro del Taller («?taller=1»)
+          esta página es una sola herramienta: el estado, el avance y el siguiente paso ya los dice el camino, así que
+          solo quedan las acciones del texto (edición simultánea, Word, PDF), y solo en la pestaña del texto. */}
+      {/* En el Taller esta franja ya no lleva los controles (subieron a la barra de la ventana): queda para el aviso de
+          técnica legislativa y para la cabecera compacta del celular. */}
+      <Box sx={{ bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider', px: { xs: 2, md: 3 },
+        display: (enTaller && pestana !== 'texto') || (enTaller && !compacta) ? 'none' : 'block' }}>
+        {compacta ? (
+          // Celular y tableta (revisión 9.7): una fila con el avance y la acción del
+          // paso; lo demás en el menú ⋮.
+          <CabeceraCompacta
+            p={enTaller ? { ...p, puede_eliminar: false } : p}
+            enTaller={enTaller} conPdf={!enTaller || enDocumento}
+            manejos={manejosPaso}
+            generando={generando}
+            alGenerar={() => void generar()}
+            alColaborar={(v) => void accion('', { colaboracion: v }, 'PATCH', v ? 'Edición simultánea encendida.' : 'Edición simultánea apagada.')}
+            alCargarWord={() => abrirWord.current?.()}
+            alEliminar={() => setConfirmarEliminar(true)}
+          />
+        ) : (<>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 2 }, flexWrap: 'wrap', py: 1.25 }}>
+          {!enTaller && <Chip size="small" color="primary" label={ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado} />}
+          {!enTaller && p.numero_oficial && (p.congreso?.ruta ? (
+            <Tooltip title={`En el Congreso: ${p.congreso.estado || 'sin estado'}. Abrir en Yachay`}>
+              <Typography component="button" type="button" variant="body2" onClick={() => navegar(p.congreso!.ruta)}
+                sx={{ fontWeight: 600, p: 0, border: 0, bgcolor: 'transparent', color: 'inherit', cursor: 'pointer', font: 'inherit',
+                  textDecoration: 'underline', textDecorationColor: 'rgba(0,0,0,0.3)', textUnderlineOffset: 3 }}>
+                Proyecto de Ley N.º {p.numero_oficial}
+              </Typography>
+            </Tooltip>
+          ) : <Typography variant="body2" sx={{ fontWeight: 600 }}>Proyecto de Ley N.º {p.numero_oficial}</Typography>)}
+          {!enTaller && p.idea && <VieneDeLaIdea idea={p.idea} />}
+          {!enTaller && a.partes_en_uso !== undefined && <Avance etiqueta="Partes escritas" hechas={a.partes_escritas ?? 0} total={a.partes_en_uso} />}
+          {!enTaller && <Avance etiqueta="Obligatorias aprobadas" hechas={a.partes_aprobadas} total={a.partes_total} />}
+          {!enTaller && <Avance etiqueta="Fases" hechas={a.fases_hechas} total={a.fases_total} />}
+          {/* 2026-10-06: sin «N tareas abiertas»; duplicaba el contador de la pestaña «Fases y tareas». */}
+          <Box sx={{ flex: 1 }} />
           {/* 2026-10-06: sin chip «Firmado / Firmado desactualizado»; duplicaba el ⚠ del visor y el paso 5. */}
-          {p.puede_eliminar && (
+          {p.puede_eliminar && !enTaller && (
             <Tooltip title={p.estado === 'idea' || p.estado === 'en_elaboracion' ? 'Eliminar proyecto (se conservan versiones y archivos)' : 'Eliminar este proyecto (solo el administrador, fuera de borrador)'}>
               <IconButton size="small" color="error" onClick={() => setConfirmarEliminar(true)} aria-label="Eliminar proyecto"><DeleteOutlineIcon fontSize="small" /></IconButton>
             </Tooltip>
           )}
-          <BotonOpenProject clave={`qillqa:pl:${pid}`} compacto />
-          <CargarWord pid={pid} deshabilitado={esInvitado()} alTerminar={() => { setAvisosTL([]); cargar() }} alAvisar={avisar} />
-          <Tooltip title="Genera una versión nueva del PDF.">
-            <span>
-              <Button size="small" variant="contained" startIcon={<PictureAsPdfIcon />} onClick={() => void generar()} disabled={generando}>
-                {generando ? 'Generando…' : 'Generar PDF'}
-              </Button>
-            </span>
-          </Tooltip>
+          {!enTaller && <BotonOpenProject clave={`qillqa:pl:${pid}`} compacto />}
+          {!enTaller && controlesDelTexto}
         </Box>
-        <SiguientePaso p={p} {...manejosPaso} />
+        {!enTaller && <SiguientePaso p={p} {...manejosPaso} />}
         </>)}
         {/* En el celular «Cargar desde Word» no tiene botón: lo abre el menú ⋮. */}
         {compacta && <CargarWord pid={pid} abrirRef={abrirWord} alTerminar={() => { setAvisosTL([]); cargar() }} alAvisar={avisar} />}
-        {avisosTL.length > 0 && (
-          <Alert severity="info" onClose={() => setAvisosTL([])} sx={{ mb: 1.25, py: 0 }}>
-            <b>Técnica legislativa:</b> {avisosTL.join(' · ')}
-          </Alert>
-        )}
       </Box>
 
       <Box sx={{ flex: 1, p: { xs: 1.25, md: 2.5 }, maxWidth: pestana === 'texto' ? 'none' : 1320, width: '100%', mx: 'auto' }}>
+        {/* La ruta del proyecto (T1 del Taller, 2026-11-28): dónde va y qué falta para cerrar la fase en curso.
+            Se ve en todas las pestañas; sin Yachay montado no se dibuja. Dentro del Taller («?taller=1») el camino ya
+            está a la vista arriba y aquí no se repite. */}
+        {!enTaller && <RutaDelProyecto pid={p.id} version={p.fases.map((f) => `${f.id}:${f.estado}`).join('|')}
+          alVerFase={() => setPestana('fases')} />}
         {/* ------------------------------ TEXTO ------------------------------ */}
         {/* Partes | editor | PDF. En pantallas angostas el PDF baja debajo. */}
         {pestana === 'texto' && s && (
           <>
-          {compacta && (
+          {compacta && !enDocumento && (
             <Box sx={{ position: 'sticky', top: 0, zIndex: 5, mx: -1.25, mt: -1.25, mb: 1.25, px: 1.25, py: 0.75, bgcolor: PALETA.fondo, borderBottom: '1px solid', borderColor: 'divider' }}>
-              <ToggleButtonGroup fullWidth size="small" exclusive value={panel} onChange={(_, v) => v && setPanel(v)} sx={{ bgcolor: 'background.paper', '& .MuiToggleButton-root': { textTransform: 'none', fontSize: 13.5, py: 0.6, gap: 0.5 } }}>
+              <ToggleButtonGroup fullWidth size="small" exclusive value={panel} onChange={(_, v) => v && setPanel(v)} sx={{ bgcolor: 'background.paper', '& .MuiToggleButton-root': { textTransform: 'none', fontSize: 14, py: 0.6, gap: 0.5 } }}>
                 <ToggleButton value="partes">Partes</ToggleButton>
                 <ToggleButton value="redactar" sx={{ minWidth: 0 }}><Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.titulo}</Box></ToggleButton>
                 <ToggleButton value="pdf">PDF</ToggleButton>
@@ -1004,7 +1172,9 @@ export default function Proyecto() {
           )}
           {/* --alto-fijo: lo que ocupa el conmutador pegado arriba; la barra de
               formato se pega justo debajo de él en vez de taparlo. */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '250px minmax(0, 1.1fr) minmax(0, 1fr)' }, gap: 2, alignItems: 'start', '--alto-fijo': compacta ? '48px' : '0px' }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: enDocumento ? '1fr' : { xs: '1fr', lg: '250px minmax(0, 1.1fr) minmax(0, 1fr)' }, gap: 2, alignItems: 'start', '--alto-fijo': compacta ? '48px' : '0px',
+            // «El documento» del Taller: solo la columna del PDF (la última). Con !important: el editor fija su propio display.
+            ...(enDocumento ? { '& > :not(:last-child)': { display: 'none !important' } } : {}) }}>
             {/* Columna 1: las partes del proyecto */}
             <Tarjeta sx={{ position: { lg: 'sticky' }, top: { lg: 12 }, height: { lg: ALTO_COLUMNA }, display: 'flex', flexDirection: 'column', ...enPanel('partes') }} sinRelleno>
               <Box sx={{ px: 1.75, pt: 1.5, pb: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
@@ -1018,14 +1188,31 @@ export default function Proyecto() {
                 <Button size="small" variant="outlined" onClick={() => navegar(`/proyectos/${p.id}/word`)} sx={{ whiteSpace: 'nowrap', py: 0.25 }}>Formato Word</Button>
                 {/* 2026-10-06: sin «x de y obligatorias aprobadas»; duplicaba el avance de la cabecera. */}
               </Box>
-              <Box sx={{ overflowY: 'auto', px: 0.75, pb: 1, flex: 1 }}>
-                {Object.entries(p.grupos).map(([g, nombreGrupo]) => (
-                  <Box key={g} sx={{ mt: 1 }}>
-                    <Typography sx={{ px: 1, fontSize: 11, fontWeight: 700, letterSpacing: 0.6, color: 'text.secondary', textTransform: 'uppercase' }}>{nombreGrupo}</Typography>
-                    {p.secciones.filter((x) => x.grupo === g).map((x) => {
+              {/* En qué orden se lee la lista (2026-12-02, §9.6). No cambia el PDF: el orden de impresión lo fija la
+                  técnica legislativa y lo guarda el proyecto. */}
+              <Box sx={{ px: 1.75, pb: 0.75, display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>Orden:</Typography>
+                <ToggleButtonGroup size="small" exclusive value={ordenPartes}
+                  onChange={(_, v: OrdenPartes | null) => { if (v) { setOrdenPartes(v); try { localStorage.setItem(CLAVE_ORDEN_PARTES, v) } catch { /* sin almacenamiento */ } } }}
+                  sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.1, px: 1.25, fontSize: 12.5, minHeight: { xs: 44, lg: 26 } } }}>
+                  <ToggleButton value="escritura" title="Cómo se escribe: el articulado primero y la exposición al final, que describe la fórmula ya escrita">Escritura</ToggleButton>
+                  <ToggleButton value="impresion" title="Cómo sale el PDF: el orden que fija la técnica legislativa (art. 106 del Reglamento)">Impresión</ToggleButton>
+                </ToggleButtonGroup>
+              </Box>
+              <Desplazable sx={{ flex: 1 }} sxContenido={{ px: 0.75, pb: 1 }}>
+                {tramosDePartes.map((tramo) => (
+                  <Box key={tramo.clave} sx={{ mt: 1 }}>
+                    <Typography sx={{ px: 1, fontSize: 11, fontWeight: 700, letterSpacing: 0.6, color: 'text.secondary', textTransform: 'uppercase' }}>{tramo.nombre}</Typography>
+                    {/* Por qué el tramo va aquí: es lo que contesta «no sé por dónde comenzar». */}
+                    {tramo.porque && <Typography sx={{ px: 1, pb: 0.25, fontSize: 11.5, lineHeight: 1.35, color: 'text.disabled' }}>{tramo.porque}</Typography>}
+                    {tramo.partes.map((x) => {
                       const otros = aqui(x.clave)
                       const vacia = !x.palabras
-                      const movible = !esInvitado() && !x.fija && x.clave !== 'titulo' && !compacta
+                      // Arrastrar reordena el PDF: solo tiene sentido viendo el orden de impresión.
+                      const movible = !esInvitado() && !x.fija && x.clave !== 'titulo' && !compacta && ordenPartes === 'impresion'
+                      // Lo que la alimenta y sigue vacío: conviene escribirlo antes (§9.6).
+                      const antes = ordenPartes === 'escritura' && vacia ? faltanAntes(p.secciones, x.clave) : []
+                      const empiezaAqui = ordenPartes === 'escritura' && empezarPor?.clave === x.clave
                       return (
                         <Box key={x.clave} onClick={() => void elegirParte(x.clave)} role="button" aria-current={x.clave === sel}
                           draggable={movible}
@@ -1037,9 +1224,18 @@ export default function Proyecto() {
                           sx={{ px: 1, py: 0.6, mt: 0.25, borderRadius: 1.5, cursor: movible ? 'grab' : 'pointer', bgcolor: x.clave === sel ? PALETA.veloMedio : 'transparent', '&:hover': { bgcolor: x.clave === sel ? PALETA.veloFuerte : 'action.hover' }, opacity: arrastrando === x.clave ? 0.4 : 1, boxShadow: sobre === x.clave ? `inset 0 2px 0 ${PALETA.primario}` : 'none', '&:hover .opciones-parte': { opacity: 1 } }}>
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
                             <Tooltip title={ETIQUETA_SECCION[x.estado]?.t ?? x.estado}>
-                              <Box sx={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, bgcolor: COLOR_SECCION[x.estado] ?? 'text.disabled', opacity: vacia && !x.obligatoria ? 0.35 : 1 }} />
+                              <Box sx={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, bgcolor: COLOR_SECCION[x.estado] ?? 'text.disabled', opacity: (vacia && !x.obligatoria) || x.apagada ? 0.35 : 1 }} />
                             </Tooltip>
-                            <Typography sx={{ fontSize: 13.5, flex: 1, lineHeight: 1.3, fontWeight: x.clave === sel ? 650 : 400, color: vacia && !x.obligatoria ? 'text.disabled' : 'text.primary' }}>{x.titulo}</Typography>
+                            <Typography sx={{ fontSize: 14, flex: 1, lineHeight: 1.3, fontWeight: x.clave === sel ? 600 : 400, color: (vacia && !x.obligatoria) || x.apagada ? 'text.disabled' : 'text.primary' }}>{x.titulo}</Typography>
+                            {/* Apagada: el tono lo dice de un vistazo y la etiqueta, qué significa. Sin color de
+                                alarma, igual que «empiece aquí»: no es un error, es una decisión del autor. */}
+                            {x.apagada && (
+                              <Box component="span" title="Apagada: conserva su texto y su historia; no sale en el PDF ni en el Word"
+                                sx={{ px: 0.5, py: '1px', border: '1px solid', borderColor: 'divider', borderRadius: 1, flexShrink: 0,
+                                  fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: 'text.disabled', lineHeight: 1.5 }}>
+                                no se imprime
+                              </Box>
+                            )}
                             {x.sin_versionar && (
                               <Tooltip title={`Texto escrito en compartido que aún no es versión${x.borrador_por ? ` (último: ${x.borrador_por}, ${fecha(x.borrador_en)})` : ''}`}>
                                 <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main', flexShrink: 0 }} />
@@ -1055,30 +1251,43 @@ export default function Proyecto() {
                                 <Avatar sx={{ width: 18, height: 18, fontSize: 9, bgcolor: PALETA.superficieMedia, color: 'primary.main' }}>{iniciales(o.nombre)}</Avatar>
                               </Tooltip>
                             ))}
+                            {/* Por dónde empezar o seguir: contorno y etiqueta en tinta, sin color de alarma. */}
+                            {empiezaAqui && (
+                              <Box component="span" sx={{ px: 0.5, py: '1px', border: '1px solid', borderColor: PALETA.bordeFuerte, borderRadius: 1, flexShrink: 0,
+                                fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: 'text.primary', lineHeight: 1.5 }}>
+                                {nadaEscrito ? 'empiece aquí' : 'sigue aquí'}
+                              </Box>
+                            )}
                             {!esInvitado() && (
-                              <IconButton size="small" className="opciones-parte" aria-label={`Opciones de ${x.titulo}`} onClick={(e) => { e.stopPropagation(); setMenuParte({ ancla: e.currentTarget, s: x }) }} sx={{ p: 0.25, mr: -0.5, opacity: { xs: 1, lg: x.clave === sel ? 1 : 0 } }}>
+                              <IconButton size="small" className="opciones-parte" aria-label={`Opciones de ${x.titulo}`} onClick={(e) => { e.stopPropagation(); setMenuParte({ ancla: e.currentTarget, s: x }) }} sx={{ p: 0.25, mr: -0.5, opacity: { xs: 1, lg: x.clave === sel ? 1 : 0 }, '@media (hover: none)': { opacity: 1 } }}>
                                 <MoreVertIcon sx={{ fontSize: 16 }} />
                               </IconButton>
                             )}
                           </Box>
-                          <Typography sx={{ pl: 2, fontSize: 11.5, color: 'text.secondary' }} noWrap>
+                          <Typography sx={{ pl: 2, fontSize: 12, color: 'text.secondary' }} noWrap>
                             {x.palabras ? `${x.palabras} palabras` : x.obligatoria ? 'por escribir' : 'opcional'}{x.responsable ? ` · ${x.responsable.split(' ')[0]}` : ''}
                           </Typography>
+                          {antes.length > 0 && (
+                            <Typography sx={{ pl: 2, fontSize: 12, lineHeight: 1.3, color: 'text.disabled' }} noWrap
+                              title={`La alimenta, y todavía está vacía: ${antes.map((y) => y.titulo).join(' · ')}`}>
+                              antes, {antes.map((y) => y.titulo).join(' · ')}
+                            </Typography>
+                          )}
                         </Box>
                       )
                     })}
                   </Box>
                 ))}
-              </Box>
-              {menuParte && <MenuAnidado ancla={menuParte.ancla} items={edicionPartes.menuDe(menuParte.s)} alCerrar={() => setMenuParte(null)} />}
+              </Desplazable>
+              {menuParte && <MenuAnidado ancla={menuParte.ancla} items={edicionPartes.menuDe(menuParte.s, { sinMover: ordenPartes === 'escritura' })} alCerrar={() => setMenuParte(null)} />}
               {edicionPartes.elementos}
             </Tarjeta>
 
             {/* Columna 2: la parte elegida */}
-            <Tarjeta sx={{ minWidth: 0, ...enPanel('redactar'), ...(tresColumnas ? { position: 'sticky', top: 12, height: ALTO_COLUMNA, display: 'flex', flexDirection: 'column' } : {}) }}>
+            <Tarjeta sx={{ minWidth: 0, ...enPanel('redactar'), ...(tresColumnas ? { position: 'sticky', top: 'calc(var(--marco-alto, 0px) + 12px)', height: ALTO_COLUMNA, display: 'flex', flexDirection: 'column' } : {}) }}>
               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, mb: 0.5, flexWrap: 'wrap' }}>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography sx={{ fontSize: 18, fontWeight: 650, lineHeight: 1.25 }}>
+                  <Typography sx={{ fontSize: 20, fontWeight: 600, lineHeight: 1.25 }}>
                     {s.titulo}
                     {s.clave !== 'titulo' && !esInvitado() && (
                       <Tooltip title="Renombrar la parte (así sale en el PDF).">
@@ -1094,8 +1303,20 @@ export default function Proyecto() {
                   <Typography variant="caption" color="text.secondary">
                     {ETIQUETA_SECCION[s.estado]?.t ?? s.estado} · v{s.version}
                     {s.actualizado_por ? ` · último cambio de ${s.actualizado_por}, ${fecha(s.actualizado_en)}` : ' · sin cambios todavía'}
+                    {s.por_revisar && (
+                      <Box component="span" sx={{ color: 'text.primary' }}> · por revisar: la fórmula legal cambió después</Box>)}
                   </Typography>
                 </Box>
+                {/* De qué habla esta parte: la nube de palabras y las demás herramientas de análisis. En el
+                    título de la ley no hay nada que analizar (son quince palabras guiadas). */}
+                {s.clave !== 'titulo' && (
+                  <Tooltip title="De qué habla esta parte: la nube de palabras, los términos que repite y cómo se lee">
+                    <IconButton size="small" aria-label="De qué habla esta parte"
+                      onClick={() => setAnalisis(textoVivo.current?.() ?? (p.colaboracion && s.borrador ? s.borrador : s.contenido))}>
+                      <TagIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                )}
                 <Tooltip title="Versiones de esta parte (restaurar crea una versión nueva)">
                   <IconButton size="small" onClick={() => api<Version[]>(`/api/proyectos/${pid}/secciones/${s.clave}/versiones`).then(setVersiones)} aria-label="Versiones"><HistoryIcon fontSize="small" /></IconButton>
                 </Tooltip>
@@ -1115,7 +1336,12 @@ export default function Proyecto() {
                   <b>{s.editando}</b> está escribiendo aquí. Puede trabajar en otra parte.
                 </Alert>
               )}
-              <Box sx={{ mt: 1, ...(tresColumnas ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : {}) }}>
+              {/* EL MARGEN DE LA GUÍA, al costado del texto: lo que el gasto ya decidió, el verificador de técnica
+                  legislativa y qué alimenta a qué. Hasta el 2026-12-02 eran dos bloques ENCIMA del editor y entre los
+                  dos dejaban dos artículos a la vista (Edison: «ya ni deja ver el editor»). */}
+              <MargenDeLaGuia pid={pid} partes={p.secciones} clave={s.clave} grupo={s.grupo} dep={dep}
+                alIrParte={(c) => void elegirParte(c)}
+                sx={{ mt: 1, ...(tresColumnas ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : {}) }}>
                 <ConPresencia clave={`parte:${s.clave}`} sx={tresColumnas ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}>
                 {s.clave === 'titulo' ? (
                   // El título de la ley, guiado: forma del Manual + lo que sigue.
@@ -1123,14 +1349,14 @@ export default function Proyecto() {
                     <EditorTitulo inicial={textoPlano(p.colaboracion && s.borrador ? s.borrador : s.contenido) || p.titulo} editable={!esInvitado() && (compartido || escribiendo === s.clave)} alGuardar={(t) => guardarTitulo(s, t)} />
                   </Box>
                 ) : compartido ? (
-                  <EditorParteCompartida key={`${s.clave}:${s.generacion}`} pid={pid} s={s} lectura={esInvitado()} alGuardar={cargar} alAvisar={avisar} alPrevisualizar={(c) => void previsualizar(c)} alFallar={alFallarColab} enPanel={tresColumnas} />
+                  <EditorParteCompartida key={`${s.clave}:${s.generacion}`} pid={pid} fuentes={p.fuentes} notasAntes={notasAntesDe(p.secciones, s.clave)} s={s} lectura={esInvitado()} alGuardar={cargar} alAvisar={avisar} alPrevisualizar={(c) => void previsualizar(c)} alFallar={alFallarColab} enPanel={tresColumnas} alMoverCursor={setBloqueCursor} registrarTexto={registrarTexto} />
                 ) : (
                   // Por turnos. En un proyecto compartido sin servidor se parte del
                   // borrador vivo: lo escrito en compartido nunca se pierde.
-                  <EditorParte pid={pid} s={p.colaboracion && s.borrador ? { ...s, contenido: s.borrador } : s} editable={escribiendo === s.clave} alGuardar={cargar} alAvisar={avisar} alPrevisualizar={(c, auto) => void previsualizar(c, auto)} enPanel={tresColumnas} separador={p.datos?.separador_articulo || '.-'} registrar={registrarVaciado} />
+                  <EditorParte pid={pid} fuentes={p.fuentes} notasAntes={notasAntesDe(p.secciones, s.clave)} s={p.colaboracion && s.borrador ? { ...s, contenido: s.borrador } : s} editable={escribiendo === s.clave} alGuardar={cargar} alAvisar={avisar} alPrevisualizar={(c, auto) => void previsualizar(c, auto)} enPanel={tresColumnas} separador={p.datos?.separador_articulo || '.-'} registrar={registrarVaciado} alMoverCursor={setBloqueCursor} registrarTexto={registrarTexto} />
                 )}
                 </ConPresencia>
-              </Box>
+              </MargenDeLaGuia>
               {/* Pie de la parte: quién la redacta y su revisión. */}
               <Box sx={{ display: 'flex', gap: 1, mt: 2, pt: 1.5, borderTop: '1px solid', borderColor: 'divider', flexWrap: 'wrap', alignItems: 'center' }}>
                 {selectorPersona(s.responsable_id, (v) => void accion(`/secciones/${s.clave}`, { responsable_id: v }, 'PATCH', 'Responsable asignado.'), 'Responsable de esta parte', 210)}
@@ -1157,19 +1383,32 @@ export default function Proyecto() {
             {/* Columna 3: el PDF, abierto al entrar */}
             <Tarjeta sinRelleno sx={{ minWidth: 0, position: { lg: 'sticky' }, top: { lg: 12 }, ...enPanel('pdf'), ...(tresColumnas ? { height: ALTO_COLUMNA, display: 'flex', flexDirection: 'column' } : {}) }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.25, py: 0.75, borderBottom: '1px solid', borderColor: 'divider', flexWrap: 'wrap' }}>
-                <ToggleButtonGroup size="small" exclusive value={modo} onChange={(_, v) => v && setModo(v)} sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.25, px: 1.25, fontSize: 12.5 } }}>
+                <ToggleButtonGroup size="small" exclusive value={panelDerecho === 'sustento' ? 'sustento' : modo}
+                  onChange={(_, v) => { if (!v) return; if (v === 'sustento') { setPanelDerecho('sustento') } else { setPanelDerecho('pdf'); setModo(v) } }}
+                  sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.25, px: 1.25, fontSize: 13, minHeight: { xs: 44, lg: 0 } } }}>
                   <ToggleButton value="vista">Vista previa</ToggleButton>
                   <ToggleButton value="generado" disabled={!generado}>{generado ? generado.etiqueta.replace('PDF generado ', 'Generado ') : 'Generado'}</ToggleButton>
                   <ToggleButton value="firmado" disabled={!firmado}>{firmado ? <>Firmado {firmado.al_dia ? '✓' : '⚠'}</> : 'Firmado'}</ToggleButton>
+                  {/* El porqué de cada componente, al lado del texto y siguiendo al cursor (2026-12-02, encargo para
+                      revisar el proyecto con el diputado). */}
+                  <ToggleButton value="sustento" title="El sustento de lo que se está leyendo: a qué problema responde, qué objetivo persigue, qué fuentes lo respaldan y qué cita su texto">Sustento</ToggleButton>
                 </ToggleButtonGroup>
+                {/* Cuántas páginas y qué fecha lleva, en la MISMA fila de las pestañas: eran dos franjas, y el alto
+                    es del PDF (2026-11-30, Edison). Entero al pasar el puntero cuando no cabe. */}
+                {panelDerecho === 'pdf' && <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0 }}
+                  title={`${modo === 'vista' && visor.titulo ? `Vista previa · ${visor.titulo} · ` : ''}Lugar y fecha: ${p.datos?.lugar || 'Lima'}, ${fechaLarga(p.fecha_presentacion)} (${p.fecha_presentacion ? 'fija' : 'automática, la del día'})`}>
+                  {modo === 'vista' && visor.titulo ? `${visor.titulo} · ` : ''}
+                  <b>{p.datos?.lugar || 'Lima'}, {fechaCorta(p.fecha_presentacion)}</b>
+                </Typography>}
+                {panelDerecho === 'pdf' && !esInvitado() && <Button size="small" sx={{ minWidth: 0, py: 0, fontSize: 12 }} onClick={() => setEditandoFecha(true)}>Cambiar</Button>}
                 <Box sx={{ flex: 1 }} />
-                {modo === 'vista' && (
-                  <Tooltip title="Volver a componer con lo último que hay escrito">
-                    <span><IconButton size="small" onClick={() => void previsualizar(null)} disabled={previsualizando} aria-label="Actualizar vista previa"><RefreshIcon fontSize="small" /></IconButton></span>
+                {panelDerecho === 'pdf' && modo === 'vista' && (
+                  <Tooltip title="Recompilar ahora, aunque el texto no haya cambiado">
+                    <span><IconButton size="small" onClick={() => void previsualizar(null, false, true)} disabled={previsualizando} aria-label="Recompilar ahora"><RefreshIcon fontSize="small" /></IconButton></span>
                   </Tooltip>
                 )}
                 {/* 2026-10-06: oculto mientras el siguiente paso es firmar; duplicaba su botón «Subir firmado». */}
-                {!pasoFirmar && (
+                {panelDerecho === 'pdf' && !pasoFirmar && (
                   <Tooltip title="Subir el PDF firmado (nueva versión).">
                     <Button component="label" size="small" startIcon={<UploadFileIcon />} disabled={esInvitado()}>
                       Firmado
@@ -1178,17 +1417,28 @@ export default function Proyecto() {
                   </Tooltip>
                 )}
               </Box>
-              {/* ¿Qué fecha lleva? A la vista y cambiable aquí mismo (antes solo
-                  se adivinaba en la ficha, como «fecha de presentación»). */}
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1.5, pt: 0.5, flexWrap: 'wrap' }}>
-                <Typography variant="caption" color="text.secondary">
-                  {modo === 'vista' && visor.titulo ? `Vista previa · ${visor.titulo} · ` : ''}
-                  Lugar y fecha: <b>{p.datos?.lugar || 'Lima'}, {fechaLarga(p.fecha_presentacion)}</b> ({p.fecha_presentacion ? 'fija' : 'automática, la del día'})
-                </Typography>
-                {!esInvitado() && <Button size="small" sx={{ minWidth: 0, py: 0, fontSize: 12 }} onClick={() => setEditandoFecha(true)}>Cambiar</Button>}
-              </Box>
+              {/* LO QUE LA ÚLTIMA VISTA PREVIA OBSERVÓ, en el panel del PDF y no en una franja de ancho completo sobre
+                  el texto (2026-12-03, Edison: «esta notificación ocupa espacio, buscar un mejor lugar»). Habla del
+                  PDF, así que vive donde está el PDF; y en una tira tenue, no en una alerta de color. */}
+              {avisosTL.length > 0 && (
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, px: 1.25, py: 0.75,
+                  bgcolor: PALETA.superficieTenue, borderBottom: '1px solid', borderColor: 'divider' }}>
+                  <Typography sx={{ fontSize: 12, lineHeight: 1.45, color: 'text.secondary', flex: 1, minWidth: 0 }}>
+                    <Box component="span" sx={{ fontWeight: 600, color: 'text.primary' }}>Técnica legislativa · </Box>
+                    {avisosTL.join(' · ')}
+                  </Typography>
+                  <IconButton size="small" aria-label="Cerrar el aviso de técnica legislativa" onClick={() => setAvisosTL([])}
+                    sx={{ p: 0.25, flexShrink: 0 }}>
+                    <CloseIcon sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Box>
+              )}
               {/* 2026-10-06: sin alerta «el texto cambió después de esta firma»; duplicaba el ⚠ del visor y el paso 5. */}
-              <Box sx={{ p: 1, ...(tresColumnas ? { flex: 1, minHeight: 0 } : {}) }}>
+              <Box sx={{ p: panelDerecho === 'sustento' ? 0 : 1, ...(tresColumnas ? { flex: 1, minHeight: 0 } : {}) }}>
+                {panelDerecho === 'sustento' ? (
+                  <SustentoDelTexto pid={pid} parte={s} partes={p.secciones} fuentes={p.fuentes} bloque={bloqueCursor}
+                    alto={compacta ? 'calc(100dvh - 200px)' : tresColumnas ? '100%' : 'calc(100vh - 215px)'} />
+                ) : (
                 <VisorPdf
                   ruta={rutaVisor}
                   version={versionVisor}
@@ -1204,6 +1454,7 @@ export default function Proyecto() {
                     </Box>
                   }
                 />
+                )}
               </Box>
             </Tarjeta>
           </Box>
@@ -1216,6 +1467,15 @@ export default function Proyecto() {
         {pestana === 'fuentes' && <Fuentes p={p} accion={accion} recargar={cargar} avisar={avisar} />}
         {pestana === 'conversacion' && <Conversacion p={p} actividad={actividad} accion={accion} />}
       </Box>
+
+      {/* De qué habla esta parte. Las demás partes CON TEXTO son las que se puede comparar: contra una vacía
+          la comparación diría que todo falta y no sería una respuesta. */}
+      {analisis !== null && s && (
+        <AnalisisTexto abierto alCerrar={() => setAnalisis(null)} titulo={s.titulo} doc={analisis}
+          otras={(p.secciones ?? [])
+            .filter((x) => x.clave !== s.clave && x.clave !== 'titulo' && x.palabras > 0)
+            .map((x) => ({ clave: x.clave, titulo: x.titulo, doc: p.colaboracion && x.borrador ? x.borrador : x.contenido }))} />
+      )}
 
       <Dialog open={versiones !== null} onClose={() => setVersiones(null)} fullWidth maxWidth="md">
         <DialogTitle>Versiones de «{s?.titulo}»</DialogTitle>
@@ -1248,7 +1508,6 @@ export default function Proyecto() {
             </Box>
           ))}
         </DialogContent>
-        <DialogActions><Button onClick={() => setVersiones(null)}>Cerrar</Button></DialogActions>
       </Dialog>
       <ComparadorVersiones
         abierto={comparando !== null}
@@ -1306,7 +1565,7 @@ function Tarjeta({ titulo, accion, children, sx, sinRelleno }: { titulo?: React.
       {titulo && (
         // Con `wrap` y `1 1 auto`, la acción baja a otra línea en el celular en vez de apretar el título.
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
-          <Typography sx={{ fontWeight: 700, fontSize: 14.5, flex: '1 1 auto', minWidth: 0 }}>{titulo}</Typography>
+          <Typography sx={{ fontWeight: 700, fontSize: 14, flex: '1 1 auto', minWidth: 0 }}>{titulo}</Typography>
           {accion}
         </Box>
       )}
@@ -1370,7 +1629,9 @@ function pasosProyecto(p: ProyectoDatos, { alIrParte, alSubirFirmado, alPresenta
   const firmado = p.pdf?.firmado ?? null
   const lista = (xs: Seccion[]) => xs.map((x) => `«${x.titulo}»`).join(', ')
   const ir = (x: Seccion, verbo = 'Ir a') => (
-    <Button size="small" variant="contained" onClick={() => alIrParte(x.clave)} sx={compacto ? { flexShrink: 0 } : undefined}>
+    // El siguiente paso lleva a otra parte: va delineado y deja el relleno a lo que se confirma en la pestaña (Guardar,
+    // Publicar, Agregar; 2026-11-14). El aviso del paso ya lo destaca.
+    <Button size="small" variant="outlined" onClick={() => alIrParte(x.clave)} sx={compacto ? { flexShrink: 0 } : undefined}>
       {compacto ? (verbo === 'Ir a' ? 'Ir a la parte' : verbo) : <>{verbo} «{x.titulo.length > 28 ? `${x.titulo.slice(0, 26)}…` : x.titulo}»</>}
     </Button>
   )
@@ -1389,13 +1650,13 @@ function pasosProyecto(p: ProyectoDatos, { alIrParte, alSubirFirmado, alPresenta
       t: firmado ? 'Subir otra vez el firmado' : 'Firmar y subir el firmado', hecho: hechos[PASO_FIRMAR],
       detalle: firmado ? 'El texto cambió tras la firma: firme el PDF nuevo y súbalo.' : 'Firme el PDF (autor y adherentes) y súbalo.',
       accion: (
-        <Button component="label" size="small" variant="contained" startIcon={compacto ? undefined : <UploadFileIcon />} disabled={esInvitado()} sx={compacto ? { flexShrink: 0 } : undefined}>
+        <Button component="label" size="small" variant="outlined" startIcon={compacto ? undefined : <UploadFileIcon />} disabled={esInvitado()} sx={compacto ? { flexShrink: 0 } : undefined}>
           Subir firmado
           <input hidden type="file" accept="application/pdf,.pdf" onChange={(e) => { alSubirFirmado(e.target.files?.[0] ?? null); e.target.value = '' }} />
         </Button>
       ),
     },
-    { t: 'Registrar la presentación', hecho: hechos[5], detalle: 'Anote el número y la fecha del Congreso.', accion: <Button size="small" variant="contained" onClick={alPresentar} disabled={esInvitado()}>{compacto ? 'Registrar' : 'Registrar presentación'}</Button> },
+    { t: 'Registrar la presentación', hecho: hechos[5], detalle: 'Anote el número y la fecha del Congreso.', accion: <Button size="small" variant="outlined" onClick={alPresentar} disabled={esInvitado()}>{compacto ? 'Registrar' : 'Registrar presentación'}</Button> },
   ]
 }
 
@@ -1426,7 +1687,7 @@ function SiguientePaso({ p, ...manejos }: ManejosPaso & { p: ProyectoDatos }) {
         {/* Hechos son los de antes del actual: un paso posterior «cumplido»
             sin texto (no hay [corchetes] porque no hay nada) no se marca. */}
         {pasos.map((y, k) => (
-          <Tooltip key={y.t} title={`${k + 1}. ${y.t}${k < i ? ' — hecho' : ''}`}>
+          <Tooltip key={y.t} title={`${k + 1}. ${y.t}${k < i ? ' (hecho)' : ''}`}>
             <Box sx={{ width: 22, height: 22, borderRadius: '50%', fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center',
               // Hecho: pastilla tenue del éxito con la marca del mismo tono; actual: relleno de tinta con su texto de contraste (2026-10-19, nada blanco fijo).
               bgcolor: k < i ? `${PALETA.exito}26` : k === i ? 'primary.main' : 'transparent', color: k < i ? 'success.main' : k === i ? 'primary.contrastText' : 'text.disabled',
@@ -1446,10 +1707,29 @@ function SiguientePaso({ p, ...manejos }: ManejosPaso & { p: ProyectoDatos }) {
 /** Cabecera del proyecto en el celular y la tableta (revisión 9.7, 2026-10-12):
  *  una fila con el avance («3/6 · 2/14») y la acción del paso actual; el paso en
  *  una línea que se expande al tocarla; el resto, en el menú ⋮. */
-function CabeceraCompacta({ p, manejos, generando, alGenerar, alColaborar, alCargarWord, alEliminar }: {
+/** «Viene de la idea «…»» (2026-11-15): la idea de ley de Yachay de la que nació el proyecto, en una
+ *  línea tenue que abre su mesa de trabajo. */
+function VieneDeLaIdea({ idea }: { idea: NonNullable<ProyectoDatos['idea']> }) {
+  const navegar = useNavigate()
+  return (
+    <Tooltip title={idea.vigente ? 'Abrir la idea en Yachay' : 'La idea ya no está en Yachay'}>
+      <Typography component="button" type="button" variant="body2" onClick={() => navegar(idea.ruta)}
+        sx={{ p: 0, border: 0, bgcolor: 'transparent', color: 'text.secondary', cursor: 'pointer', font: 'inherit', fontSize: 13, textAlign: 'left',
+          maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          textDecoration: 'underline', textDecorationColor: 'rgba(0,0,0,0.25)', textUnderlineOffset: 3 }}>
+        Viene de la idea «{idea.titulo}»
+      </Typography>
+    </Tooltip>
+  )
+}
+
+function CabeceraCompacta({ p, manejos, generando, alGenerar, alColaborar, alCargarWord, alEliminar, enTaller = false, conPdf = true }: {
   p: ProyectoDatos; manejos: ManejosPaso; generando: boolean
+  /** Dentro del Taller: sin lo que no es del paso (OpenProject), y el PDF solo en su herramienta. */
+  enTaller?: boolean; conPdf?: boolean
   alGenerar: () => void; alColaborar: (v: boolean) => void; alCargarWord: () => void; alEliminar: () => void
 }) {
+  const navegar = useNavigate()
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [abierto, setAbierto] = useState(false)
   const urlOP = useEnlaceOpenProject(`qillqa:pl:${p.id}`)
@@ -1474,18 +1754,19 @@ function CabeceraCompacta({ p, manejos, generando, alGenerar, alColaborar, alCar
   return (
     <>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, minHeight: 44 }}>
-        <Tooltip title={`Partes aprobadas ${a.partes_aprobadas} de ${a.partes_total} · Fases ${a.fases_hechas} de ${a.fases_total}`}>
+        {/* En el Taller van las herramientas, no la cuenta de requisitos ni el paso que toca (son tareas). */}
+        {!enTaller && <Tooltip title={`Partes aprobadas ${a.partes_aprobadas} de ${a.partes_total} · Fases ${a.fases_hechas} de ${a.fases_total}`}>
           <Typography variant="body2" aria-label={`Partes aprobadas ${a.partes_aprobadas} de ${a.partes_total}; fases ${a.fases_hechas} de ${a.fases_total}`}
             sx={{ fontWeight: 600, whiteSpace: 'nowrap', color: 'text.secondary' }}>
             {a.partes_aprobadas}/{a.partes_total} · {a.fases_hechas}/{a.fases_total}
           </Typography>
-        </Tooltip>
+        </Tooltip>}
         {cerrado && <Chip size="small" label={ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado} />}
         <Box sx={{ flex: 1 }} />
-        {principal}
+        {enTaller ? (conPdf ? botonPdf : null) : principal}
         <IconButton size="small" aria-label="Más acciones" onClick={(e) => setMenu(e.currentTarget)}><MoreVertIcon /></IconButton>
       </Box>
-      {linea && (
+      {linea && !enTaller && (
         <Typography variant="body2" role="button" aria-expanded={abierto} onClick={() => setAbierto((v) => !v)}
           sx={{ pb: 0.75, lineHeight: 1.35, cursor: 'pointer', ...(abierto ? {} : { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }) }}>
           {linea}
@@ -1496,16 +1777,25 @@ function CabeceraCompacta({ p, manejos, generando, alGenerar, alColaborar, alCar
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
             {ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado}{p.numero_oficial ? ` · PL N.º ${p.numero_oficial}` : ''}
           </Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+          {!enTaller && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
             Partes aprobadas {a.partes_aprobadas}/{a.partes_total} · Fases {a.fases_hechas}/{a.fases_total}
-          </Typography>
+          </Typography>}
         </Box>
+        {p.idea && !enTaller && (
+          <MenuItem onClick={cerrar(() => navegar(p.idea!.ruta))}>
+            <ListItemIcon><OpenInNewIcon fontSize="small" /></ListItemIcon>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2">Ver la idea de la que nació</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'normal' }}>«{p.idea.titulo}»</Typography>
+            </Box>
+          </MenuItem>
+        )}
         <Divider />
         <MenuItem disabled={esInvitado()} onClick={() => alColaborar(!p.colaboracion)}>
           <ListItemIcon><Switch size="small" color="success" checked={p.colaboracion} tabIndex={-1} sx={{ ml: -1 }} /></ListItemIcon>
           Edición simultánea: {p.colaboracion ? 'encendida' : 'apagada'}
         </MenuItem>
-        {i !== 3 && (
+        {i !== 3 && conPdf && (
           <MenuItem disabled={generando} onClick={cerrar(alGenerar)}>
             <ListItemIcon><PictureAsPdfIcon fontSize="small" /></ListItemIcon>{generando ? 'Generando…' : 'Generar PDF'}
           </MenuItem>
@@ -1513,7 +1803,7 @@ function CabeceraCompacta({ p, manejos, generando, alGenerar, alColaborar, alCar
         <MenuItem disabled={esInvitado()} onClick={cerrar(alCargarWord)}>
           <ListItemIcon><DescriptionOutlinedIcon fontSize="small" /></ListItemIcon>Cargar desde Word
         </MenuItem>
-        {urlOP && (
+        {urlOP && !enTaller && (
           <MenuItem onClick={cerrar(() => window.open(urlOP, '_blank', 'noopener'))}>
             <ListItemIcon><OpenInNewIcon fontSize="small" /></ListItemIcon>Ver en OpenProject
           </MenuItem>
@@ -1692,6 +1982,12 @@ function Resumen({ p, accion, selectorPersona, usuarios }: { p: ProyectoDatos; a
               {(cat?.camaras ?? ['Cámara de Diputados']).map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
             </TextField>
             {campo('lugar', 'Lugar')}
+            {/* 2026-11-18: el proyecto de salud del asesor lo presenta el grupo, a iniciativa del autor. */}
+            <TextField select size="small" label="Quién presenta" value={datos.presentacion === 'grupo' ? 'grupo' : 'autor'} onChange={(e) => poner('presentacion', e.target.value === 'grupo' ? 'grupo' : '')}
+              helperText={datos.presentacion === 'grupo' ? '«Los diputados que suscriben… a iniciativa del diputado…»' : '«El Diputado de la República que suscribe…»'}>
+              <MenuItem value="autor">El autor</MenuItem>
+              <MenuItem value="grupo">El grupo, a iniciativa del autor</MenuItem>
+            </TextField>
           </Box>
           <TextField sx={{ mt: 1.5 }} label="Base legal que se invoca (sale en el PDF)" value={datos.base_legal_texto || BASE_LEGAL} onChange={(e) => poner('base_legal_texto', e.target.value === BASE_LEGAL ? '' : e.target.value)} fullWidth multiline size="small"
             helperText="Completa «…en ejercicio del derecho de iniciativa legislativa que le confiere ___, presenta…»." />
@@ -1753,11 +2049,11 @@ function Resumen({ p, accion, selectorPersona, usuarios }: { p: ProyectoDatos; a
           {p.documentos.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Sin documentos vinculados.</Typography>}
           {p.documentos.map((d) => (
             <Typography key={d.documento_id} variant="body2" component="a" href={`/documentos/${d.documento_id}`} sx={{ display: 'block', color: 'primary.main', py: 0.25 }}>
-              {d.numero} — {d.asunto}{d.rol ? ` (${d.rol})` : ''}
+              {d.numero}: {d.asunto}{d.rol ? ` (${d.rol})` : ''}
             </Typography>
           ))}
           <Autocomplete size="small" sx={{ mt: 1 }} options={docs.filter((d) => !vinculados.has(d.id))} value={docElegido} onChange={(_, v) => setDocElegido(v)}
-            getOptionLabel={(d) => `${d.numero_completo} — ${d.asunto ?? ''}`} isOptionEqualToValue={(x, y) => x.id === y.id}
+            getOptionLabel={(d) => `${d.numero_completo}: ${d.asunto ?? ''}`} isOptionEqualToValue={(x, y) => x.id === y.id}
             renderInput={(params) => <TextField {...params} label="Buscar un documento de Qillqa" placeholder="N.º, tipo o asunto" />} />
           <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
             <TextField select size="small" label="Relación" value={rolDoc} onChange={(e) => setRolDoc(e.target.value)} sx={{ flex: 1 }}>
@@ -1798,6 +2094,8 @@ function Fases({ p, accion, selectorPersona, resaltar }: { p: ProyectoDatos; acc
     return (
       <Tarjeta titulo={<>{titulo} <Typography component="span" variant="caption" color="text.secondary">· {hechas}/{fases.length} hechas</Typography></>} sx={{ mb: 2 }}>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -1, mb: 1.5 }}>{nota}</Typography>
+        {ambito === 'interna' && (p.avisos_camino ?? []).map((a) => (
+          <Typography key={a} variant="caption" sx={{ display: 'block', mb: 1, color: 'text.primary' }}>{a}</Typography>))}
         {fases.map((f, i) => {
           const tareas = p.tareas.filter((t) => t.fase_id === f.id)
           const abiertasT = tareas.filter((t) => t.estado !== 'hecha').length
@@ -1809,7 +2107,7 @@ function Fases({ p, accion, selectorPersona, resaltar }: { p: ProyectoDatos; acc
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.25, py: 0.9, cursor: 'pointer' }} onClick={() => alternar(f.id)}>
                 <Box sx={{ width: 24, height: 24, flexShrink: 0, borderRadius: '50%', border: '2px solid', borderColor: color, bgcolor: f.estado === 'hecha' ? `${PALETA.exito}26` : 'transparent', color, fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{f.estado === 'hecha' ? '✓' : i + 1}</Box>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography sx={{ fontWeight: 600, fontSize: 14.5 }} noWrap>{f.nombre}</Typography>
+                  <Typography sx={{ fontWeight: 600, fontSize: 14 }} noWrap>{f.nombre}</Typography>
                   <Typography variant="caption" color="text.secondary">
                     {ETIQUETA_FASE[f.estado] ?? f.estado}
                     {f.responsable ? ` · ${f.responsable}` : ''}
@@ -1835,11 +2133,11 @@ function Fases({ p, accion, selectorPersona, resaltar }: { p: ProyectoDatos; acc
                     <Box key={j} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
                       <Checkbox size="small" checked={r.hecho} sx={{ p: 0.25, mt: 0.1 }} onChange={() => void accion(`/fases/${f.id}`, { requisitos: f.requisitos.map((x, k) => (k === j ? { ...x, hecho: !x.hecho } : x)) })} />
                       <Typography variant="body2" sx={{ fontSize: 13, color: r.hecho ? 'text.secondary' : 'text.primary' }}>
-                        <Box component="span" sx={{ display: 'inline-block', fontSize: 10.5, fontWeight: 600, px: 0.6, mr: 0.75, borderRadius: 0.5, color: NATURALEZA[naturalezaDe(r)].color, border: `1px solid ${NATURALEZA[naturalezaDe(r)].color}55` }}>
+                        <Box component="span" sx={{ display: 'inline-block', fontSize: 11, fontWeight: 600, px: 0.6, mr: 0.75, borderRadius: 0.5, color: NATURALEZA[naturalezaDe(r)].color, border: `1px solid ${NATURALEZA[naturalezaDe(r)].color}55` }}>
                           {NATURALEZA[naturalezaDe(r)].t}
                         </Box>
                         {r.texto}{' '}
-                        <Box component="span" sx={{ color: 'text.secondary', fontSize: 11.5 }}>· {r.fuente}</Box>
+                        <Box component="span" sx={{ color: 'text.secondary', fontSize: 12 }}>· {r.fuente}</Box>
                       </Typography>
                     </Box>
                   ))}
@@ -1943,7 +2241,8 @@ function Fuentes({ p, accion, recargar, avisar }: { p: ProyectoDatos; accion: Ac
               helperText={f.clave_externa ? (
                 <>Enlazada a {f.clave_externa.startsWith('zotero:') ? 'Zotero' : 'la biblioteca'} ({f.clave_externa}) · <Box component="span" role="button" tabIndex={0} sx={{ cursor: 'pointer', textDecoration: 'underline' }}
                   onClick={() => setF({ ...f, clave_externa: '' })} onKeyDown={(e) => { if (e.key === 'Enter') setF({ ...f, clave_externa: '' }) }}>quitar enlace</Box></>
-              ) : undefined} />
+              ) : f.referencia.trim().length > 2 && !referenciaDeFuente({ ...f, resuelta: null }).apa && !/^\w+:/.test(f.referencia.trim())
+                ? 'En APA 7: Autor. (Año). Título. URL. O búsquela en Zotero, que la escribe sola.' : undefined} />
             <TextField select size="small" label="Sustenta" value={f.seccion} onChange={(e) => setF({ ...f, seccion: e.target.value })} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }}>
               <MenuItem value=""><em>Todo el proyecto</em></MenuItem>
               {p.secciones.map((s) => <MenuItem key={s.clave} value={s.clave}>{s.titulo}</MenuItem>)}
@@ -1960,7 +2259,7 @@ function Fuentes({ p, accion, recargar, avisar }: { p: ProyectoDatos; accion: Ac
           <>
             <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center', mb: 1.25 }}>
               <Chip size="small" label={`Todas · ${p.fuentes.length}`} color={filtroTipo === '' ? 'primary' : 'default'} variant={filtroTipo === '' ? 'filled' : 'outlined'} onClick={() => setFiltroTipo('')} />
-              {Object.entries(TIPOS_FUENTE).map(([tipo, titulo]) => {
+              {Object.entries(ETIQUETA_FUENTE).map(([tipo, titulo]) => {
                 const n = p.fuentes.filter((x) => x.tipo === tipo).length
                 return n ? <Chip key={tipo} size="small" label={`${titulo} · ${n}`} color={filtroTipo === tipo ? 'primary' : 'default'} variant={filtroTipo === tipo ? 'filled' : 'outlined'} onClick={() => setFiltroTipo(tipo)} /> : null
               })}
@@ -1969,22 +2268,33 @@ function Fuentes({ p, accion, recargar, avisar }: { p: ProyectoDatos; accion: Ac
             </Box>
             {visibles.length === 0 && <Typography variant="body2" color="text.secondary">Ninguna fuente con ese filtro.</Typography>}
             {visibles.map((x) => {
-              const titulo = x.resuelta?.titulo ?? x.referencia
+              // La referencia APA 7 entera (2026-11-16): la cita de Zotero, la compuesta para una norma, un dato o una página,
+              // o la escrita, con un aviso tenue si no tiene la forma. Un documento de Qillqa o una idea de Yachay, con su enlace.
+              const apa = referenciaDeFuente(x)
+              const titulo = x.resuelta?.ruta ? x.resuelta.titulo : apa.texto || x.referencia
               const parte = x.seccion ? p.secciones.find((s) => s.clave === x.seccion)?.titulo : ''
               const enlace = x.resuelta?.ruta ? undefined : x.url
               return (
                 <Box key={x.id} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', py: 0.75, px: 0.5, borderRadius: 1, borderBottom: `1px solid ${PALETA.borde}`, '&:hover': { bgcolor: PALETA.superficieTenue }, '&:hover .acciones': { opacity: 1 } }}>
                   <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography variant="body2" sx={{ overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }} title={x.referencia}>
+                    <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
                       {x.resuelta?.ruta ? (
                         <a href={x.resuelta.ruta} onClick={(e) => { e.preventDefault(); navegar(x.resuelta!.ruta!) }}>{titulo}</a>
                       ) : titulo}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {TIPOS_FUENTE[x.tipo] ?? x.tipo}{parte ? ` · ${parte}` : ' · todo el proyecto'}{x.resuelta ? ` · ${x.resuelta.origen}` : x.clave_externa ? ` · ${x.clave_externa}` : ''}{x.resuelta?.detalle ? ` · ${x.resuelta.detalle}` : ''}
+                      {ETIQUETA_FUENTE[x.tipo] ?? x.tipo}{parte ? ` · ${parte}` : ' · todo el proyecto'}{x.resuelta ? ` · ${x.resuelta.origen}` : x.clave_externa ? ` · ${x.clave_externa}` : ''}{x.resuelta?.detalle ? ` · ${x.resuelta.detalle}` : ''}
                     </Typography>
+                    {/* Qué sostiene, en una línea tenue y en palabras: se engancha en el Taller (§9.7.C). */}
+                    {!!x.sustenta?.length && (
+                      <Typography variant="caption" component="div" color="text.secondary">
+                        Sustenta {x.sustenta.map(nombreDeUnidad).join('; ')}.
+                      </Typography>)}
+                    {!x.resuelta?.ruta && !apa.apa && (
+                      <Typography variant="caption" component="div" sx={{ color: 'warning.dark' }}>No parece APA 7: Autor. (Año). Título. URL. Búsquela en Zotero o escríbala así.</Typography>
+                    )}
                   </Box>
-                  <Box className="acciones" sx={{ display: 'flex', opacity: { xs: 1, md: 0 }, transition: 'opacity .15s' }}>
+                  <Box className="acciones" sx={{ display: 'flex', opacity: { xs: 1, md: 0 }, transition: 'opacity .15s', '@media (hover: none)': { opacity: 1 } }}>
                     {enlace && (
                       <Tooltip title="Abrir el enlace">
                         <IconButton size="small" component="a" href={enlace} target="_blank" rel="noreferrer" aria-label="Abrir el enlace"><OpenInNewIcon sx={{ fontSize: 16 }} /></IconButton>
@@ -2021,14 +2331,14 @@ function Fuentes({ p, accion, recargar, avisar }: { p: ProyectoDatos; accion: Ac
                       {fecha(x.subido_en)} · {x.subido_por} · {(x.tamano / 1024 / 1024).toFixed(1)} MB
                       {x.sha256 && (
                         <Tooltip title={`Huella SHA-256: ${x.sha256}`}>
-                          <Box component="span" sx={{ ml: 0.75, fontFamily: 'monospace', fontSize: 10.5 }}>#{x.sha256.slice(0, 8)}</Box>
+                          <Box component="span" sx={{ ml: 0.75, fontFamily: 'monospace', fontSize: 11 }}>#{x.sha256.slice(0, 8)}</Box>
                         </Tooltip>
                       )}
                     </Typography>
                   </Box>
                   {/\.pdf$/i.test(x.nombre) && (
                     <Tooltip title="Ver en otra pestaña">
-                      <IconButton size="small" onClick={() => void apiPdf(`/api/proyectos/${p.id}/archivos/${x.id}`).then((u) => window.open(u, '_blank', 'noopener'))} aria-label="Ver"><VisibilityOutlinedIcon fontSize="small" /></IconButton>
+                      <IconButton size="small" onClick={() => void apiPdf(`/api/proyectos/${p.id}/archivos/${x.id}`).then((u) => window.open(u, '_blank', 'noopener')).catch(() => avisar('error', 'No se pudo abrir el archivo.'))} aria-label="Ver"><VisibilityOutlinedIcon fontSize="small" /></IconButton>
                     </Tooltip>
                   )}
                   <Tooltip title="Descargar">
@@ -2071,7 +2381,7 @@ function Conversacion({ p, actividad, accion }: { p: ProyectoDatos; actividad: A
         </Box>
       </Tarjeta>
       <Tarjeta titulo="Línea de tiempo" accion={
-        <ToggleButtonGroup size="small" exclusive value={filtro} onChange={(_, v) => v && setFiltro(v)} sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.25, px: 1, fontSize: 12.5 } }}>
+        <ToggleButtonGroup size="small" exclusive value={filtro} onChange={(_, v) => v && setFiltro(v)} sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.25, px: 1, fontSize: 13 } }}>
           <ToggleButton value="todo">Todo</ToggleButton>
           <ToggleButton value="comentarios">Comentarios</ToggleButton>
           <ToggleButton value="pendientes">Por resolver</ToggleButton>

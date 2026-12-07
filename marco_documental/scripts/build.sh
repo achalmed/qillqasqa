@@ -60,7 +60,9 @@ fi
 
 # --- 4. Compilacion --------------------------------------------------
 env_export_rutas
+cache_aux_restaurar
 compile_master
+cache_aux_guardar
 
 # --- 5. Nombre institucional del PDF ---------------------------------
 nombrado_final

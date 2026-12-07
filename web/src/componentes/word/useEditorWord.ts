@@ -5,7 +5,7 @@
  * servidor de texto compartido (Yjs/Hocuspocus) y carga Collaboration + los cursores; sin él, el editor
  * local con su historial de deshacer. Un solo lugar para esa decisión en todos los módulos.
  */
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useEditor, type Editor } from '@tiptap/react'
 import type { AnyExtension } from '@tiptap/core'
 import Collaboration from '@tiptap/extension-collaboration'
@@ -13,7 +13,9 @@ import CollaborationCaret from '@tiptap/extension-collaboration-caret'
 import type { HocuspocusProvider } from '@hocuspocus/provider'
 import { colorDe, useProveedorCompartido, type EstadoConexion } from '../textoCompartido'
 import { AutocompletarReferencias, type ControlReferencias } from '../../extensiones/AutocompletarReferencias'
-import { leerOrtografia } from './menus'
+import { Ortografia } from '@qillqa/tiqsi/editor/Ortografia.ts'
+import * as diccionario from '@qillqa/tiqsi/editor/diccionario.ts'
+import { aplicarIdioma, leerIdioma, leerOrtografia } from './menus'
 
 export function useEditorWord({ extensiones, nombreCompartido, control, alRecargar, alFallar }: {
   /** `extensionesDocumento` o `extensionesParte`: se llaman con `{historial:false}` en compartido. */
@@ -39,13 +41,30 @@ export function useEditorWord({ extensiones, nombreCompartido, control, alRecarg
       const base = proveedor
         ? [...extensiones({ historial: false }), Collaboration.configure({ document: proveedor.document }), CollaborationCaret.configure({ provider: proveedor, user: { name: yo, color: colorDe(yo) } })]
         : extensiones()
-      return control ? [...base, AutocompletarReferencias.configure({ control })] : base
+      const conControl = control ? [...base, AutocompletarReferencias.configure({ control })] : base
+      // El corrector de la casa (2026-11-28): Hunspell del servidor más el diccionario de la entidad. Va aquí y no en
+      // `esquema.ts` porque solo pinta decoraciones: no cambia el esquema, así que no toca a Yjs ni al servidor de
+      // edición simultánea (y montarlo no obliga a reiniciar nada).
+      return [...conControl, Ortografia.configure({ activa: leerOrtografia(), lengua: leerIdioma() })]
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [proveedor, yo, control],
   )
-  // El corrector del navegador en español (como el de Google Docs): subraya lo dudoso y ofrece corregir;
-  // la barra lo apaga y lo prende (Herramientas › Ortografía) y se recuerda.
-  const editor = useEditor({ extensions: lista, shouldRerenderOnTransaction: false, editorProps: { attributes: { spellcheck: leerOrtografia() ? 'true' : 'false', lang: 'es' } } }, [lista])
+  // La ortografía es la de Qillqa, no la del navegador (2026-11-28): el del navegador no deja preguntarle qué marcó
+  // ni enseñarle una palabra, y su «Agregar al diccionario» se quedaba en el perfil de Chrome de cada persona. La
+  // barra lo apaga y lo prende igual que antes (Herramientas › Ortografía).
+  // El idioma elegido (español por defecto; Herramientas › Idioma del texto) en la página y en el editor.
+  aplicarIdioma()
+  const editor = useEditor({ extensions: lista, shouldRerenderOnTransaction: false, editorProps: { attributes: { spellcheck: 'false', lang: leerIdioma() } } }, [lista])
+  // Si el servidor no tiene el corrector instalado, vuelve el del navegador: antes quedarse con el de siempre que
+  // dejar a alguien escribiendo sin ninguno.
+  useEffect(() => {
+    if (!editor || !leerOrtografia()) return
+    let vivo = true
+    void diccionario.cargar(leerIdioma()).then(() => {
+      if (vivo && !diccionario.disponible() && !editor.isDestroyed) editor.view.dom.setAttribute('spellcheck', 'true')
+    })
+    return () => { vivo = false }
+  }, [editor])
   return { editor, proveedor, estado, enVivo: proveedor !== null }
 }

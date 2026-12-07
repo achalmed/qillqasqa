@@ -4,6 +4,7 @@
  * Solo informa: los márgenes se cambian en el panel Formato del formulario, para que un ajuste tenga
  * un único lugar (regla «todo conectado»).
  */
+import { Fragment } from 'react'
 import Box from '@mui/material/Box'
 import { A4, marcasRegla, margenCm, PX_POR_CM } from './modelo'
 import { PALETA } from '@qillqa/tiqsi'
@@ -15,12 +16,14 @@ export default function Regla({ campos, escala }: { campos: Record<string, strin
   return (
     <Box aria-label={`Regla: márgenes de ${margenCm(campos)} cm`} sx={{ position: 'relative', width: ancho, height: 18, mx: 'auto', bgcolor: PALETA.superficieMedia, borderRadius: '3px 3px 0 0', overflow: 'hidden', userSelect: 'none' }}>
       <Box sx={{ position: 'absolute', left: margen, right: margen, top: 0, bottom: 0, bgcolor: 'background.paper' }} />
+      {/* La cifra va al lado de su raya, no dentro: dentro, su fondo era la raya de 1 px (2026-11-13; 11 px, la escala). */}
       {marcas.map((m) => (
-        <Box key={m.cm} sx={{ position: 'absolute', left: m.x, top: m.cm % 5 === 0 ? 4 : 10, bottom: 0, width: '1px', bgcolor: m.margen ? PALETA.apagado : PALETA.textoTenue }}>
+        <Fragment key={m.cm}>
+          <Box sx={{ position: 'absolute', left: m.x, top: m.cm % 5 === 0 ? 4 : 10, bottom: 0, width: '1px', bgcolor: m.margen ? PALETA.apagado : PALETA.textoTenue }} />
           {m.cm % 5 === 0 && m.cm > 0 && m.cm < A4.ancho && escala > 0.55 && (
-            <Box component="span" sx={{ position: 'absolute', left: 3, top: -5, fontSize: 9, color: PALETA.textoTenue, lineHeight: 1 }}>{m.cm}</Box>
+            <Box component="span" sx={{ position: 'absolute', left: m.x + 3, top: 1, fontSize: 11, color: PALETA.textoTenue, lineHeight: 1 }}>{m.cm}</Box>
           )}
-        </Box>
+        </Fragment>
       ))}
     </Box>
   )

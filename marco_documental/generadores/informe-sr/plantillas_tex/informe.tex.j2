@@ -11,6 +11,10 @@
 %% =====================================================================
 \documentclass{informe-sr}
 \input{metadata.tex}
+\BLOCK{ if portada }
+%% Portada del catalogo de escritura: estilo \VAR{portada.estilo} (informe.yaml -> portada:)
+\isrportadacatalogo
+\BLOCK{ endif }
 \BLOCK{ if columnas == 1 }
 \isrunacolumnatrue   % variante de lectura: prosa a una columna
 \BLOCK{ endif }

@@ -6,7 +6,7 @@
   "scripts": {
     "web": "vite --config web/vite.config.ts",
     "web:construir": "tsc -p web && vite build --config web/vite.config.ts",
-    "web:pruebas": "node --test --experimental-strip-types web/pruebas/*.test.ts",
+    "web:pruebas": "node --import ./web/enlazados.ts --test --experimental-strip-types web/pruebas/*.test.ts",
     "colab": "node web/colab/servidor.ts",
     "colab:tipos": "tsc -p web/colab"
   },

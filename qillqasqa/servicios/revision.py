@@ -44,6 +44,7 @@ from qillqasqa.modelos import Comentario, Documento
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios import bitacora
 from qillqasqa.servicios import comentarios as svc_com
+from qillqasqa.servicios import minimos
 
 # Quiénes, al abrir un borrador, lo ponen en revisión por el solo hecho de
 # abrirlo. El administrador queda fuera (ver la nota de arriba).
@@ -67,6 +68,8 @@ def _mover(
     el hecho que lo provocó (el llamador hace el commit)."""
     anterior = doc.estado
     doc.estado = destino
+    if destino != "BORRADOR":
+        doc.privado = False  # fuera del borrador lo ven todos (servicios/visibilidad.py, 2026-10-29)
     bitacora.registrar(
         sesion, doc.id, usuario, accion, f"{anterior} → {destino} automáticamente ({motivo})"
     )
@@ -74,8 +77,11 @@ def _mover(
 
 
 async def al_abrir(sesion: AsyncSession, doc: Documento, usuario: Usuario) -> bool:
-    """El revisor abrió el documento: si era borrador, pasa a EN_REVISION."""
+    """El revisor abrió el documento: si era borrador, pasa a EN_REVISION. Solo si ya tiene lo mínimo de su tipo
+    (Edison 2026-10-29, servicios/minimos.py): abrir un borrador a medio hacer no lo manda a revisión."""
     if doc.estado != "BORRADOR" or usuario.rol not in _ROLES_QUE_REVISAN:
+        return False
+    if doc.origen == "qillqa" and minimos.faltantes(doc.tipo, doc.campos, doc.cuerpo):
         return False
     return _mover(
         sesion, doc, "EN_REVISION", usuario, "revision_automatica",

@@ -1,11 +1,43 @@
+\#{ Por omision, la portada sobria de structures/informe-sr/portada.tex, byte a byte la de siempre; con `portada:`
+   en informe.yaml, una del catalogo de escritura (escritura/docs/portadas.md, 2026-11-11). }
+\BLOCK{ if portada }
+%% parte_00_portada.tex -- GENERADO (portada del catalogo de escritura, estilo \VAR{portada.estilo}; ver structures/informe-sr/portada.tex)
+\portadacatalogo[%
+  estilo=\VAR{portada.estilo},%
+\BLOCK{ if portada.composicion }
+  composicion=\VAR{portada.composicion},%
+\BLOCK{ endif }
+\BLOCK{ if portada.figura }
+  figura=\VAR{portada.figura},%
+\BLOCK{ endif }
+  kicker={Informe N.º \VAR{'%02d' % inf.numero} · \VAR{mes_nombre} de \VAR{inf.anio}},%
+  titulo={\VAR{ctl.titulo_portada|join('\\\\')}},%
+  subtitulo={\VAR{inf.ambito_texto|tex}},%
+  institucion={Congreso de la República · Cámara de Diputados},%
+  numero={\VAR{'%02d' % inf.numero}},%
+  fecha={\VAR{mes_nombre} de \VAR{inf.anio}},%
+\BLOCK{ if 'portada' in fotos and not portada.sinfoto }
+\#{ La ruta desde editables/ (2026-11-12): el catálogo comprueba la foto con \IfFileExists, que no mira el
+   \graphicspath del informe; con el nombre solo, ninguna portada del catálogo llevaba la foto. }
+  foto={../fotos/seleccion/\VAR{fotos.portada.archivo}},%
+\BLOCK{ else }
+  sinfoto,%
+\BLOCK{ endif }
+\BLOCK{ if portada.sinlogo }
+  sinlogo,%
+\BLOCK{ else }
+  logo={escudo-peru.png,logo-camara-mono.png},%
+\BLOCK{ endif }
+]
+\BLOCK{ else }
 %% parte_00_portada.tex -- GENERADO (portada sobria; ver structures/informe-sr/portada.tex)
 \portadainforme[%
   kicker={Informe N.º \VAR{'%02d' % inf.numero} · \VAR{mes_nombre} de \VAR{inf.anio}},%
-  titulo={\VAR{inf.titulo_portada|join('\\\\')}},%
+  titulo={\VAR{ctl.titulo_portada|join('\\\\')}},%
   ambito={\VAR{inf.ambito_texto|tex}},%
 \BLOCK{ if 'portada' in fotos }
   foto={\VAR{fotos.portada.archivo}},%
 \BLOCK{ else }
   codigo={\VAR{inf.get('portada_codigo', '')|tex}},%
 \BLOCK{ endif }
-]
+]\BLOCK{ endif }

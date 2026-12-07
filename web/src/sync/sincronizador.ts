@@ -5,6 +5,8 @@
 
 import { api, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { recordarCarpetaSincronizada } from '../componentes/qillqasqa/apoyo'
+import { apartarCarpetasViejas } from './carpetasViejas'
+import { ESPERA_CARPETA_MS, conTope } from './permiso'
 
 export interface ItemManifiesto {
   ruta: string // relativa: documentos/<tipo>/<carpeta>/…
@@ -21,6 +23,8 @@ export interface ResumenSync {
   bytes: number
   /** Copias de versiones anteriores apartadas a `.qillqa-retirados/`. */
   retirados: number
+  /** Carpetas de documento que el servidor renombró, apartadas enteras a `.qillqa-retirados/` (2026-10-28). */
+  carpetas: number
 }
 
 // Índice ruta->version guardado en la carpeta: sobrevive a los cambios de URL
@@ -161,20 +165,6 @@ export async function contarPendientes(
   return n
 }
 
-// Permiso de lectura/escritura sobre la carpeta. La primera vez de cada sesión
-// el navegador lo pide (requiere un gesto del usuario); luego lo recuerda.
-export async function asegurarPermiso(
-  dir: FileSystemDirectoryHandle,
-): Promise<boolean> {
-  const opts: FileSystemHandlePermissionDescriptor = { mode: 'readwrite' }
-  try {
-    if ((await dir.queryPermission?.(opts)) === 'granted') return true
-    return (await dir.requestPermission?.(opts)) === 'granted'
-  } catch {
-    return false
-  }
-}
-
 interface Tarea {
   it: ItemManifiesto
   destino: FileSystemDirectoryHandle
@@ -187,6 +177,8 @@ export async function sincronizar(
   items: ItemManifiesto[],
   alProgresar: (hecho: number, total: number, ruta: string) => void,
   concurrencia = 6,
+  // El mapa para abrir sin servidor solo es de la carpeta de este equipo: el USB se desconecta (2026-10-26).
+  recordar = true,
 ): Promise<ResumenSync> {
   const idx = await leerIndice(dir)
   const resumen: ResumenSync = {
@@ -196,6 +188,7 @@ export async function sincronizar(
     errores: 0,
     bytes: 0,
     retirados: 0,
+    carpetas: 0,
   }
   const total = items.length
   let hecho = 0
@@ -274,9 +267,29 @@ export async function sincronizar(
     }
     delete idx[k]
   }
+  // Y las carpetas que quedaron de esos renombres (o de antes de esta limpieza): se apartan enteras.
+  resumen.carpetas = await apartarCarpetasViejas(dir, items.map((i) => i.ruta), CARPETA_RETIRADOS)
   await guardarIndice(dir, idx)
-  await recordarLoSincronizado(dir, items, idx)
+  if (recordar) await recordarLoSincronizado(dir, items, idx)
   return resumen
+}
+
+/**
+ * ¿La carpeta sigue ahí? (2026-10-26). Con el USB desconectado, o tras volver a conectarlo con otra letra, el navegador
+ * conserva el permiso pero la carpeta ya no responde: sin esta prueba, cada archivo contaba como «con error» y nada
+ * decía que faltaba el USB. Solo lee la primera entrada.
+ */
+export async function carpetaDisponible(dir: FileSystemDirectoryHandle, esperaMs = ESPERA_CARPETA_MS): Promise<boolean> {
+  const mirar = (async () => {
+    try {
+      await (dir as unknown as { keys: () => AsyncIterator<string> }).keys().next()
+      return true
+    } catch {
+      return false
+    }
+  })()
+  // Un disco que no contesta cuenta como «no está» (2026-11-23): mejor el aviso de conectarlo que esperar sin fin.
+  return conTope(mirar, esperaMs, false)
 }
 
 /**
@@ -306,22 +319,39 @@ async function recordarLoSincronizado(
 // `.qillqa-importados/<misma subruta>` para que no vuelva a mandarse ni quede duplicado junto
 // al FIRM-… que baja la sincronización siguiente; lo que no se pudo identificar se queda
 // donde estaba y se informa.
+// Un firmado que se QUITÓ de Qillqa a propósito vuelve como `retirado` (2026-12-03): el servidor no lo acepta de
+// nuevo y aquí se aparta igual, porque el problema era justamente que la carpeta lo reintroducía una y otra vez.
 export const CARPETA_IMPORTADOS = '.qillqa-importados'
 
 export interface FirmadoImportado {
   ruta: string
-  estado: 'incorporado' | 'ya_estaba' | 'pendiente' | 'error'
+  /** `retirado`: el firmado se quitó de Qillqa a propósito y no vuelve solo (2026-12-03). */
+  estado: 'incorporado' | 'ya_estaba' | 'retirado' | 'pendiente' | 'error'
   nombre?: string
   motivos?: string[]
+  /** ¿Se pudo quitar de la carpeta? Si no, el archivo volverá a mandarse en cada sincronización. */
+  apartado?: boolean
 }
+
+// Lo que ya tiene respuesta del servidor se aparta de la carpeta. Lo RETIRADO también: si se quedara, la carpeta
+// lo mandaría en cada sincronización para que el servidor lo rechace otra vez, sin que nadie gane nada.
+const SE_APARTAN = new Set(['incorporado', 'ya_estaba', 'retirado'])
+
+const mensaje = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo mandar.')
 
 const ES_FIRMADO_R = /\[\s*R\s*\]\.pdf$/i
 
-async function recorrer(dir: FileSystemDirectoryHandle, base: string, salida: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[]) {
+async function recorrer(
+  dir: FileSystemDirectoryHandle,
+  base: string,
+  salida: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[],
+  alEntrar?: () => void,
+) {
+  alEntrar?.()
   for await (const [nombre, h] of (dir as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }).entries()) {
     // `.sgdp-…`: lo que esta carpeta guardó antes del 2026-10-22 (lo ya importado no vuelve a mandarse).
     if (nombre.startsWith('.qillqa-') || nombre.startsWith('.sgdp-')) continue
-    if (h.kind === 'directory') await recorrer(h as FileSystemDirectoryHandle, `${base}${nombre}/`, salida)
+    if (h.kind === 'directory') await recorrer(h as FileSystemDirectoryHandle, `${base}${nombre}/`, salida, alEntrar)
     else if (ES_FIRMADO_R.test(nombre)) salida.push({ ruta: `${base}${nombre}`, carpeta: dir, nombre })
   }
 }
@@ -341,9 +371,15 @@ async function apartar(dir: FileSystemDirectoryHandle, ruta: string, carpeta: Fi
 export async function importarFirmados(
   dir: FileSystemDirectoryHandle,
   alProgresar?: (hecho: number, total: number, ruta: string) => void,
+  alRevisar?: (carpetas: number) => void,
 ): Promise<FirmadoImportado[]> {
   const hallados: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[] = []
-  await recorrer(dir, '', hallados)
+  let revisadas = 0
+  // Cada 25 carpetas, cuántas van: una carpeta grande (o en la nube) tarda, y la pantalla debe decir que avanza.
+  await recorrer(dir, '', hallados, () => {
+    revisadas += 1
+    if (revisadas % 25 === 1) alRevisar?.(revisadas)
+  })
   const salida: FirmadoImportado[] = []
   let hecho = 0
   for (const f of hallados) {
@@ -354,12 +390,22 @@ export async function importarFirmados(
       datos.append('archivo', archivo, f.nombre)
       datos.append('ruta', f.ruta)
       const r = await subirArchivo<FirmadoImportado>('/api/sync/firmado', datos)
-      salida.push({ ...r, ruta: f.ruta })
-      if (r.estado === 'incorporado' || r.estado === 'ya_estaba') {
-        await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo)
+      const fila: FirmadoImportado = { ...r, ruta: f.ruta }
+      if (SE_APARTAN.has(r.estado)) {
+        try {
+          await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo)
+          fila.apartado = true
+        } catch (e) {
+          // El servidor ya respondió; lo que falló es quitarlo de la carpeta. Sin decirlo, el archivo seguiría
+          // mandándose en cada sincronización (2026-12-03) y antes esto se veía como un segundo renglón «error».
+          fila.apartado = false
+          fila.motivos = [...(fila.motivos ?? []),
+            `Se mandó, pero no se pudo quitar de la carpeta (${mensaje(e)}): quítelo usted o volverá a mandarse.`]
+        }
       }
+      salida.push(fila)
     } catch (e) {
-      salida.push({ ruta: f.ruta, estado: 'error', motivos: [e instanceof Error ? e.message : 'No se pudo mandar.'] })
+      salida.push({ ruta: f.ruta, estado: 'error', motivos: [mensaje(e)] })
     }
     hecho += 1
     alProgresar?.(hecho, hallados.length, f.ruta)

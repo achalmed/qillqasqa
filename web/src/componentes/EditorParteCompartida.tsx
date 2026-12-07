@@ -1,9 +1,9 @@
 /**
  * EditorParteCompartida — una parte de un proyecto en EDICIÓN SIMULTÁNEA
- * (fase 5, 2026-10-01; diseño en docs/plataforma/fase-5-edicion-simultanea.md).
+ * (fase 5, 2026-10-01; cómo funciona: ../qillqa/docs/arquitectura.md §14).
  *
  * Varias personas escriben a la vez el mismo texto: Yjs une las ediciones y el
- * servidor de colaboración (frontend/colab/servidor.ts, por /colab) las reparte
+ * servidor de colaboración (web/colab/servidor.ts, por /colab) las reparte
  * con el cursor y el nombre de cada una. No hay candado. «Guardar» sigue
  * creando la versión con nota; lo escrito entre versiones lo conserva el
  * servidor como borrador vivo.
@@ -16,7 +16,7 @@
  * Si el servidor no responde al abrir, `alFallar` devuelve la página al modo
  * por turnos (con candado), que no depende de él.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCaret from '@tiptap/extension-collaboration-caret'
@@ -35,7 +35,9 @@ import { AutocompletarReferencias, crearControl } from '../extensiones/Autocompl
 import PopupReferencias, { avisarRelaciones, useAvisoReferencias } from './PopupReferencias'
 import { MenuEstructura } from './EstructuraLey'
 import { plantillaParte } from '../estructuraLey'
+import { bloqueDelCursor, fuentesDeLaNota, type FuenteBasica } from '../sustento'
 import BotonFotografia from './BotonFotografia'
+import BotonGrafico from './BotonGrafico'
 import BarraFormato, { MenuTabla, barraFija, estiloContenido, useMenuTabla } from './BarraFormato'
 import { colorDe, estiloCursores, useOtrosEnTexto, useProveedorCompartido, type EstadoConexion } from './textoCompartido'
 import { PALETA, api, ErrorApi } from '@qillqa/tiqsi'
@@ -63,13 +65,22 @@ function estable(x: unknown): string {
 }
 
 export default function EditorParteCompartida({
-  pid, s, lectura, alGuardar, alAvisar, alPrevisualizar, alFallar, enPanel = false,
+  pid, s, lectura, alGuardar, alAvisar, alPrevisualizar, alFallar, enPanel = false, alMoverCursor, registrarTexto,
+  fuentes = [], notasAntes = 0,
 }: {
+  /** Cuántas notas al pie van antes de esta parte en el documento impreso: el editor numera desde ahí, como el PDF. */
+  notasAntes?: number
+  /** Las fuentes del expediente: el diálogo de la nota al pie las ofrece en APA 7 para no teclearlas (2026-12-03). */
+  fuentes?: FuenteBasica[]
   /** Escritorio (tres columnas): barras quietas y solo el texto se desplaza dentro del recuadro. */
   enPanel?: boolean
+  /** En qué bloque del texto está el cursor (-1 si en ninguno): lo usa el panel del sustento (2026-12-02). */
+  alMoverCursor?: (bloque: number) => void
   pid: number
   s: ParteCompartida
   lectura: boolean
+  /** Cómo leer lo que hay escrito AHORA, sin guardar nada: lo pide «De qué habla esta parte». */
+  registrarTexto?: (leer: (() => unknown) | null) => void
   /** Recargar el proyecto (versión, generación, borradores). */
   alGuardar: () => void
   alAvisar: Aviso
@@ -94,14 +105,25 @@ export default function EditorParteCompartida({
       alAvisar={alAvisar}
       alPrevisualizar={alPrevisualizar}
       enPanel={enPanel}
+      alMoverCursor={alMoverCursor}
+      registrarTexto={registrarTexto}
+      fuentes={fuentes}
+      notasAntes={notasAntes}
     />
   )
 }
 
 function Lienzo({
-  pid, s, lectura, proveedor, estado, alGuardar, alAvisar, alPrevisualizar, enPanel,
+  pid, s, lectura, proveedor, estado, alGuardar, alAvisar, alPrevisualizar, enPanel, alMoverCursor, registrarTexto, fuentes,
+  notasAntes,
 }: {
+  /** Desde qué número van las notas de esta parte (las de las partes anteriores, como en el PDF). */
+  notasAntes: number
+  fuentes: FuenteBasica[]
   enPanel: boolean
+  alMoverCursor?: (bloque: number) => void
+  /** Cómo leer lo que hay escrito ahora: el editor vive aquí, no en el componente de fuera. */
+  registrarTexto?: (leer: (() => unknown) | null) => void
   pid: number
   s: ParteCompartida
   lectura: boolean
@@ -131,7 +153,13 @@ function Lienzo({
     [proveedor, yo, controlReferencias],
   )
   // Repinta por transacción, como la v2 por omisión (Tiptap 3 lo apaga): la barra lo da por hecho.
-  const editor = useEditor({ extensions: extensiones, editable: !lectura, shouldRerenderOnTransaction: true }, [extensiones])
+  const editor = useEditor({
+    extensions: extensiones,
+    editable: !lectura,
+    shouldRerenderOnTransaction: true,
+    onSelectionUpdate: ({ editor: e }) => alMoverCursor?.(bloqueDelCursor(e)),
+    onCreate: ({ editor: e }) => alMoverCursor?.(bloqueDelCursor(e)),
+  }, [extensiones])
   useAvisoReferencias(editor, `pl:${pid}`, s.clave)
 
   // ¿Lo que hay difiere de la última versión? (habilita «Guardar»). La versión
@@ -163,19 +191,35 @@ function Lienzo({
 
   // Vista previa automática (2026-10-08, como en Documentos): tras 6 s sin cambios, el texto en
   // vivo (de todos) se compone a la derecha sin crear versión; ya no hay botón «Vista previa».
+  // Solo si el texto CAMBIÓ (2026-12-03): al abrir una parte, Yjs sincroniza el texto compartido
+  // y Tiptap emite 'update' sin que nadie haya escrito, así que pasar de una parte a otra lanzaba
+  // una compilación de LuaLaTeX de medio minuto por cada parte que se abría. Se compara contra la
+  // versión guardada (`base`, la que el servidor ya tiene) y contra lo último que se mandó.
+  const ultimoPrevisto = useRef<string | null>(null)
   useEffect(() => {
     if (!editor) return
     let t = 0
     const programar = () => {
       window.clearTimeout(t)
-      t = window.setTimeout(() => alPrevisualizar(editor.getJSON(), true), 6000)
+      t = window.setTimeout(() => {
+        const ahora = estable(editor.getJSON())
+        if (ahora === base || ahora === ultimoPrevisto.current) return
+        ultimoPrevisto.current = ahora
+        alPrevisualizar(editor.getJSON(), true)
+      }, 6000)
     }
     editor.on('update', programar)
     return () => {
       window.clearTimeout(t)
       editor.off('update', programar)
     }
-  }, [editor, alPrevisualizar])
+  }, [editor, base, alPrevisualizar])
+
+  // Leer lo escrito no guarda nada ni toca el texto compartido: es `getJSON()`.
+  useEffect(() => {
+    registrarTexto?.(editor ? () => editor.getJSON() : null)
+    return () => registrarTexto?.(null)
+  }, [editor, registrarTexto])
 
   const armarCuadro = async () => {
     if (!editor) return
@@ -235,10 +279,12 @@ function Lienzo({
           ...(enPanel ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, p: 0, overflow: 'hidden' } : {}),
           bgcolor: lectura ? PALETA.superficieTenue : 'background.paper',
           ...estiloContenido,
-          '& .ProseMirror': { outline: 'none', minHeight: 240, fontSize: 14.5, lineHeight: 1.55 },
+          // Las notas siguen la numeración del PDF: esta parte empieza donde terminó la anterior (2026-12-03).
+          counterReset: `nota ${notasAntes}`,
+          '& .ProseMirror': { outline: 'none', minHeight: 240, fontSize: 14, lineHeight: 1.55 },
           '& .ProseMirror p': { my: 0.75 },
-          '& .ProseMirror h3': { fontSize: 15, fontWeight: 700, mt: 1.5, mb: 0.5 },
-          '& .ProseMirror h2': { fontSize: 14.5, fontWeight: 700, textAlign: 'center', mt: 2, mb: 0.25 },
+          '& .ProseMirror h3': { fontSize: 16, fontWeight: 700, mt: 1.5, mb: 0.5 },
+          '& .ProseMirror h2': { fontSize: 14, fontWeight: 700, textAlign: 'center', mt: 2, mb: 0.25 },
           '& .ProseMirror blockquote': { ml: 4, pl: 1.5, my: 1, borderLeft: '3px solid', borderColor: 'divider', color: 'text.secondary' },
           // Cursores de las demás personas, con su nombre encima.
           ...estiloCursores,
@@ -291,7 +337,8 @@ function Lienzo({
         </Box>
         {!lectura && editor && (
           <BarraFormato editor={editor} titulo="Título de artículo, disposición o apartado" sx={{ pb: 1, borderBottom: '1px solid', borderColor: 'divider' }}
-            extras={<BotonFotografia editor={editor} pid={pid} alAvisar={alAvisar} />} />
+            fuentesDeNota={() => fuentesDeLaNota(editor, fuentes, s.clave)}
+            extras={<><BotonFotografia editor={editor} pid={pid} alAvisar={alAvisar} /><BotonGrafico editor={editor} alAvisar={alAvisar} /></>} />
         )}
         </Box>
         <Box onContextMenu={menuTabla.abrir(editor)} sx={enPanel ? { flex: 1, minHeight: 0, overflowY: 'auto', px: 2, py: 1.5 } : undefined}>

@@ -66,6 +66,10 @@
 \legislativo@muda{formula}\legislativo@muda{preliminar}\legislativo@muda{sustantiva}
 \legislativo@muda{dcf}\legislativo@muda{dct}\legislativo@muda{dcm}\legislativo@muda{dcd}
 \legislativo@muda{anexo-formula}
+%% La mocion pone sus propios rotulos («CONSIDERANDO:», la formula y «ACUERDA:»),
+%% como las mociones reales del 2026; el del esquema («Considerandos», «Propuesta
+%% de acuerdo») salia repetido encima (2026-10-26).
+\legislativo@muda{considerandos}\legislativo@muda{acuerdo}
 %% La EXPOSICION DE MOTIVOS empieza siempre en hoja nueva (2026-10-01).
 %% \cabeceraexplicita{...}: el generador decide como se rotula la PROXIMA
 %% pieza (el numero real de la seccion, o un apartado «I.17.» cuando la
@@ -106,14 +110,47 @@
 %% (2021) dice «Articulo 1.», pero la Camara de Diputados usa «Articulo 1.-»
 %% (\setseparadorarticulo{.-\ }). Lo mismo para las disposiciones
 %% («PRIMERA. -»: \setseparadordisposicion{. -\ }).
+%%
+%% La mencion del articulo va SUBRAYADA (2026-12-02). Lo pide la Guia rapida
+%% para la redaccion de proposiciones legislativas en su edicion vigente, de
+%% octubre de 2026 (calibre-id 11311, sec. 6, «Mencion del articulo»): «En
+%% negrita, subrayada, sin abreviatura, con numero arabigo y punto (Articulo
+%% 1.)». El Manual (calibre-id 10098, cap. VI, p. 61) agrega el limite: «En
+%% ningun caso se subraya el punto que cierra la mencion», asi que el subrayado
+%% alcanza «Articulo N» y se detiene antes del separador y del epigrafe, que es
+%% su propia fila de la guia y va solo en negrita.
+%%
+%% Los articulos del TITULO PRELIMINAR van solo en negrita: \articulopreliminar.
+%% El Manual (cap. IV, p. 44) enumera su forma (inicial en mayuscula, numeros
+%% romanos, punto y espacio en blanco, epigrafe, «todo esto en negrita») sin el
+%% subrayado, al reves de la parte sustantiva, de la que dice «se subraya» en la
+%% enumeracion paralela de la pagina siguiente; y la guia vigente ata el
+%% subrayado al numero arabigo en la misma frase. (El cap. VI, p. 61, lo enuncia
+%% como regla general del articulo: ahi la lectura es dudosa, y manda la guia,
+%% que es la fuente vigente y especifica.)
+%%
+%% Por que importa: a la parte sustantiva la fuente NO le da rotulo. No se lo da
+%% la guia (sec. 5, «Estructura», la nombra pero solo da forma impresa al titulo
+%% de la ley y a las disposiciones complementarias), ni el Manual, ni el Modelo
+%% oficial de presentacion (calibre-id 10361), que pasa del titulo a «Articulo
+%% 1.-» sin nada en medio. Asi que el cambio de serie (romanos a arabigos) y esta marca
+%% son lo unico que separa el titulo preliminar del articulado. Sin el subrayado
+%% el PDF pasa del «Articulo III.» al «Articulo 1.» sin que se vea la frontera,
+%% que es como se leyo en el PL-2026-010. Ver docs/decisiones.md.
 \newcommand{\despachoSepArticulo}{.\ }
 \newcommand{\setseparadorarticulo}[1]{\renewcommand{\despachoSepArticulo}{#1}}
 \newcommand{\despachoSepDisposicion}{.\ }
 \newcommand{\setseparadordisposicion}[1]{\renewcommand{\despachoSepDisposicion}{#1}}
-\newcommand{\articulo}[2]{%
+%% #1 es la marca de la mencion: \underline en el articulado, ninguna en el
+%% titulo preliminar. Un solo cuerpo, para que el aire y los cortes de pagina
+%% sean los mismos en las dos series.
+\newcommand{\despachoSinMarca}[1]{#1}
+\newcommand{\despachoArticuloCuerpo}[3]{%
   \par\needspace{3\baselineskip}%
   \vspace{0.45\baselineskip}%
-  \noindent{\seriesemi Art\'iculo #1\despachoSepArticulo#2}\par\nopagebreak\noindent\ignorespaces}
+  \noindent{\seriesemi #1{Art\'iculo #2}\despachoSepArticulo#3}\par\nopagebreak\noindent\ignorespaces}
+\newcommand{\articulo}[2]{\despachoArticuloCuerpo{\underline}{#1}{#2}}
+\newcommand{\articulopreliminar}[2]{\despachoArticuloCuerpo{\despachoSinMarca}{#1}{#2}}
 %% \divisionlegislativa{T\'ITULO I}{Disposiciones generales}: las divisiones de
 %% la formula legal (titulo, capitulo, seccion; Manual de Tecnica Legislativa
 %% sec. VI): centradas, en mayuscula y negrita, la denominacion debajo
@@ -139,6 +176,10 @@
   {\centering\fuentedisplaysemi DISPOSICI\'ON COMPLEMENTARIA \MakeUppercase{#1}\par}%
   \vspace{0.1\baselineskip}}
 %% \disposicion{PRIMERA}{Vigencia} -> "PRIMERA. Vigencia" y el texto
+%% La mencion de una disposicion complementaria va en mayuscula y negrita y
+%% SIN subrayar: el Manual (cap. IV, p. 48) lo dice con esas palabras, «sin
+%% subrayar, seguido de un punto y espacio en blanco, y del epigrafe». Es la
+%% unica excepcion expresa al subrayado de \articulo: no se le ponga (2026-12-02).
 \newcommand{\disposicion}[2]{%
   \par\needspace{3\baselineskip}%
   \vspace{0.45\baselineskip}%
@@ -226,6 +267,73 @@
     {\seriesemi\meta{firmante}}\\
     \meta{cargofirmante}
   \end{flushright}}
+%% ── Piezas de la mocion de orden del dia (2026-10-26) ───────────────
+%% Segun las mociones presentadas en la Camara de Diputados en el 2026 (186,
+%% 424, 445, 754, 767, 780; templates/mocion/README.md): titulo centrado,
+%% «SUMILLA:» en bloque a la derecha, proemio, «CONSIDERANDO:» con parrafos
+%% «Que, ...;», «POR TANTO:», la formula con «ACUERDA:», los acuerdos con su
+%% ordinal y «Lima, fecha.». La esquina superior derecha de la primera hoja la
+%% ocupa luego el sello «RECIBIDO» de Tramite: el titulo baja un poco.
+%% \titulomocion{Moci\'on de orden del d\'ia}
+\newcommand{\titulomocion}[1]{%
+  \par\vspace{0.6\baselineskip}%
+  {\centering\fuentedisplaysemi\color{colortitulos}\MakeUppercase{#1}\par}%
+  \vspace{0.6\baselineskip}}
+%% \sumillamocion{texto}: el bloque «SUMILLA:» en los tres quintos derechos.
+\newcommand{\sumillamocion}[1]{%
+  \par\noindent\hfill
+  \begin{minipage}[t]{0.6\textwidth}%
+    \setlength{\parfillskip}{0pt plus 1fil}\setlength{\emergencystretch}{1.5em}%
+    {\seriesemi SUMILLA:}\ #1\par
+  \end{minipage}\par\vspace{0.8\baselineskip}}
+%% \rotulomocion{CONSIDERANDO:}: rotulo en negrita, alineado a la izquierda.
+\newcommand{\rotulomocion}[1]{%
+  \par\needspace{4\baselineskip}\vspace{0.5\baselineskip}%
+  \noindent{\seriesemi #1}\par\nopagebreak\vspace{0.2\baselineskip}}
+%% \formulamocion{La C\'amara de Diputados...}: la formula y «ACUERDA:», centradas.
+\newcommand{\formulamocion}[1]{%
+  \par\needspace{6\baselineskip}\vspace{0.6\baselineskip}%
+  {\centering\seriesemi\MakeUppercase{#1}\par ACUERDA:\par}%
+  \nopagebreak\vspace{0.4\baselineskip}}
+%% \acuerdomocion{PRIMERO}{texto}: un acuerdo; sin ordinal, el texto solo.
+\newcommand{\acuerdomocion}[2]{%
+  \par\vspace{0.3\baselineskip}%
+  \noindent\ifstrempty{#1}{}{{\seriesemi #1.}\ }#2\par}
+%% El pliego interpelatorio (art. 154.a): \ejepliego{I. ...} y \preguntapliego{...},
+%% numeradas de corrido aunque cambie el eje.
+\newcounter{preguntapliego}
+\newcommand{\ejepliego}[1]{%
+  \par\needspace{3\baselineskip}\vspace{0.4\baselineskip}%
+  \noindent{\seriesemi #1}\par\nopagebreak}
+\newcommand{\preguntapliego}[1]{%
+  \stepcounter{preguntapliego}%
+  \par\noindent\hangindent=1.7em\hangafter=1
+  \makebox[1.7em][l]{\thepreguntapliego.}#1\par}
+%% \lugaryfechamocion -> «Lima, 26 de octubre de 2026.»
+\newcommand{\lugaryfechamocion}{%
+  \par\vspace{0.8\baselineskip}%
+  \noindent\meta{lugar}, \ifmetadef{fecha}{\meta{fecha}}{\today}.\par}
+
+%% La moción de SALUDO, con la forma del modelo del despacho (2026-10-27): sin sumilla, los considerandos sin
+%% sangría y separados, «El Congreso de la República:» y «RESUELVE:», «Artículo Primero.-» y una firma centrada.
+%% \considerandossaludo{...}: los «Que, …;» sin sangría, con un espacio entre ellos.
+\newcommand{\considerandossaludo}[1]{%
+  \begingroup\setlength{\parindent}{0pt}\setlength{\parskip}{0.55\baselineskip}#1\par\endgroup}
+%% \formulasaludo{El Congreso de la Rep\'ublica}: la fórmula seguida de dos puntos y «RESUELVE:» en negrita.
+\newcommand{\formulasaludo}[1]{%
+  \par\needspace{5\baselineskip}\vspace{0.6\baselineskip}%
+  \noindent #1:\par\vspace{0.5\baselineskip}%
+  \noindent{\seriesemi RESUELVE:}\par\nopagebreak\vspace{0.3\baselineskip}}
+%% \articulosaludo{Primero}{texto}: «Artículo Primero.- texto», el rótulo en negrita.
+\newcommand{\articulosaludo}[2]{%
+  \par\vspace{0.45\baselineskip}%
+  \noindent{\seriesemi Art\'iculo #1.-}\ #2\par}
+%% \firmacentradamocion{NOMBRE}{cargo}: el sitio del sello de la firma digital y, debajo, nombre y cargo centrados.
+\newcommand{\firmacentradamocion}[2]{%
+  \par\needspace{\dimexpr\alturafirmadigital+3\baselineskip\relax}\vspace{1.2\baselineskip}%
+  {\centering\rule{0pt}{\alturafirmadigital}\par\vspace{-0.4\baselineskip}%
+   {\seriesemi\MakeUppercase{#1}}\par #2\par}}
+
 %% \formuladeestilo -> el cierre del dictamen (Manual sec. XI.c.10)
 \newcommand{\formuladeestilo}[1][Dese cuenta.\\ Sala de la Comisi\'on.]{%
   \vspace{1\baselineskip}\noindent #1\par

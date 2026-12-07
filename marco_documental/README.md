@@ -87,12 +87,23 @@ preámbulo (`\usarmembrete{congreso|despacho}`, `\sinmembrete`, `\sinmarcaagua`,
 `ANU`; S/N usa `SN` (las series de bancada, carta, ISR y REC las numera Qillqa). PDF final: `TIPO N°XXXX-AAAA-AAAA - Sumilla.pdf` (`scripts/lib/nombrado.sh`;
 `\setmeta{nombrearchivo}{…}` lo fija a medida; sin sumilla, conserva el nombre del maestro).
 
+**La declaración de siglas** (`core/config/siglas.tex`, 2026-11-29) viene apagada: `\declaraciondesiglas` no imprime
+nada hasta que el documento diga `\mostrar{siglas=true}`. Los significados los escribe Qillqa en
+`siglas-diccionario.tex`, dentro del diccionario compartido del ecosistema (`$XDG_DATA_HOME/qillqa/diccionario/`, que
+`scripts/lib/env.sh` pone en `TEXINPUTS`); si el archivo no está, no hay siglas declaradas y todo compila igual. En el
+texto, `\sigla{UGEL}` la escribe y la anota; `\usasigla{UGEL}` solo la anota; `\siglasdeldocumento{UGEL,DRE}` anota
+varias. Una sigla sin significado en el diccionario se escribe igual, pero no entra en la declaración. En un
+documento que genera Qillqa no hay que escribir nada: el sistema pone `\siglasdeldocumento{…}` con las siglas que
+aparecen en el texto, y con el campo de formato «Declaración de siglas» añade el interruptor y
+`\declaraciondesiglas` al cerrar el texto (`qillqasqa/latex/siglas.py`).
+
 | tipo | clase | partes principales | plantilla |
 |---|---|---|---|
 | oficio (simple, múltiple, carta, bancada) | `oficio` | `\lugaryfecha` `\numerodocumento` `\destinatario` `\asunto` `\referencia` `\saludo` `\atentamente` `\bloquefirma` `\adjunto` `\concopia` | `templates/oficio/` |
 | memorando | `memorando` | `\numerodocumento` `\cabeceramemo[ref]{para}{de}{asunto}` | `templates/memorando/` |
 | informe | `informe` | `\numerodocumento` `\cabecerainforme[ref]{a}{de}{asunto}` `\seccion` | `templates/informe/` |
 | solicitud | `solicitud` | `\sumillasolicitud` `\destinatariosolicitud` `\lugaryfecha` `\bloquefirma` | `templates/solicitud/` |
+| hoja (nota, apunte, oralización; módulo Hojas) | `hoja` | `\titulohoja` (opcional) · el texto; membrete, pie, marca de agua y folio, sin firma | `templates/hoja/` |
 | acta de sesión | `acta` | `\numerodocumento` `\organosesion` `\estacion` `\acuerdo` `\firmasacta` | `templates/acta/` |
 | comunicado · pronunciamiento · nota de prensa · anuncio | `comunicado` | `\cabeceradocumento` `\titular` `\bajada` `puntos` `\cierrelugarfecha` (`\contactoprensa`, `\firmainstitucional`) | `templates/comunicado/` |
 | agenda diaria | `agenda` | bloques de `structures/agenda/` sobre `contenido.tex` | `templates/agenda/` |
@@ -113,6 +124,7 @@ preámbulo (`\usarmembrete{congreso|despacho}`, `\sinmembrete`, `\sinmarcaagua`,
 | `scripts/` | `build.sh`, `nuevo.sh`, `lib/`, generadores de marca de agua, sello y logo mono | este repo |
 | `generadores/` | `informe-sr/`: el generador del ISR (YAML → Jinja2 → `.tex` → `build.sh`) | este repo |
 | `docs/` | escollos y trampas del motor, decisiones, índice | este repo; `core/docs.py` |
+| `config/` | `latex-studio.yml`: lo que LaTeX Studio configura en cada tipo (datos, selecciones y `\mostrar`) | este repo |
 | `Makefile`, `suite.yml` | atajos de compilación; manifiesto de la suite | este repo |
 
 ## Documentación

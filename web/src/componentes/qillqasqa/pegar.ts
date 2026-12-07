@@ -78,11 +78,15 @@ export async function textoDeMensaje(mid: number | string): Promise<string> {
   return (await servicio<(m: number | string) => Promise<string>>('chat.texto_de_mensaje')?.(mid)) ?? ''
 }
 
-/** Copia un texto plano al portapapeles; sin portapapeles moderno (sin HTTPS), a la antigua. */
+/** Copia un texto plano al portapapeles; sin portapapeles moderno (sin HTTPS) o sin permiso, a la antigua. */
 export async function copiarTexto(texto: string): Promise<void> {
   if (typeof navigator.clipboard?.writeText === 'function' && window.isSecureContext) {
-    await navigator.clipboard.writeText(texto)
-    return
+    try {
+      await navigator.clipboard.writeText(texto)
+      return
+    } catch {
+      // Sin permiso (un navegador embebido, la pestaña sin foco tras una espera): el respaldo de abajo (2026-10-31).
+    }
   }
   const caja = document.createElement('textarea')
   caja.value = texto

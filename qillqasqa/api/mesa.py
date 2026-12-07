@@ -21,11 +21,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
 from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -37,9 +38,11 @@ from qillqasqa.modelos import Adjunto, AjusteQillqasqa, Documento
 from tiqsi.puertos import Usuario, usuario_actual
 from qillqasqa.servicios.adjuntos import ruta_en_disco
 from qillqasqa.servicios.carpetas import carpeta
+from qillqasqa.servicios import envios as svc_envios
 from qillqasqa.servicios.numeracion import numero_mostrado
 from qillqasqa.tipos import tipo_config
-from tiqsi.modulo import Perezosa, hay, opcional
+from tiqsi.modulo import Perezosa, hay
+from qillqasqa.servicios.personal import opcional
 
 directorio = Perezosa("directorio.v1")
 
@@ -94,7 +97,7 @@ async def guardar_titular(
     entrada: DatosTitular, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa)
 ) -> dict:
     _solo_admin(usuario)
-    limpio = {k: str(entrada.datos.get(k) or "").strip()[:300] for k in CAMPOS_TITULAR}
+    limpio = {k: unicodedata.normalize("NFC", str(entrada.datos.get(k) or "").strip())[:300] for k in CAMPOS_TITULAR}
     fila = await sesion.get(AjusteQillqasqa, CLAVE_TITULAR)
     if fila is None:
         sesion.add(AjusteQillqasqa(clave=CLAVE_TITULAR, valor=limpio))
@@ -112,20 +115,72 @@ async def _firmado(sesion: AsyncSession, doc: Documento) -> Adjunto | None:
     )).scalar_one_or_none()
 
 
+def _nfc(valor):
+    """Todo el texto del paquete en NFC (2026-10-22, Edison: «el autocompletado no está enviando bien las tildes»):
+    lo pegado de Word o de la web trae la «é» en dos piezas («e» + tilde suelta), que las mesas en ISO-8859-1 mandan
+    como «e?» y que los filtros de letras de sus formularios borran."""
+    if isinstance(valor, str):
+        return unicodedata.normalize("NFC", valor)
+    if isinstance(valor, dict):
+        return {k: _nfc(v) for k, v in valor.items()}
+    if isinstance(valor, list):
+        return [_nfc(v) for v in valor]
+    return valor
+
+
+# El «Motivo» del STD del Congreso (Documentos enviados), deducido del asunto; la persona lo revisa. Las opciones son
+# las de su lista («PARA ATENDER», «PARA CONOCIMIENTO», «INVITACIÓN»…): la extensión elige la que coincide.
+_MOTIVOS_STD = (
+    (("agradec",), "AGRADECIMIENTO"),
+    (("felicit", "saludo"), "FELICITACIÓN"),
+    (("invitaci", "invito", "invita ", "convoca"), "INVITACIÓN"),
+    (("audiencia",), "AUDIENCIA"),
+    (("licencia",), "LICENCIA"),
+    (("reitero", "reiter", "insist"), "INSISTENCIAS"),
+    (("urgente",), "PARA ATENDER URGENTE"),
+    (("remito", "remite", "informe", "comunico", "hago de su conocimiento", "pongo en conocimiento"), "PARA CONOCIMIENTO"),
+    (("solicit", "requier", "pido", "pedido"), "PARA ATENDER"),
+)
+
+
+def motivo_std(asunto: str) -> str:
+    a = unicodedata.normalize("NFKD", asunto or "").encode("ascii", "ignore").decode().lower()
+    for claves, motivo in _MOTIVOS_STD:
+        if any(c in a for c in claves):
+            return motivo
+    return ""
+
+
 @router.get("/documentos/{documento_id}")
 async def paquete(
-    documento_id: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa)
+    documento_id: int,
+    modo: str = Query("mesa", pattern="^(mesa|std|seguimiento)$"),
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
-    """Lo que piden los formularios de mesa de partes, listo para copiar."""
+    """Lo que piden los formularios de mesa de partes, listo para copiar. `modo` (2026-10-22): «mesa» presenta el
+    documento en la entidad; «std» lo registra en el STD del Congreso; «seguimiento» consulta su trámite."""
+    from qillqasqa.servicios import visibilidad as svc_vis
+
     _no_invitado(usuario)
     doc = await sesion.get(Documento, documento_id)
-    if doc is None:
+    # Un borrador privado de otro (o uno oculto) no se ve tampoco por aquí (2026-10-31).
+    if doc is None or not svc_vis.visible_para(doc, usuario):
         raise HTTPException(404, "El documento no existe.")
     campos = doc.campos or {}
     cfg = tipo_config(doc.tipo)
     titular = await _titular(sesion)
     # La institución y la mesa de partes de cada destinatario son del Directorio: por «directorio.v1» (Qillqasqa Q3b).
     destinos = await directorio.destinos(campos) if hay("directorio.v1") else []
+    # Y las de las copias, después de los destinatarios (2026-11-12): sus mesas, cuentas y lo aprendido también cuentan.
+    copias = svc_envios.copias_como_destinos(campos)
+    if copias and hay("directorio.v1"):
+        try:
+            destinos = list(destinos) + list(await directorio.destinos({}, [
+                {"nombre": c.nombre, "cargo": c.cargo, "institucion": c.institucion, "rol": "copia", "clave": c.clave}
+                for c in copias]))
+        except TypeError:   # un Directorio sin `lista` (otra versión): solo los destinatarios
+            pass
     # Las cuentas del módulo Contraseñas para esta mesa: por la institución del destino o por el
     # SITIO de su mesa (mismo dominio, aunque sea la de la entidad superior).
     ids = [d["institucion"]["id"] for d in destinos if d.get("institucion")]
@@ -137,21 +192,46 @@ async def paquete(
                 creds.append(c)
     firmado = await _firmado(sesion, doc)
     nombre_completo = " ".join(x for x in (titular["nombres"], titular["apellido_paterno"], titular["apellido_materno"]) if x)
-    return {
+    asunto = str(campos.get("asunto") or "")
+    institucion = str(campos.get("destinatario_institucion") or "")
+    fecha = _fecha(str(campos.get("fecha") or ""))
+    std = None
+    if modo == "std" and doc.tipo == "mocion":
+        # La moción (2026-10-26) va al Área de Trámite con su Tipo Moción, título, autores y adherentes.
+        from qillqasqa.servicios import mociones
+        from qillqasqa.servicios.catalogos_legislativos import perfil
+        std = mociones.paquete_std(campos, fecha.replace("/", "-"), perfil().get("autor", "") or nombre_completo)
+    elif modo == "std":
+        tipo_std = str(cfg.get("nombre", doc.tipo)).upper()
+        externo = bool(institucion) and "diputados" not in institucion.lower() and "congreso" not in institucion.lower()
+        std = {
+            "tipo": tipo_std,
+            "numero": f"{doc.numero:04d}" if doc.numero else "",
+            "fecha": fecha.replace("/", "-"),
+            "motivo": motivo_std(asunto),
+            "externo": externo,
+            "dirigido": f"{'Externo · Entidad' if externo else 'Interno · Dependencia'}: {institucion or str(campos.get('destinatario_nombre') or '')}",
+        }
+    return _nfc({
+        "modo": modo,
+        "std": std,
         "documento": {
             "id": str(doc.id),
             "tipo": cfg.get("nombre", doc.tipo),
             "numero": numero_mostrado(doc),
             "numero_simple": f"{doc.numero:04d}" if doc.numero else "",
-            "asunto": str(campos.get("asunto") or ""),
-            "fecha": _fecha(str(campos.get("fecha") or "")),
+            "asunto": asunto,
+            "fecha": fecha,
             "folios": str(doc.folios or ""),
             "destinatario": str(campos.get("destinatario_nombre") or ""),
             "cargo_destinatario": str(campos.get("destinatario_cargo") or ""),
-            "institucion_destino": str(campos.get("destinatario_institucion") or ""),
+            "institucion_destino": institucion,
             "referencia": str(campos.get("referencia") or ""),
             "remitente": nombre_completo,
             "cargo_remitente": titular["cargo"],
+            # El código que dio la entidad (se lee del cargo) y el del STD: la extensión los muestra arriba.
+            "seguimiento": str(doc.expediente_entidad or ""),
+            "std_numero": str(doc.std_numero or ""),
         },
         "titular": {**titular, "nombre_completo": nombre_completo},
         "destinos": destinos,
@@ -159,7 +239,7 @@ async def paquete(
         "firmado": {"id": firmado.id, "nombre": firmado.nombre_archivo} if firmado else None,
         # Lo que la extensión aprendió de formularios anteriores de esas mesas (etiqueta → valor).
         "aprendido": await _aprendido_de(sesion, [d["mesa_partes"] for d in destinos if d.get("mesa_partes")]),
-    }
+    })
 
 
 def _entorno_escritorio() -> dict:
@@ -219,6 +299,21 @@ async def abrir_ubicacion(
 EXTENSION = Path(__file__).resolve().parents[2] / "extension"
 
 
+def _manifiesto_extension() -> dict:
+    if not (EXTENSION / "manifest.json").exists():
+        raise HTTPException(404, "La extensión no está disponible en esta instalación.")
+    return json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
+
+
+@router.get("/extension")
+async def version_extension(usuario: Usuario = Depends(usuario_actual)) -> dict:
+    """La versión vigente de la extensión (2026-10-28, Edison: «siempre debería estar presente para descargar y
+    actualizar en cualquier momento»): la web la compara con la instalada (`data-qillqa-extension`) y avisa si
+    hay una nueva. Sale del manifiesto, así que un cambio de versión no pide subir nada a mano."""
+    m = _manifiesto_extension()
+    return {"nombre": m.get("name", ""), "version": m.get("version", "")}
+
+
 @router.get("/extension.zip")
 async def descargar_extension(
     peticion: Request, navegador: str = "chrome", usuario: Usuario = Depends(usuario_actual)
@@ -228,10 +323,8 @@ async def descargar_extension(
     Firefox) la entrega como .xpi con el manifiesto que Firefox pide: el proceso de fondo como
     script (no admite service_worker) y un identificador propio."""
     _no_invitado(usuario)
-    if not (EXTENSION / "manifest.json").exists():
-        raise HTTPException(404, "La extensión no está disponible en esta instalación.")
     firefox = navegador.lower() in ("firefox", "zen")
-    manifiesto = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
+    manifiesto = _manifiesto_extension()
     if firefox:
         manifiesto["background"] = {"scripts": ["fondo.js"]}
         manifiesto["browser_specific_settings"] = {"gecko": {
@@ -245,11 +338,14 @@ async def descargar_extension(
     destino = Path(tempfile.gettempdir()) / nombre
     # Chrome carga una CARPETA (se descomprime); Firefox instala el .xpi, con el manifiesto en la raíz.
     base = Path("") if firefox else Path("qillqa-mesa-de-partes")
-    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(str(base / "manifest.json"), json.dumps(manifiesto, ensure_ascii=False, indent=2))
-        for f in sorted(EXTENSION.rglob("*")):
-            if f.is_file() and f.suffix != ".md" and f.name != "manifest.json":
-                z.write(f, str(base / f.relative_to(EXTENSION)))
+    # Se arma aparte y se cambia de un golpe (2026-10-28): dos descargas a la vez ya no se pisan el archivo.
+    with tempfile.NamedTemporaryFile(dir=destino.parent, prefix=f".{nombre}.", delete=False) as tmp:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(str(base / "manifest.json"), json.dumps(manifiesto, ensure_ascii=False, indent=2))
+            for f in sorted(EXTENSION.rglob("*")):
+                if f.is_file() and f.suffix != ".md" and f.name != "manifest.json":
+                    z.write(f, str(base / f.relative_to(EXTENSION)))
+    os.replace(tmp.name, destino)
     return enviar_archivo(destino, nombre, "application/x-xpinstall" if firefox else "application/zip", peticion)
 
 

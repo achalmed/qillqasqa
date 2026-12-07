@@ -64,7 +64,13 @@ env_export_rutas() {
       [[ -n "$mediateca" && -d "$mediateca/marca/$cat" ]] && marca_paths="${marca_paths}${mediateca}/marca/${cat}:"
     done
   fi
-  export TEXINPUTS=".:${perfil_paths}${marca_paths}${ENV_FW}:${ENV_FW}//:${awf_paths}${TEXINPUTS:-}"
+  # El diccionario compartido del ecosistema (2026-11-29): ahi Qillqa escribe siglas-diccionario.tex, cada
+  # sigla del despacho con su significado, que core/config/siglas.tex carga si lo encuentra. Es la misma
+  # carpeta que lee LaTeX Studio para el corrector; si no existe, no se agrega nada.
+  local dicc_paths=""
+  local dicc="${XDG_DATA_HOME:-$HOME/.local/share}/qillqa/diccionario"
+  [[ -d "$dicc" ]] && dicc_paths="${dicc}:"
+  export TEXINPUTS=".:${perfil_paths}${marca_paths}${dicc_paths}${ENV_FW}:${ENV_FW}//:${awf_paths}${TEXINPUTS:-}"
   export TTFONTS=".:${ENV_FW}//:${TTFONTS:-}"
   export OPENTYPEFONTS=".:${ENV_FW}//:${OPENTYPEFONTS:-}"
 }

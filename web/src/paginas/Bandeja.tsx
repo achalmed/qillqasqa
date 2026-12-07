@@ -1,11 +1,11 @@
 import { ACEPTA_FIRMADO, subirFirmado } from '../firmados'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import ToggleButton from '@mui/material/ToggleButton'
-import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined'
 import CompareOutlinedIcon from '@mui/icons-material/CompareOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import VisorComparar from '../componentes/VisorComparar'
+import DialogoCompartir from '../componentes/DialogoCompartir'
+import IosShareOutlinedIcon from '@mui/icons-material/IosShareOutlined'
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined'
 import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined'
 import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined'
@@ -13,6 +13,7 @@ import AltRouteOutlinedIcon from '@mui/icons-material/AltRouteOutlined'
 import AccountBalanceOutlinedIcon from '@mui/icons-material/AccountBalanceOutlined'
 import EventNoteOutlinedIcon from '@mui/icons-material/EventNoteOutlined'
 import VistasBandeja, { type VistaBandeja } from '../componentes/VistasBandeja'
+import EspacioSeguimiento from '../componentes/espacio/EspacioSeguimiento'
 import VisorRapido from '../componentes/VisorRapido'
 import { abreVisorRapido } from '../visorRapido'
 import { pulsacionLarga, SX_SIN_SELECCION } from '../pulsacionLarga'
@@ -27,7 +28,6 @@ import TableBody from '@mui/material/TableBody'
 import TableCell from '@mui/material/TableCell'
 import TableHead from '@mui/material/TableHead'
 import TableRow from '@mui/material/TableRow'
-import TableContainer from '@mui/material/TableContainer'
 import TablePagination from '@mui/material/TablePagination'
 import Paper from '@mui/material/Paper'
 import Chip from '@mui/material/Chip'
@@ -40,6 +40,8 @@ import Menu from '@mui/material/Menu'
 import MenuItem from '@mui/material/MenuItem'
 import InputAdornment from '@mui/material/InputAdornment'
 import IconButton from '@mui/material/IconButton'
+import Switch from '@mui/material/Switch'
+import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined'
 import Tooltip from '@mui/material/Tooltip'
 import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked'
 import Dialog from '@mui/material/Dialog'
@@ -71,7 +73,7 @@ import ListItemIcon from '@mui/material/ListItemIcon'
 import ListItemText from '@mui/material/ListItemText'
 import ListSubheader from '@mui/material/ListSubheader'
 import useMediaQuery from '@mui/material/useMediaQuery'
-import { useTheme } from '@mui/material/styles'
+import { alpha, useTheme, type Theme } from '@mui/material/styles'
 import Checkbox from '@mui/material/Checkbox'
 import Badge from '@mui/material/Badge'
 import DownloadIcon from '@mui/icons-material/Download'
@@ -86,12 +88,29 @@ import BarraSinConexion from '../componentes/BarraSinConexion'
 import BotonPaso from '../componentes/BotonPaso'
 import type { Etapa } from '../flujo'
 import PanelSeguimiento, { ChipTramite, faltaTramite, type Tramite, type MiembroEquipo } from '../componentes/PanelSeguimiento'
-import { PALETA, api, esSinServidor, subirArchivo, descargarArchivo, avisar, confirmar, Marco, ElegirEntrada } from '@qillqa/tiqsi'
+import { PALETA, api, esSinServidor, subirArchivo, descargarArchivo, avisar, confirmar, Marco, ElegirEntrada, TablaDesplazable } from '@qillqa/tiqsi'
 import { EstadoDocumento } from '../componentes/EstadoDocumento'
 import { BotonActualizar } from '@qillqa/tiqsi/estilo'
-import { carpetaGuardada, elegirCarpeta, escribirEn, guardarEn, ofrecerAlVolver, puedeElegirCarpeta, traerArchivo } from '../componentes/qillqasqa/apoyo'
+import { carpetaGuardada, elegirCarpeta, escribirEn, guardarEn, ofrecerAlVolver, permisoCarpeta, puedeElegirCarpeta, traerArchivo } from '../componentes/qillqasqa/apoyo'
 import { copiarTexto, textoDeMensaje, valorDelBloque } from '../componentes/qillqasqa/pegar'
 import { DialogoMesaDePartes, hayMesaDePartes } from '../componentes/qillqasqa/piezas'
+import DialogoEnviar from '../componentes/DialogoEnviar'
+import SendOutlinedIcon from '@mui/icons-material/SendOutlined'
+import FiltroColumna, { type ValorColumna } from '../componentes/FiltroColumna'
+import { AvisoPlazo, DialogoReiterar, type PlazoDoc } from '../componentes/CeldaPlazo'
+import DialogoPapelera from '../componentes/DialogoPapelera'
+import DialogoRepartirSeguimiento from '../componentes/seguimiento/DialogoRepartirSeguimiento'
+import DialogoCargo, { type DatosCargo } from '../componentes/DialogoCargo'
+import DialogoRevision from '../componentes/DialogoRevision'
+import DialogoDuplicar from '../componentes/DialogoDuplicar'
+import { alCambiarDocumentos, avisarCambioDocumentos } from '../canalDocumentos'
+import { esMio } from '../encargo'
+import { avisoFaltan, enumerar } from '../minimos'
+import { FiltroEtiquetas, MarcasEtiquetas } from '../componentes/Etiquetas'
+import { autosDisponibles, pasaEtiquetas, type ElegidaFiltro, type EtiquetaAuto } from '../etiquetas'
+import { claveDia, conSeparadores, etiquetaDia, seccionBandeja, TITULO_SECCION } from '../diasBandeja'
+import { coincideBusqueda, DESDE_BANDEJA, guardarLista, ordenar } from '../ordenBandeja'
+import RestoreFromTrashOutlinedIcon from '@mui/icons-material/RestoreFromTrashOutlined'
 
 interface Recepcion {
   id: number
@@ -119,7 +138,13 @@ interface ResumenDocumento {
   instituciones: string[]
   anexos: number
   transiciones: string[]
+  /** Lo que le falta para enviar a revisión (2026-10-29, minimos.ts): se dice antes de intentarlo. */
+  faltan?: string[]
+  /** Enviado y con documento de respuesta: «Respondido» en verde bajo el asunto (AvisoPlazo). */
+  atendido?: boolean
   procesado_por: string
+  /** Quien lo procesó; sin encargo, «A mi cargo» lo cuenta suyo (2026-10-27). */
+  procesado_por_id?: number | null
   // Ruta del oficio (generado → enviado → constancia → STD) y su check verde.
   tramite: Tramite
   // Quién tiene el documento en mano y cuántas observaciones/indicaciones
@@ -129,10 +154,24 @@ interface ResumenDocumento {
   responsable_id?: number | null
   comentarios_pendientes: number
   oculto: boolean
+  /** Borrador que solo ven su autor y su responsable (2026-10-29, servicios/visibilidad.py). */
+  privado?: boolean
+  /** Sus etiquetas, ids del catálogo (2026-10-29). */
+  etiquetas?: number[]
+  /** Las automáticas (destinatario, siglas, provincia, actividad), con `apagada` si se apagaron. */
+  etiquetas_auto?: EtiquetaAuto[]
+  /** Esta cuenta puede volverlo privado (su autora, borrador sin número). */
+  puede_privar?: boolean
+  /** Sin nada escrito todavía (solo en «Mi área»: la bandeja no los lista). */
+  vacio?: boolean
   actualizado_en: string
   // Fecha OFICIAL del documento (campos.fecha, ISO); la columna «Fecha» la
   // muestra. actualizado_en (última modificación) pasa al tooltip.
   fecha: string | null
+  /** El plazo de respuesta de lo que pide (15 días hábiles; 7 la reiteración), o null si no lleva (2026-10-22). */
+  plazo?: PlazoDoc | null
+  /** Los que parecen el mismo documento hecho dos veces (servicios/duplicados.py, 2026-10-22). */
+  parecidos?: { id: number; numero_completo: string; asunto: string; fecha: string; estado: string; parecido: number }[]
 }
 
 interface TipoDoc {
@@ -177,16 +216,19 @@ const PASO_NUEVO: Etapa = {
 // 2026-08-24). Una sesión NUEVA parte del predeterminado; orden/dirección/
 // filas se siembran de localStorage (predeterminado de largo plazo).
 const CLAVE_SS = 'qillqa_bandeja'
+// «Mi área de trabajo» es esta misma bandeja con lo propio (2026-10-29): recuerda lo suyo aparte. La fija el
+// componente al empezar cada render (hay una sola bandeja montada a la vez).
+let claveSS = CLAVE_SS
 const leerSS = (k: string): string | null => {
   try {
-    return sessionStorage.getItem(`${CLAVE_SS}_${k}`)
+    return sessionStorage.getItem(`${claveSS}_${k}`)
   } catch {
     return null
   }
 }
 const guardarSS = (k: string, v: string): void => {
   try {
-    sessionStorage.setItem(`${CLAVE_SS}_${k}`, v)
+    sessionStorage.setItem(`${claveSS}_${k}`, v)
   } catch {
     /* modo privado / cuota llena: la continuidad es best-effort */
   }
@@ -207,8 +249,12 @@ interface ColDef {
   fija?: boolean
   anchoDef: number
   lineasDef: number
+  /** Solo en «Mi área de trabajo» (2026-10-29). */
+  soloArea?: boolean
 }
 const COLUMNAS: ColDef[] = [
+  // «Mi área»: la cuenta sucesiva 1, 2, 3… (Edison 2026-10-29: «para saber cuántos documentos tengo»).
+  { key: 'n', label: 'N.º', texto: false, align: 'center', soloArea: true, fija: true, anchoDef: 48, lineasDef: 1 },
   // Casilla para marcar documentos y descargar sus PDF de una vez
   // (Edison 2026-09-08). Va primera, como en cualquier lista con selección.
   { key: 'sel', label: '', texto: false, align: 'center', fija: true, anchoDef: 46, lineasDef: 1 },
@@ -217,6 +263,10 @@ const COLUMNAS: ColDef[] = [
   // fecha, mezclado con ocultar y eliminar. Fija como la casilla: siempre a la
   // vista, sin ancho configurable.
   { key: 'seguimiento', label: 'Seguimiento', texto: false, align: 'center', fija: true, anchoDef: 44, lineasDef: 1 },
+  // QUIÉN LO HIZO, al principio y en poco (2026-10-22, Edison: «la columna de quién lo hizo debe estar en las primeras
+  // partes, para que no se estén desplazando horizontalmente»; antes «Procesado por», 130 px casi al final): sus
+  // iniciales, con el nombre al pasar el cursor. Fija como el seguimiento.
+  { key: 'autor', label: 'Por', texto: false, align: 'center', soloEquipo: true, fija: true, anchoDef: 44, lineasDef: 1 },
   // Tipo en 2 líneas: «Oficio múltiple», «Memorando circular»… se acomodan
   // al ancho sin cortar ni ensanchar la columna (pedido 2026-08-24).
   { key: 'tipo', label: 'Tipo', texto: true, anchoDef: 110, lineasDef: 2 },
@@ -236,12 +286,17 @@ const COLUMNAS: ColDef[] = [
   { key: 'std', label: 'STD', texto: false, align: 'center', anchoDef: 64, lineasDef: 1 },
   { key: 'responsable', label: 'Responsable', texto: true, anchoDef: 130, lineasDef: 2 },
   { key: 'anexos', label: 'Anexos', texto: false, align: 'center', anchoDef: 72, lineasDef: 1 },
-  // Visible para todo el equipo (Edison 2026-10-01; antes solo el
-  // administrador): quién hizo cada documento es parte del recorrido.
-  { key: 'procesado', label: 'Procesado por', texto: true, soloEquipo: true, anchoDef: 130, lineasDef: 1 },
   { key: 'fecha', label: 'Fecha', texto: true, anchoDef: 100, lineasDef: 1 },
+  // «Mi área de trabajo»: quién lo ve (el interruptor) y abrir en Formato Word (2026-10-29).
+  { key: 'visible', label: 'Quién lo ve', texto: false, soloArea: true, fija: true, anchoDef: 132, lineasDef: 1 },
+  { key: 'word', label: 'Word', texto: false, align: 'center', soloArea: true, fija: true, anchoDef: 64, lineasDef: 1 },
   { key: 'acciones', label: '', texto: false, align: 'right', anchoDef: 88, lineasDef: 1 },
 ]
+// La mini bandeja de «Mi área» (Edison 2026-10-29: «solo una versión más resumida: quita algunas columnas y agrega las
+// que necesitas»): lo necesario para seguir lo propio sin número.
+// Las etiquetas automáticas que se ven en la fila de la bandeja (las demás, en Word y en el filtro; 2026-10-29).
+const GRUPOS_AUTO_EN_BANDEJA = new Set(['Siglas', 'Actividad'])
+const COLUMNAS_AREA = new Set(['n', 'tipo', 'asunto', 'destinatario', 'estado', 'fecha', 'visible', 'word', 'acciones'])
 const COLMAP: Record<string, ColDef> = Object.fromEntries(COLUMNAS.map((c) => [c.key, c]))
 // Claves que SÍ se guardan como ajuste (las fijas no existen para el servidor).
 const CLAVES_AJUSTABLES = COLUMNAS.filter((c) => !c.fija).map((c) => c.key)
@@ -256,6 +311,34 @@ function cuerpoColumnas(
 const ANCHOS_DEF: Record<string, number> = Object.fromEntries(COLUMNAS.map((c) => [c.key, c.anchoDef]))
 const LINEAS_DEF: Record<string, number> = Object.fromEntries(COLUMNAS.map((c) => [c.key, c.lineasDef]))
 
+/** Iniciales de un nombre («Renán Quispe Navarro» → «RQ»): la columna «Por». */
+const iniciales = (nombre: string) =>
+  nombre.split(/\s+/).filter((p) => p && /^[\p{L}]/u.test(p)).slice(0, 2).map((p) => p[0].toUpperCase()).join('')
+
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+/** Lo que una fila vale en una columna filtrable (2026-10-22): uno o varios valores; la fila pasa si alguno está elegido. */
+function valoresDe(d: ResumenDocumento, clave: string): string[] {
+  switch (clave) {
+    case 'tipo': return [d.tipo_nombre]
+    case 'destinatario': return d.destinatarios.length ? d.destinatarios : [d.destinatario || '(sin destinatario)']
+    case 'institucion': return d.instituciones.length ? d.instituciones : ['(sin institución)']
+    case 'estado': return [ETIQUETA_ESTADO[d.estado] ?? d.estado]
+    case 'firmado': return [d.firmado_id ? 'Firmado' : 'Sin firmar']
+    case 'recepcion': return [d.recepciones.length ? 'Con cargo de recepción' : 'Sin cargo']
+    case 'tramite': return [d.tramite?.completo ? 'Completo' : 'En curso']
+    case 'std': return [d.tramite?.std ? 'Registrado en el STD' : 'Sin registrar']
+    case 'responsable': return [d.responsable || '(sin asignar)']
+    case 'autor': return [d.procesado_por || '(sin dato)']
+    case 'fecha': {
+      const f = d.fecha ?? d.actualizado_en
+      const m = /^(\d{4})-(\d{2})/.exec(f ?? '')
+      return [m ? `${MESES[Number(m[2]) - 1]} de ${m[1]}` : '(sin fecha)']
+    }
+    default: return []
+  }
+}
+const FILTRABLES = new Set(['tipo', 'destinatario', 'institucion', 'estado', 'firmado', 'recepcion', 'tramite', 'std', 'responsable', 'autor', 'fecha'])
+
 /** El estado de la consulta `?estado=` solo vale si es un estado conocido. */
 const estadoValido = (v: string | null): string | null =>
   v && v in ETIQUETA_ESTADO ? v : null
@@ -266,18 +349,7 @@ const fechaVisible = (doc: { fecha: string | null; actualizado_en: string }) =>
     ? doc.fecha.slice(0, 10).split('-').reverse().join('/')
     : new Date(doc.actualizado_en).toLocaleDateString('es-PE')
 
-/** El id de la cuenta en sesión (va en el token: `sub`). */
-const miId = (): number | null => {
-  try {
-    const t = localStorage.getItem('qillqa_token') ?? ''
-    return Number(JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub) || null
-  } catch {
-    return null
-  }
-}
-const esMio = (d: ResumenDocumento) =>
-  (d.responsable_id != null && d.responsable_id === miId()) ||
-  (Boolean(d.responsable) && d.responsable === localStorage.getItem('qillqa_nombre'))
+// «A mi cargo»: el encargo o, sin él, quien lo procesó (encargo.ts, la misma regla del Formato Word).
 
 /** Las etapas del trabajo, en el orden del flujo, con el nombre de lo que toca. */
 const ETAPAS_BANDEJA: { estado: string; texto: string; ayuda: string }[] = [
@@ -319,7 +391,7 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
                 aria-selected={activa}
                 onClick={() => alElegir(p.clave)}
                 sx={{
-                  flexShrink: 0, gap: 0.75, px: { xs: 1.25, sm: 1.75 }, py: 1.1, fontSize: 14, fontWeight: activa ? 700 : 500,
+                  flexShrink: 0, gap: 0.75, px: { xs: 1.25, sm: 1.75 }, py: 1.1, fontSize: 14, fontWeight: activa ? 700 : 400,
                   color: activa ? 'primary.main' : 'text.secondary',
                   boxShadow: activa ? 'inset 0 -2px 0 currentColor' : 'none',
                   '&:hover': { color: 'primary.main' },
@@ -327,7 +399,7 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
               >
                 {p.color && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: p.color, opacity: p.cuenta ? 1 : 0.4 }} />}
                 {p.texto}
-                <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 22, px: 0.75, py: 0.1, borderRadius: 5, textAlign: 'center', fontVariantNumeric: 'tabular-nums', bgcolor: activa ? PALETA.guindaSuave : PALETA.superficieMedia, color: activa ? 'primary.main' : p.cuenta ? 'text.secondary' : PALETA.apagado }}>
+                <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 22, px: 0.75, py: 0.1, borderRadius: 5, textAlign: 'center', fontVariantNumeric: 'tabular-nums', bgcolor: activa ? PALETA.guindaSuave : PALETA.superficieMedia, color: activa ? 'primary.main' : p.cuenta ? 'text.secondary' : PALETA.textoTenue }}>
                   {p.cuenta}
                 </Box>
               </ButtonBase>
@@ -340,7 +412,7 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
           </Box>
         )}
       </Box>
-      <Tooltip title="Solo los documentos encargados a usted">
+      <Tooltip title="Los que le encargaron y, sin encargo, los que usted procesó">
         <Chip
           icon={<PersonOutlineIcon />}
           label={`A mi cargo · ${mios}`}
@@ -354,7 +426,25 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
   )
 }
 
-export default function Bandeja() {
+/**
+ * `area`: «Mi área de trabajo» (2026-10-29, Edison: «que sea como una versión resumida de la bandeja, con sus
+ * botones»). La misma bandeja, con lo que la cuenta tiene en curso (sus documentos sin número, también los vacíos;
+ * `GET /api/documentos/mis-borradores`), sin las etapas ni las otras vistas, y con quién ve cada uno a la mano.
+ */
+/** Los nombres del orden de la bandeja, para el botón y su menú. */
+const NOMBRE_ORDEN = { reciente: 'Fecha de cambio', numero: 'N.° de documento', tipo: 'Tipo de documento' } as const
+
+/** Las formas de ver la bandeja: valor, nombre, icono y qué muestra. */
+const VISTAS_BANDEJA = [
+  ['lista', 'Lista', ViewListOutlinedIcon, 'La tabla de siempre'],
+  ['etapas', 'Por etapa', ViewKanbanOutlinedIcon, 'Un tablero por estado del documento'],
+  ['seguimiento', 'Seguimiento', AltRouteOutlinedIcon, 'Qué le falta a cada uno: enviar, cargo de recepción, registro en el STD'],
+  ['instituciones', 'Instituciones', AccountBalanceOutlinedIcon, 'Agrupados por la institución a la que van'],
+  ['cronologia', 'Cronología', EventNoteOutlinedIcon, 'Por mes y semana de su fecha'],
+] as const
+
+export default function Bandeja({ area = false }: { area?: boolean } = {}) {
+  claveSS = area ? 'qillqa_miarea' : CLAVE_SS
   // Datos cacheados de la sesión: se pintan AL INSTANTE al volver (evita el
   // parpadeo de recarga) y se refrescan en segundo plano (stale-while-revalidate).
   const [documentos, setDocumentos] = useState<ResumenDocumento[]>(() => {
@@ -376,7 +466,11 @@ export default function Bandeja() {
   // `?pegar=<mid>` sin `nuevo`: un seguimiento del chat; se abre el documento que el bloque
   // nombra o, si no se halla, se avisa aquí con el texto a la mano.
   const [pegarSeg, setPegarSeg] = useState<{ mid: number; texto: string; numero: string } | null>(null)
-  const [filtro, setFiltro] = useState(() => leerSS('filtro') ?? '')
+  // «Pegar seguimiento» desde la bandeja (2026-11-12): cada bloque a su documento; `texto` ya pegado (del chat).
+  const [repartir, setRepartir] = useState<{ texto?: string } | null>(null)
+  // `?q=` (2026-11-13): «Documentos de esta persona» desde el Directorio llega con el buscador puesto; manda sobre el
+  // filtro guardado en la sesión.
+  const [filtro, setFiltro] = useState(() => new URLSearchParams(window.location.search).get('q') ?? leerSS('filtro') ?? '')
   // Las opciones del módulo llegan por la consulta de la URL (navegacion.ts):
   // `?estado=…`, `?nuevo=1`, `?incorporar=1`, `?avanzada=1` (Edison
   // 2026-10-01: «la barra superior debe ser contextual»). Cuando la URL trae
@@ -388,6 +482,16 @@ export default function Bandeja() {
     () => paramEstado ?? (desdeMenu ? 'TODOS' : leerSS('estado_f') ?? 'TODOS'),
   )
   const [filtroTipo, setFiltroTipo] = useState(() => leerSS('tipo_f') ?? 'TODOS')
+  // Filtro por etiquetas, de selección múltiple: los que tienen TODAS las elegidas (2026-10-29).
+  const [filtroEtiquetas, setFiltroEtiquetas] = useState<ElegidaFiltro[]>(() => {
+    try { return (JSON.parse(leerSS('etiquetas_f') || '[]') as ElegidaFiltro[]).filter((x) => Number.isInteger(x) || (typeof x === 'string' && x.startsWith('auto:'))) } catch { return [] }
+  })
+  const ponerFiltroEtiquetas = (ids: ElegidaFiltro[]) => { setFiltroEtiquetas(ids); guardarSS('etiquetas_f', JSON.stringify(ids)) }
+  // En la fila de la bandeja, de las automáticas solo las siglas y la actividad (Edison 2026-10-29: «ocultar en la bandeja
+  // las de tipo de destinatario y provincia»); siguen en Word y en el filtro.
+  const enBandeja = (autos: EtiquetaAuto[] | undefined) => autos?.filter((a) => GRUPOS_AUTO_EN_BANDEJA.has(a.grupo))
+  // Las automáticas que hay en la bandeja: las opciones del filtro junto a las puestas a mano.
+  const automaticasBandeja = useMemo(() => autosDisponibles(documentos.map((d) => d.etiquetas_auto)), [documentos])
   // Búsqueda AVANZADA (server-side): incluye el CONTENIDO del documento y los
   // filtros que la fila no trae (año, destinatario, firma, vínculo). Cuando
   // `busqueda` no es null, la tabla muestra ESOS resultados (el servidor ya
@@ -458,10 +562,14 @@ export default function Bandeja() {
   const celular = useMediaQuery(tema.breakpoints.down('sm'))
   const tarjetas = useMediaQuery(tema.breakpoints.down('md'))
   const [filtrosAbiertos, setFiltrosAbiertos] = useState(false)
+  // Orden y vista, cada uno UN botón con su menú (Ley de Hick, 2026-11-12): una decisión a la vista en lugar de cinco iconos.
+  const [menuOrden, setMenuOrden] = useState<HTMLElement | null>(null)
+  const [menuVista, setMenuVista] = useState<HTMLElement | null>(null)
   // Menú ⋮ de una tarjeta: TODAS las acciones que la fila ofrece en la tabla.
   const [menuFila, setMenuFila] = useState<{ el: HTMLElement; doc: ResumenDocumento } | null>(null)
   // Documento cuya mesa de partes se consulta (ícono de «Institución destino» o menú ⋮).
   const [mesaDoc, setMesaDoc] = useState<number | null>(null)
+  const [enviarDoc, setEnviarDoc] = useState<number | null>(null)
   // Folios desde la tarjeta (en la tabla se escriben en la propia celda).
   const [dlgFolios, setDlgFolios] = useState<ResumenDocumento | null>(null)
   const [foliosTexto, setFoliosTexto] = useState('')
@@ -504,7 +612,23 @@ export default function Bandeja() {
   // El filtro cambiado a mano actualiza la URL («Todos» = sin parámetro).
   // «A mi cargo»: los documentos encargados a quien está en la sesión.
   const [soloMios, setSoloMios] = useState(false)
+  // Filtros de cabecera (2026-10-22): columna → valores elegidos; se recuerdan en la sesión de la pestaña.
+  const [filtrosCol, setFiltrosCol] = useState<Record<string, string[]>>(() => {
+    // Solo los de columnas que siguen (la de «Plazo» se quitó el 2026-10-26): uno guardado de una columna que ya no
+    // existe filtraría sin verse.
+    try {
+      const guardados = JSON.parse(leerSS('columnas_f') || '{}') as Record<string, string[]>
+      return Object.fromEntries(Object.entries(guardados).filter(([k]) => FILTRABLES.has(k)))
+    } catch { return {} }
+  })
+  const ponerFiltroCol = (clave: string, elegidos: string[]) => setFiltrosCol((f) => {
+    const n = { ...f, [clave]: elegidos }
+    if (!elegidos.length) delete n[clave]
+    guardarSS('columnas_f', JSON.stringify(n))
+    return n
+  })
   const [menuAdmin, setMenuAdmin] = useState<HTMLElement | null>(null)
+  const [papelera, setPapelera] = useState(false)
   const elegirEstado = (v: string) => {
     setFiltroEstado(v)
     cambiarConsulta({ estado: v === 'TODOS' ? null : v })
@@ -535,7 +659,10 @@ export default function Bandeja() {
     }
     textoDeMensaje(pidePegar)
       .then((texto) => {
-        const t = valorDelBloque(texto, 'tipo_documental').toLowerCase().replace(/\s+/g, '_')
+        // La moción (2026-10-26) trae su propio formato (`tipo: mocion`, prompt 21): el tipo es el del bloque.
+        const t = valorDelBloque(texto, 'tipo').toLowerCase() === 'mocion'
+          ? 'mocion'
+          : valorDelBloque(texto, 'tipo_documental').toLowerCase().replace(/\s+/g, '_')
         if (tiposRef.current.some((x) => x.codigo === t && !x.externo)) return nuevoDocumento(t, String(pidePegar))
         setDesdePrompt(String(pidePegar))
         if (refNuevo.current) setMenuNuevo(refNuevo.current)
@@ -563,7 +690,12 @@ export default function Bandeja() {
     if (doc) {
       setPegarSeg(null)
       navegar(`/documentos/${doc.id}?pegar=${pegarSeg.mid}`)
+      return
     }
+    // Sin el documento por su número (2026-11-12): la ventana de la bandeja lo busca por su código o su asunto, o lo
+    // deja elegir; con varios bloques, cada uno al suyo.
+    setRepartir({ texto: pegarSeg.texto })
+    setPegarSeg(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pegarSeg, estado, documentos])
   useEffect(() => {
@@ -598,9 +730,14 @@ export default function Bandeja() {
 
   // Abrir un documento recordándolo como «último abierto» de la sesión. `reemplazar`: desde el visor
   // rápido, cuya entrada del historial se sustituye (así «atrás» desde el documento vuelve a la bandeja).
+  // «Reiterar» (2026-10-22): el borrador de la reiteración, redactado y al mismo destinatario, se abre para revisarlo.
+  // Desde el 2026-10-26, antes de crearlo, el diálogo dice qué se va a crear (como «Pedir ampliación» de un recibido).
+  const [reiterando, setReiterando] = useState<number | null>(null)
+  const reiterarDoc = (doc: { id: number }) => setReiterando(doc.id)
   const abrir = (docId: number, reemplazar = false) => {
     guardarSS('ultimo', String(docId))
-    navegar(`/documentos/${docId}`, { replace: reemplazar })
+    // La ficha recorre con ‹ › la lista que se ve aquí (ordenBandeja.ts).
+    navegar(`/documentos/${docId}`, { replace: reemplazar, state: DESDE_BANDEJA })
   }
   // TOCAR un documento (fila, tarjeta o ficha): se ve de inmediato en el visor rápido (Edison
   // 2026-10-19, desde el celular; ese mismo día pidió que también los borradores abran el visor). El
@@ -614,18 +751,14 @@ export default function Bandeja() {
     } else abrir(docId)
   }
 
-  // Un borrador nuevo con todo lo de otro documento (POST /duplicar); se abre al instante.
-  const duplicar = async (docId: number) => {
-    try {
-      const r = await api<{ id: number }>(`/api/documentos/${docId}/duplicar`, { method: 'POST' })
-      abrir(r.id)
-    } catch (e) {
-      setErrorAccion(e instanceof Error ? e.message : 'No se pudo duplicar.')
-    }
-  }
+  // Duplicar: su ventana (DialogoDuplicar, 2026-10-26) dice cuántas copias y si van sin destinatario; una sola se abre.
+  const [duplicarDe, setDuplicarDe] = useState<ResumenDocumento | null>(null)
+  const duplicar = (docId: number) => setDuplicarDe(documentos.find((d) => d.id === docId) ?? null)
 
   // --- Config de columnas (ancho/líneas, estilo Excel) -----------------
-  const columnasVisibles = COLUMNAS.filter((c) => !c.soloEquipo || esEquipo)
+  const columnasVisibles = COLUMNAS.filter((c) => (!c.soloEquipo || esEquipo) && (area ? COLUMNAS_AREA.has(c.key) : !c.soloArea))
+  // ¿Se pinta esta columna? Las celdas de la fila van en el mismo orden que las columnas.
+  const ver = (key: string) => columnasVisibles.some((c) => c.key === key)
   const anchoTotal = columnasVisibles.reduce((s, c) => s + (anchos[c.key] ?? c.anchoDef), 0)
 
   // sx de recorte del contenido según el nº de líneas de la columna.
@@ -674,7 +807,7 @@ export default function Bandeja() {
   const [seleccion, setSeleccion] = useState<Set<number>>(new Set())
   // Otras formas de ver la bandeja (2026-10-05): la elección se recuerda en
   // este equipo; la lista sigue siendo la de siempre.
-  const [vista, setVista] = useState<VistaBandeja>(() => {
+  const [vistaElegida, setVista] = useState<VistaBandeja>(() => {
     try {
       const v = localStorage.getItem('qillqa_bandeja_vista') as VistaBandeja | null
       return v && ['lista', 'etapas', 'seguimiento', 'instituciones', 'cronologia'].includes(v) ? v : 'lista'
@@ -682,6 +815,8 @@ export default function Bandeja() {
       return 'lista'
     }
   })
+  // En «Mi área», siempre la lista: es la bandeja resumida.
+  const vista: VistaBandeja = area ? 'lista' : vistaElegida
   const cambiarVista = (v: VistaBandeja | null) => {
     if (!v) return
     setVista(v)
@@ -696,6 +831,7 @@ export default function Bandeja() {
   const [menuDescarga, setMenuDescarga] = useState<HTMLElement | null>(null)
   const [piezas, setPiezas] = useState<Set<Pieza>>(new Set<Pieza>(['pdf']))
   const [comparando, setComparando] = useState(false)
+  const [compartiendo, setCompartiendo] = useState(false)
   const [carpeta, setCarpeta] = useState<string>('')
   useEffect(() => {
     void carpetaGuardada().then((d) => setCarpeta(d?.name ?? ''))
@@ -744,6 +880,13 @@ export default function Bandeja() {
       if (!dir) return
       setCarpeta(dir.name)
     }
+    // El permiso, ahora que dura el clic (2026-11-23): sin él, escribir en la carpeta fallaba con cada archivo y todo
+    // salía «con error». Sin permiso, los archivos van a Descargas y el aviso dice cómo recuperar la carpeta.
+    let sinPermiso = ''
+    if (dir && !(await permisoCarpeta(dir))) {
+      sinPermiso = dir.name
+      dir = null
+    }
     setBajando({ hecho: 0, total: tareas.length })
     const fallos: string[] = []
     let hecho = 0
@@ -764,7 +907,9 @@ export default function Bandeja() {
       setAvisoOk(
         dir
           ? `${bien} archivo(s) guardados en «${dir.name}».`
-          : `${bien} archivo(s) descargados.`,
+          : sinPermiso
+            ? `${bien} archivo(s) en Descargas: Chrome no dio permiso para «${sinPermiso}». Para volver a usarla, elíjala de nuevo como carpeta de descargas.`
+            : `${bien} archivo(s) descargados.`,
       )
       setSeleccion(new Set())
     } else {
@@ -845,21 +990,64 @@ export default function Bandeja() {
     hayDatos.current = documentos.length > 0
   }, [documentos.length])
 
+  // Nada se mueve bajo el dedo (2026-11-13, Edison desde el celular: «se abría una cosa y otra»): la lista nueva
+  // no se aplica si es igual a la que hay (sin repintar ni reordenar), y mientras la persona toca o desplaza la
+  // bandeja se espera a que pase 1,5 s quieta.
+  const ultimaLista = useRef(leerSS('datos') ?? '')
+  const ultimoToque = useRef(0)
+  useEffect(() => {
+    const marcar = () => { ultimoToque.current = Date.now() }
+    window.addEventListener('pointerdown', marcar, { passive: true })
+    window.addEventListener('scroll', marcar, { passive: true, capture: true })
+    return () => {
+      window.removeEventListener('pointerdown', marcar)
+      window.removeEventListener('scroll', marcar, { capture: true })
+    }
+  }, [])
+  const aplicarLista = useCallback((datos: ResumenDocumento[], texto: string) => {
+    const quieta = Date.now() - ultimoToque.current
+    if (hayDatos.current && quieta < 1500) {
+      window.setTimeout(() => aplicarLista(datos, texto), 1500 - quieta + 50)
+      return
+    }
+    ultimaLista.current = texto
+    setDocumentos(datos)
+    guardarSS('datos', texto)
+  }, [])
   const cargar = useCallback(() => {
     if (!hayDatos.current) setEstado('cargando')
-    api<ResumenDocumento[]>('/api/documentos')
+    api<ResumenDocumento[]>(area ? '/api/documentos/mis-borradores' : '/api/documentos')
       .then((datos) => {
-        setDocumentos(datos)
-        guardarSS('datos', JSON.stringify(datos))
+        const texto = JSON.stringify(datos)
+        if (texto !== ultimaLista.current) aplicarLista(datos, texto)
         setEstado('ok')
       })
       .catch(() => {
         if (!hayDatos.current) setEstado('error')
       })
-  }, [])
+  }, [area, aplicarLista])
 
   useEffect(() => {
     cargar()
+  }, [cargar])
+  // Si la lista se mostró desde lo guardado en el equipo y del servidor llegó otra (api.ts de Qillqa, 2026-11-13).
+  useEffect(() => {
+    const oir = (e: Event) => { if (((e as CustomEvent<{ ruta?: string }>).detail?.ruta ?? '').startsWith('/api/documentos')) cargar() }
+    window.addEventListener('qillqa:lectura-nueva', oir)
+    return () => window.removeEventListener('qillqa:lectura-nueva', oir)
+  }, [cargar])
+  // La lista al día sin refrescar (2026-10-26): al volver a la pestaña, cada minuto mientras se ve y cuando otra
+  // pestaña crea, guarda o duplica un documento (canalDocumentos.ts).
+  useEffect(() => {
+    const siVisible = () => { if (document.visibilityState === 'visible') cargar() }
+    document.addEventListener('visibilitychange', siVisible)
+    const reloj = window.setInterval(siVisible, 60_000)
+    const dejar = alCambiarDocumentos(cargar)
+    return () => {
+      document.removeEventListener('visibilitychange', siVisible)
+      window.clearInterval(reloj)
+      dejar()
+    }
   }, [cargar])
 
   // Persistir la vista durante la sesión (continuidad de navegación).
@@ -896,47 +1084,42 @@ export default function Bandeja() {
     const t = filtro.trim().toLowerCase()
     const enBusqueda = busqueda !== null
     const filtrados = (busqueda ?? documentos).filter((d) => {
+      if (!area && !pasaEtiquetas(d.etiquetas, filtroEtiquetas, d.etiquetas_auto)) return false
       // En modo búsqueda avanzada el SERVIDOR ya filtró (incluye el CONTENIDO
       // del documento, que la fila no trae): no re-filtrar aquí para no
       // descartar coincidencias de contenido.
+      for (const [clave, elegidos] of Object.entries(filtrosCol)) {
+        if (elegidos.length && !valoresDe(d, clave).some((v) => elegidos.includes(v))) return false
+      }
       if (enBusqueda) return true
       if (filtroEstado !== 'TODOS' && d.estado !== filtroEstado) return false
       if (filtroTipo !== 'TODOS' && d.tipo !== filtroTipo) return false
       if (soloMios && !esMio(d)) return false
       if (!t) return true
-      const etq = (ETIQUETA_ESTADO[d.estado] ?? d.estado).toLowerCase()
-      return (
-        d.numero_completo.toLowerCase().includes(t) ||
-        d.asunto.toLowerCase().includes(t) ||
-        d.destinatario.toLowerCase().includes(t) ||
-        d.destinatarios.some((x) => x.toLowerCase().includes(t)) ||
-        d.instituciones.some((x) => x.toLowerCase().includes(t)) ||
-        d.tipo_nombre.toLowerCase().includes(t) ||
-        etq.includes(t) ||
-        (d.fecha ?? '').toLowerCase().includes(t)
-      )
+      // «#125» o «borrador 125»: el identificador del borrador.
+      const idBuscado = t.match(/^(?:#|borrador\s*#?)\s*(\d+)$/)?.[1]
+      if (idBuscado) return d.numero == null && String(d.id) === idBuscado
+      // Sin tildes, palabra por palabra (ordenBandeja.ts::coincideBusqueda, 2026-11-13).
+      return coincideBusqueda(d, t, ETIQUETA_ESTADO[d.estado] ?? d.estado)
     })
-    // La dirección invierte el COMPARADOR, no la lista: así los borradores (sin número) van
-    // SIEMPRE PRIMERO en los órdenes por número y por tipo, en las dos direcciones (Edison
-    // 2026-10-06: al final «no aparecen»; son lo que se está trabajando), del más reciente al más
-    // antiguo; después, los numerados.
-    const signo = ordenDir === 'desc' ? -1 : 1
-    const sinNumero = (a: ResumenDocumento, b: ResumenDocumento) =>
-      Number(b.numero == null) - Number(a.numero == null) ||
-      (a.numero == null && b.numero == null ? b.actualizado_en.localeCompare(a.actualizado_en) : 0)
-    const porNumero = (a: ResumenDocumento, b: ResumenDocumento) =>
-      signo * ((a.numero ?? 0) - (b.numero ?? 0)) || (b.fecha ?? '').localeCompare(a.fecha ?? '') || a.tipo.localeCompare(b.tipo)
-    const comparadores: Record<string, (a: ResumenDocumento, b: ResumenDocumento) => number> = {
-      reciente: (a, b) => signo * b.actualizado_en.localeCompare(a.actualizado_en),
-      numero: (a, b) => sinNumero(a, b) || porNumero(a, b),
-      tipo: (a, b) => signo * a.tipo_nombre.localeCompare(b.tipo_nombre) || sinNumero(a, b) || porNumero(a, b),
+    // Borradores primero, ocultos y archivados al final: ordenBandeja.ts (la ficha recorre el mismo orden).
+    return ordenar(filtrados, orden, ordenDir)
+  }, [busqueda, documentos, filtro, filtroEstado, filtroTipo, filtrosCol, orden, ordenDir, soloMios, filtroEtiquetas, area])
+  // Lo que se ve, en su orden, para el ‹ › de la ficha (sin esperar a cargar: una lista vacía no pisa la anterior).
+  useEffect(() => {
+    if (estado === 'ok') guardarLista(visibles.map((d) => d.id), sessionStorage)
+  }, [visibles, estado])
+  // Los valores de cada columna filtrable, con cuántos documentos tiene cada uno (de la lista entera).
+  const valoresColumna = useMemo(() => {
+    const salida: Record<string, ValorColumna[]> = {}
+    for (const clave of FILTRABLES) {
+      const cuenta = new Map<string, number>()
+      for (const d of busqueda ?? documentos) for (const v of new Set(valoresDe(d, clave))) cuenta.set(v, (cuenta.get(v) ?? 0) + 1)
+      salida[clave] = [...cuenta].map(([valor, cantidad]) => ({ valor, cantidad }))
+        .sort((a, b) => (clave === 'fecha' ? 0 : b.cantidad - a.cantidad) || a.valor.localeCompare(b.valor, 'es'))
     }
-    const dirigidos = [...filtrados].sort(comparadores[orden])
-    // Ocultos y archivados SIEMPRE al final (también para el administrador):
-    // la vista queda enfocada en lo activo, sin eliminarlos del sistema.
-    const relegado = (d: ResumenDocumento) => d.oculto || d.estado === 'ARCHIVADO'
-    return [...dirigidos.filter((d) => !relegado(d)), ...dirigidos.filter(relegado)]
-  }, [busqueda, documentos, filtro, filtroEstado, filtroTipo, orden, ordenDir, soloMios])
+    return salida
+  }, [busqueda, documentos])
 
   // Al cambiar filtros/orden se vuelve a la primera página, PERO no en el
   // primer render (ahí se restaura la página guardada de la sesión).
@@ -949,6 +1132,8 @@ export default function Bandeja() {
     setPagina(0)
   }, [filtro, filtroEstado, filtroTipo, orden, ordenDir, busqueda])
 
+  // Su lugar en la lista que se ve (1, 2, 3…): la columna «N.º» de «Mi área».
+  const posicion = useMemo(() => new Map(visibles.map((d, i) => [d.id, i + 1])), [visibles])
   const paginados = useMemo(
     () => visibles.slice(pagina * porPagina, (pagina + 1) * porPagina),
     [visibles, pagina, porPagina],
@@ -1014,10 +1199,97 @@ export default function Bandeja() {
     }
   }
 
+  // Quién ve un borrador (2026-10-29, servicios/visibilidad.py): encendido, todos; apagado, solo su autor. Se cambia
+  // aquí, en «Mi área» y en el documento; la fila se actualiza sin recargar la lista.
+  const alternarPrivado = async (doc: ResumenDocumento, e: React.SyntheticEvent) => {
+    e.stopPropagation()
+    try {
+      const r = await api<{ privado: boolean; oculto: boolean }>(`/api/documentos/${doc.id}/privado`, {
+        method: 'PUT',
+        body: JSON.stringify({ privado: !doc.privado }),
+      })
+      setDocumentos((ds) => ds.map((d) => (d.id === doc.id ? { ...d, privado: r.privado, oculto: r.oculto } : d)))
+      avisarCambioDocumentos()
+      setAvisoOk(r.privado ? 'Solo usted lo ve. Al numerarlo o enviarlo a revisión, lo verán todos.' : 'Lo ven todos.')
+    } catch (err) {
+      setErrorAccion(err instanceof Error ? err.message : 'No se pudo cambiar quién lo ve.')
+    }
+  }
+  // La pastilla de la fila: «Solo usted» siempre que lo sea; en «Mi área», también «Todos», y se pulsa para cambiar.
+  const pastillaVisibilidad = (doc: ResumenDocumento, sx: object, corta = false) => {
+    if (!doc.privado && !(area && doc.puede_privar && doc.estado === 'BORRADOR')) return null
+    // En la columna angosta del número de la tabla, «Solo usted» con su ojito, pequeño y sin recuadro: la pastilla se
+    // cortaba («Solo …») y el ojo suelto no se entendía (Edison 2026-10-29).
+    if (corta) {
+      const texto = (
+        <Box
+          component="span"
+          role={doc.puede_privar ? 'button' : undefined}
+          onClick={doc.puede_privar ? (e: React.MouseEvent) => void alternarPrivado(doc, e) : undefined}
+          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 11, fontWeight: 600, lineHeight: 1, color: 'text.secondary', whiteSpace: 'nowrap', overflow: 'visible', cursor: doc.puede_privar ? 'pointer' : 'default', '&:hover': doc.puede_privar ? { color: 'text.primary' } : {}, ...sx }}
+        >
+          <VisibilityOffIcon sx={{ fontSize: 12 }} />
+          Solo usted
+        </Box>
+      )
+      return doc.puede_privar ? <Tooltip title="Solo usted lo ve. Pulse para mostrarlo a todos">{texto}</Tooltip> : texto
+    }
+    const chip = (
+      <Chip
+        size="small"
+        label={doc.privado ? 'Solo usted' : 'Todos'}
+        variant="outlined"
+        icon={doc.privado ? <VisibilityOffIcon sx={{ fontSize: '14px !important' }} /> : <VisibilityIcon sx={{ fontSize: '14px !important' }} />}
+        onClick={doc.puede_privar ? (e) => void alternarPrivado(doc, e) : undefined}
+        // 24 px cuando se pulsa (WCAG 2.5.8, 2026-11-13: medía 20); de solo lectura conserva los 20.
+        sx={{ height: doc.puede_privar ? 24 : 20, fontSize: 11, flexShrink: 0, ...sx }}
+      />
+    )
+    return doc.puede_privar
+      ? <Tooltip title={doc.privado ? 'Encender: que lo vean todos' : 'Apagar: solo usted lo verá'}>{chip}</Tooltip>
+      : chip
+  }
+
+  // El IDENTIFICADOR del borrador (Edison 2026-10-29: «cuando tenemos varios en borrador y queremos que alguien revise
+  // uno, no sabemos cómo indicárselo»): su n.º de registro, «#125», tenue junto a «S/N», sin columna nueva. Es único,
+  // no cambia y nunca se confunde con el número oficial; se dice «el borrador 125» y se busca con «#125».
+  const idBorrador = (doc: ResumenDocumento, sx: object = {}) => doc.numero != null ? null : (
+    <Tooltip title={`Borrador #${doc.id}: dígalo así para que lo encuentren; se busca con «#${doc.id}»`}>
+      <Box component="span" sx={{ display: 'inline-block', fontSize: 12, fontWeight: 600, lineHeight: 1.5, color: 'text.secondary', bgcolor: 'action.hover', borderRadius: 1, px: 0.6, fontVariantNumeric: 'tabular-nums', letterSpacing: 0.2, flexShrink: 0, ...sx }}>
+        #{doc.id}
+      </Box>
+    </Tooltip>
+  )
+  // «Mi área»: el interruptor de quién lo ve y abrir en Formato Word, cada uno en su columna (2026-10-29).
+  const interruptorVisibilidad = (doc: ResumenDocumento) => {
+    const activo = doc.estado === 'BORRADOR' && (doc.puede_privar || doc.privado)
+    if (!activo) return <Typography variant="caption" color="text.secondary">Todos</Typography>
+    return (
+      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25 }}>
+        <Switch
+          size="small"
+          checked={!doc.privado}
+          disabled={!doc.puede_privar}
+          onChange={(e) => void alternarPrivado(doc, e)}
+          inputProps={{ 'aria-label': doc.privado ? 'Mostrar a todos' : 'Solo yo' }}
+        />
+        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{doc.privado ? 'Solo usted' : 'Todos'}</Typography>
+      </Box>
+    )
+  }
+  const botonWord = (doc: ResumenDocumento) => (
+    <Tooltip title="Abrir en Formato Word">
+      <IconButton size="small" aria-label="Abrir en Formato Word" onClick={(e) => { e.stopPropagation(); navegar(`/documentos/word?doc=${doc.id}`) }}>
+        <ArticleOutlinedIcon fontSize="small" />
+      </IconButton>
+    </Tooltip>
+  )
+
   const eliminar = async (doc: ResumenDocumento, e: React.MouseEvent) => {
     e.stopPropagation()
     const etiqueta = doc.numero ? doc.numero_completo : 'este borrador'
-    if (!(await confirmar(`¿Eliminar ${etiqueta}? Esta acción no se puede deshacer.`, { aceptar: 'Eliminar', peligro: true })))
+    // A la papelera (2026-10-22): se recupera 30 días desde «⋮ › Papelera».
+    if (!(await confirmar(`¿Eliminar ${etiqueta}? Va a la papelera: se puede restaurar durante 30 días.`, { aceptar: 'Eliminar', peligro: true })))
       return
     try {
       await api(`/api/documentos/${doc.id}`, { method: 'DELETE' })
@@ -1071,6 +1343,16 @@ export default function Bandeja() {
   // Punto de entrada desde el menú de estado: decide si hace falta diálogo.
   const pedirCambioEstado = (doc: ResumenDocumento, destino: string) => {
     setMenuEstado(null)
+    // A revisión, siempre con revisor (Edison 2026-10-26): la misma ventana que en el documento. Antes, lo mínimo
+    // (Edison 2026-10-29: «un oficio casi sin nada no puede llegar hasta revisión»).
+    if (destino === 'EN_REVISION') {
+      if (doc.faltan?.length) {
+        setErrorAccion(avisoFaltan('enviar a revisión', doc.faltan))
+        return
+      }
+      setRevisionDe(doc)
+      return
+    }
     if (PIDEN_COMENTARIO.includes(destino)) {
       setComentario('')
       setEncargadoA('')
@@ -1116,17 +1398,57 @@ export default function Bandeja() {
     }
   }
 
+  // El cargo elegido desde la bandeja pasa por la misma ventanita que en el documento (DialogoCargo):
+  // por dónde se entregó, la fecha de recepción y el n.º de expediente (2026-10-26).
+  const [revisionDe, setRevisionDe] = useState<ResumenDocumento | null>(null)
+  const [cargoBandeja, setCargoBandeja] = useState<{ doc: ResumenDocumento; archivo: File; destinatario: string } | null>(null)
+  const [subiendoCargo, setSubiendoCargo] = useState(false)
+  const subirCargo = async (d: DatosCargo) => {
+    if (!cargoBandeja) return
+    const { doc, archivo } = cargoBandeja
+    const fd = new FormData()
+    fd.append('archivo', archivo)
+    fd.append('categoria', d.copia ? 'recepcion_copia' : 'recepcion')
+    if (d.etiqueta) fd.append('etiqueta', d.etiqueta)
+    fd.append('fecha_recepcion', d.fecha_recepcion)
+    fd.append('expediente', d.expediente)
+    fd.append('medio', d.medio)
+    setSubiendoCargo(true)
+    try {
+      const r = await subirArchivo<{ envio_automatico?: boolean }>(`/api/documentos/${doc.id}/adjuntos`, fd)
+      if (r?.envio_automatico) {
+        setAvisoOk(`${doc.numero_completo}: marcado como «Enviado» automáticamente (firmado + constancias completas).`)
+      }
+      setCargoBandeja(null)
+      cargar()
+    } catch (err) {
+      setErrorAccion(err instanceof Error ? err.message : 'No se pudo subir el cargo.')
+    } finally {
+      setSubiendoCargo(false)
+    }
+  }
+
   const subirDoc = (
     doc: ResumenDocumento,
     categoria: 'firmado' | 'recepcion',
     etiqueta = '',
   ) => {
+    // Sin firmado no hay cargo (Edison 2026-10-26; el servidor lo exige igual).
+    if (categoria === 'recepcion' && !doc.firmado_id) {
+      setErrorAccion(`${doc.numero_completo}: primero suba el documento firmado; el cargo acredita que se entregó ese documento.`)
+      return
+    }
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = categoria === 'firmado' ? ACEPTA_FIRMADO : '.pdf,.jpg,.jpeg,.png'
     input.onchange = async () => {
       const file = input.files?.[0]
       if (!file) return
+      if (categoria === 'recepcion') {
+        const libre = doc.destinatarios.find((x) => !doc.recepciones.some((r) => r.etiqueta === x)) ?? ''
+        setCargoBandeja({ doc, archivo: file, destinatario: etiqueta || (doc.destinatarios.length > 1 ? libre : '') })
+        return
+      }
       const fd = new FormData()
       fd.append('archivo', file)
       fd.append('categoria', categoria)
@@ -1177,9 +1499,9 @@ export default function Bandeja() {
     )
   }
 
-  // Celda ✓/subir para el documento firmado (uno por documento).
+  // Celda ✓/subir para el documento firmado (uno por documento). Sin número no hay firmado (el servidor responde 409).
   const celdaFirmado = (doc: ResumenDocumento) =>
-    doc.firmado_id ? (
+    doc.numero == null && !doc.firmado_id ? null : doc.firmado_id ? (
       <Tooltip title="Descargar documento firmado">
         <IconButton size="small" color="success" onClick={(e) => { parar(e); descargarDoc(doc, doc.firmado_id!, 'firmado') }}>
           <CheckCircleIcon fontSize="small" />
@@ -1411,6 +1733,36 @@ export default function Bandeja() {
     return null
   }
 
+  // Lo que aún no tiene número, en su propio tramo y con un fondo tenue (2026-11-17, Edison: los borradores y los
+  // numerados repetían «Ayer» y se confundían). Solo en el orden por número, que es el que los pone arriba.
+  const tramoSinNumero = (doc: ResumenDocumento) => seccionBandeja(doc, orden) === 'sin-numero'
+  const FONDO_SIN_NUMERO = (t: Theme) => alpha(t.palette.text.primary, t.palette.mode === 'dark' ? 0.07 : 0.045)
+  // La línea sutil que separa los días (2026-10-27): «Hoy», «Ayer», «jueves 22 de octubre» y un filete tenue.
+  const lineaDia = (clave: string, i: number, enTarjetas = false, sinNumero = false) => {
+    const linea = (
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: enTarjetas ? 0.5 : 1.5, pt: i === 0 ? 0.25 : 1, pb: 0.25, bgcolor: sinNumero ? FONDO_SIN_NUMERO : undefined }}>
+        <Typography component="span" sx={{ fontSize: 11, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap' }}>{etiquetaDia(clave)}</Typography>
+        <Box sx={{ flex: 1, borderTop: 1, borderColor: 'divider' }} />
+      </Box>
+    )
+    return enTarjetas
+      ? <Box key={`dia-${clave}-${i}`} sx={{ gridColumn: '1 / -1' }}>{linea}</Box>
+      : <TableRow key={`dia-${clave}-${i}`}><TableCell colSpan={columnasVisibles.length} sx={{ p: 0, borderBottom: 'none' }}>{linea}</TableCell></TableRow>
+  }
+  const lineaSeccion = (clave: string, n: number, i: number, enTarjetas = false) => {
+    const sin = clave === 'sin-numero'
+    const linea = (
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, px: enTarjetas ? 0.5 : 1.5, pt: i === 0 ? 0.75 : 2, pb: 0.5, bgcolor: sin ? FONDO_SIN_NUMERO : undefined }}>
+        <Typography component="span" sx={{ fontSize: 13, fontWeight: 700 }}>{TITULO_SECCION[clave] ?? clave}</Typography>
+        <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary' }}>
+          {n}{sin ? ` · borradores y en trámite` : ''}
+        </Typography>
+      </Box>
+    )
+    return enTarjetas
+      ? <Box key={`sec-${clave}-${i}`} sx={{ gridColumn: '1 / -1' }}>{linea}</Box>
+      : <TableRow key={`sec-${clave}-${i}`}><TableCell colSpan={columnasVisibles.length} sx={{ p: 0, borderBottom: 'none' }}>{linea}</TableCell></TableRow>
+  }
   const tarjeta = (doc: ResumenDocumento) => {
     const varios = doc.destinatarios.length > 1
     const principal = varios ? doc.destinatarios[0] : doc.destinatario
@@ -1438,15 +1790,22 @@ export default function Bandeja() {
           opacity: doc.oculto ? 0.6 : 1,
           borderColor: doc.id === ultimoDoc ? 'primary.main' : 'divider',
           borderLeftWidth: doc.id === ultimoDoc ? 3 : 1,
-          bgcolor: marcado ? 'action.selected' : 'background.paper',
+          // Opaca: el velo del borrador va sobre blanco, no sobre la luz del fondo (2026-11-25).
+          bgcolor: 'background.paper',
+          backgroundImage: (t: Theme) => { const velo = marcado ? t.palette.action.selected : tramoSinNumero(doc) ? FONDO_SIN_NUMERO(t) : ''; return velo ? `linear-gradient(${velo}, ${velo})` : 'none' },
         }}
       >
-        <Checkbox
-          size="small"
-          checked={marcado}
-          onChange={() => alternar(doc.id)}
-          inputProps={{ 'aria-label': `Seleccionar ${doc.numero_completo}` }}
-        />
+        {!area && (
+          <Checkbox
+            size="small"
+            checked={marcado}
+            onChange={() => alternar(doc.id)}
+            inputProps={{ 'aria-label': `Seleccionar ${doc.numero_completo}` }}
+            // Con ratón, la casilla aparece al pasar por la tarjeta o cuando ya se está eligiendo (2026-11-12, Ley de
+            // Hick: un control menos que leer en cada tarjeta); en lo táctil sigue a la vista. Guarda su lugar.
+            sx={seleccion.size ? undefined : { '@media (hover: hover) and (pointer: fine)': { opacity: 0, transition: 'opacity .15s', 'article:hover &, article:focus-within &': { opacity: 1 } } }}
+          />
+        )}
         {/* Solo el CUERPO de la tarjeta abre el documento (Edison 2026-10-19, con el cuadro rojo: número,
             tipo, asunto, destinatario y la línea del estado); la casilla, el ⋮, el seguimiento, el estado,
             el trámite y el clip hacen lo suyo y no abren nada. La pulsación larga, también solo aquí. */}
@@ -1457,18 +1816,24 @@ export default function Bandeja() {
           onClick={() => tocar(doc.id)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tocar(doc.id) } }}
           {...pulsacionLarga(abreVisorRapido(doc.estado) ? () => abrir(doc.id) : undefined)}
-          sx={{ ...SX_SIN_SELECCION, flex: 1, minWidth: 0, pt: 0.5, cursor: 'pointer', borderRadius: 1, '&:active': { bgcolor: 'action.hover' } }}
+          sx={{ ...SX_SIN_SELECCION, flex: 1, minWidth: 0, pt: 0.5, pl: area ? 1 : 0, cursor: 'pointer', borderRadius: 1, '&:active': { bgcolor: 'action.hover' } }}
         >
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, minWidth: 0 }}>
-            <Typography component="span" sx={{ fontWeight: 700, fontSize: 15, flexShrink: 0 }}>
+            {/* «Mi área»: su lugar en la lista, 1, 2, 3… (2026-10-29). */}
+            {area && <Typography component="span" sx={{ fontSize: 13, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{posicion.get(doc.id)}.</Typography>}
+            <Typography component="span" sx={{ fontWeight: 700, fontSize: 16, flexShrink: 0 }}>
               {doc.numero != null ? `N.º ${String(doc.numero).padStart(4, '0')}` : 'S/N'}
             </Typography>
-            <Typography component="span" noWrap sx={{ fontSize: 12.5, color: 'text.secondary', minWidth: 0 }}>
+            {idBorrador(doc)}
+            {/* El tipo, entero (2026-10-29: «Moción de orden del día» se cortaba). */}
+            <Typography component="span" sx={{ fontSize: 13, color: 'text.secondary', minWidth: 0, lineHeight: 1.3 }}>
               {doc.tipo_nombre}
             </Typography>
             {doc.oculto && (
               <Chip size="small" label="Oculto" color="warning" variant="outlined" sx={{ height: 18, fontSize: 11, flexShrink: 0 }} />
             )}
+            {/* Pegada a la derecha: las de todas las tarjetas quedan en una misma línea vertical (2026-10-29). */}
+            {pastillaVisibilidad(doc, { ml: 'auto' })}
           </Box>
           <Typography
             sx={{
@@ -1484,8 +1849,11 @@ export default function Bandeja() {
           >
             {doc.asunto || '(sin asunto)'}
           </Typography>
+          {/* El plazo que apremia, bajo el asunto como en la tabla (2026-10-26). */}
+          <AvisoPlazo plazo={doc.plazo} atendido={doc.atendido} alReiterar={esEquipo ? () => reiterarDoc(doc) : undefined} />
+          <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} />
           {destino && (
-            <Typography noWrap sx={{ fontSize: 12.5, color: 'text.secondary', mt: 0.25 }}>
+            <Typography sx={{ fontSize: 13, color: 'text.secondary', mt: 0.25, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>
               {destino}
             </Typography>
           )}
@@ -1519,7 +1887,7 @@ export default function Bandeja() {
             const falta = ['FIRMADO', 'ENVIADO'].includes(doc.estado) ? faltaTramite(doc.tramite) : ''
             const linea = [falta, doc.responsable && `A cargo de ${doc.responsable}`].filter(Boolean).join(' · ')
             return linea ? (
-              <Typography noWrap sx={{ fontSize: 12, color: 'text.secondary', mt: 0.5 }}>{linea}</Typography>
+              <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: 0.5, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>{linea}</Typography>
             ) : null
           })()}
         </Box>
@@ -1532,22 +1900,25 @@ export default function Bandeja() {
           </IconButton>
           {/* Seguimiento a la vista también en la tarjeta: es la función que
               el diputado usa para observar de corrido. */}
-          <IconButton
-            onClick={() => setDlgGestion(doc)}
-            aria-label={`Seguimiento de ${doc.numero_completo}`}
-          >
-            <Badge
-              badgeContent={doc.comentarios_pendientes}
-              color="warning"
-              sx={{ '& .MuiBadge-badge': { height: 15, minWidth: 15, fontSize: 10, px: 0.4 } }}
+          {/* En «Mi área», abrir en Formato Word en su lugar (el seguimiento sigue en el ⋮). */}
+          {area ? botonWord(doc) : (
+            <IconButton
+              onClick={() => setDlgGestion(doc)}
+              aria-label={`Seguimiento de ${doc.numero_completo}`}
             >
-              <FactCheckIcon
-                fontSize="small"
-                color={doc.comentarios_pendientes > 0 ? 'warning' : 'primary'}
-                sx={doc.comentarios_pendientes > 0 ? undefined : { opacity: 0.7 }}
-              />
-            </Badge>
-          </IconButton>
+              <Badge
+                badgeContent={doc.comentarios_pendientes}
+                color="warning"
+                sx={{ '& .MuiBadge-badge': { height: 16, minWidth: 16, fontSize: 11, px: 0.4 } }}
+              >
+                <FactCheckIcon
+                  fontSize="small"
+                  color={doc.comentarios_pendientes > 0 ? 'warning' : 'primary'}
+                  sx={doc.comentarios_pendientes > 0 ? undefined : { opacity: 0.7 }}
+                />
+              </Badge>
+            </IconButton>
+          )}
         </Box>
       </Paper>
     )
@@ -1561,7 +1932,7 @@ export default function Bandeja() {
     const items: React.ReactNode[] = []
     if (doc) {
       const subtitulo = (clave: string, texto: string) => (
-        <ListSubheader key={`sub-${clave}`} sx={{ lineHeight: '30px', fontSize: 11.5, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+        <ListSubheader key={`sub-${clave}`} sx={{ lineHeight: '30px', fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.5 }}>
           {texto}
         </ListSubheader>
       )
@@ -1581,7 +1952,14 @@ export default function Bandeja() {
         ...(esEquipo && doc.origen !== 'manual' ? [
           <MenuItem key="duplicar" onClick={() => { cerrar(); void duplicar(doc.id) }}>
             <ListItemIcon><ContentCopyOutlinedIcon fontSize="small" /></ListItemIcon>
-            <ListItemText primary="Duplicar como borrador" secondary="Copia todo para editar" />
+            <ListItemText primary="Duplicar…" secondary="Una o varias copias, para otros destinatarios" />
+          </MenuItem>,
+        ] : []),
+        // «Enviar» con todas las vías (2026-10-31): mesa de partes, WhatsApp, correo o en físico; solo con número.
+        ...(doc.tramite?.ambito !== 'interno' && doc.numero != null ? [
+          <MenuItem key="enviar" onClick={() => { cerrar(); setEnviarDoc(doc.id) }}>
+            <ListItemIcon><SendOutlinedIcon fontSize="small" /></ListItemIcon>
+            <ListItemText primary="Enviar…" secondary="Mesa de partes, WhatsApp, correo o en físico" />
           </MenuItem>,
         ] : []),
         // Solo externos: lo interno del Congreso va por el STD, no por mesa de partes.
@@ -1611,13 +1989,13 @@ export default function Bandeja() {
           items.push(
             <MenuItem key={`est-${destino}`} onClick={() => { cerrar(); pedirCambioEstado(doc, destino) }}>
               <ListItemIcon><SwapHorizIcon fontSize="small" /></ListItemIcon>
-              <ListItemText primary={`Pasar a «${ETIQUETA_ESTADO[destino] ?? destino}»`} />
+              <ListItemText primary={`Pasar a «${ETIQUETA_ESTADO[destino] ?? destino}»`} secondary={destino === 'EN_REVISION' && doc.faltan?.length ? `Falta: ${enumerar(doc.faltan)}` : undefined} />
             </MenuItem>,
           ),
         )
       }
       items.push(subtitulo('archivos', 'Archivos'))
-      items.push(
+      if (doc.numero != null || doc.firmado_id) items.push(
         doc.firmado_id ? (
           <MenuItem key="firmado" onClick={() => { cerrar(); descargarDoc(doc, doc.firmado_id!, 'firmado') }}>
             <ListItemIcon><CheckCircleIcon fontSize="small" color="success" /></ListItemIcon>
@@ -1696,6 +2074,17 @@ export default function Bandeja() {
           </MenuItem>
         ),
       )
+      if (doc.puede_privar || (doc.privado && doc.estado === 'BORRADOR')) {
+        items.push(
+          <MenuItem key="privado" disabled={!doc.puede_privar} onClick={(e) => { cerrar(); void alternarPrivado(doc, e) }}>
+            <ListItemIcon>{doc.privado ? <VisibilityIcon fontSize="small" /> : <VisibilityOffIcon fontSize="small" />}</ListItemIcon>
+            <ListItemText
+              primary={doc.privado ? 'Mostrar a todos' : 'Solo yo'}
+              secondary={doc.privado ? 'Encender: lo verá todo el equipo' : 'Apagar: nadie más lo ve hasta numerarlo'}
+            />
+          </MenuItem>,
+        )
+      }
       if (esAdmin || puedeEliminar(doc)) items.push(<Divider key="div-admin" />)
       if (esAdmin) {
         items.push(
@@ -1771,210 +2160,277 @@ export default function Bandeja() {
         </TableRow>
       )
     }
-    return paginados.map((doc) => (
+    const filaDe = (doc: ResumenDocumento) => (
       <TableRow
         key={doc.id}
         hover
         selected={doc.id === ultimoDoc}
-        sx={{ cursor: 'pointer', opacity: doc.oculto ? 0.55 : 1 }}
+        sx={{ cursor: 'pointer', opacity: doc.oculto ? 0.55 : 1, ...(tramoSinNumero(doc) ? { bgcolor: FONDO_SIN_NUMERO } : {}) }}
         onClick={() => tocar(doc.id)}
       >
-        <TableCell align="center" onClick={parar} sx={{ px: 0.5 }}>
-          <Checkbox
-            size="small"
-            sx={{ p: 0.25 }}
-            checked={seleccion.has(doc.id)}
-            onChange={() => alternar(doc.id)}
-            inputProps={{ 'aria-label': `Seleccionar ${doc.numero_completo}` }}
-          />
-        </TableCell>
-        <TableCell align="center" onClick={parar} sx={{ px: 0.25 }}>
-          {/* Seguimiento y gestión: observar, encargar y registrar en el STD
-              sin abrir el documento. Disponible para todos los roles —la API
-              ya decide quién puede qué—, y es lo que le faltaba al diputado
-              para observar de corrido desde la bandeja. Con observaciones
-              pendientes se enciende y lleva el número. */}
-          <Tooltip
-            title={
-              doc.comentarios_pendientes > 0
-                ? `Seguimiento · ${doc.comentarios_pendientes} pendiente(s): observaciones, encargo y ruta del trámite`
-                : 'Seguimiento: observaciones, encargo y ruta del trámite'
-            }
-          >
-            <IconButton
+        {ver('n') && (
+          <TableCell align="center" sx={{ color: 'text.secondary', fontSize: 13, fontVariantNumeric: 'tabular-nums' }}>{posicion.get(doc.id)}</TableCell>
+        )}
+        {ver('sel') && (
+          <TableCell align="center" onClick={parar} sx={{ px: 0.5 }}>
+            <Checkbox
               size="small"
-              onClick={() => setDlgGestion(doc)}
-              aria-label={`Seguimiento de ${doc.numero_completo}`}
-            >
-              <Badge
-                badgeContent={doc.comentarios_pendientes}
-                color="warning"
-                sx={{ '& .MuiBadge-badge': { height: 15, minWidth: 15, fontSize: 10, px: 0.4 } }}
-              >
-                <FactCheckIcon
-                  fontSize="small"
-                  color={doc.comentarios_pendientes > 0 ? 'warning' : 'primary'}
-                  sx={doc.comentarios_pendientes > 0 ? undefined : { opacity: 0.7 }}
-                />
-              </Badge>
-            </IconButton>
-          </Tooltip>
-        </TableCell>
-        <TableCell sx={{ overflow: 'hidden' }}>
-          <Box sx={sxLineas('tipo')}>{doc.tipo_nombre}</Box>
-        </TableCell>
-        <TableCell sx={{ overflow: 'hidden' }}>
-          {/* El origen (Archivo/Plataforma) ya no ocupa un chip: va en el
-              tooltip (pedido 2026-08-24: vista limpia, sin etiquetas). */}
-          <Tooltip
-            title={`${doc.numero_completo} · ${ETIQUETA_ORIGEN[doc.origen] ?? 'Plataforma'}`}
-            placement="top-start"
-          >
-            <Box sx={sxLineas('numero')}>
-              {doc.numero != null ? String(doc.numero).padStart(4, '0') : 'S/N'}
-            </Box>
-          </Tooltip>
-          {doc.oculto && (
-            <Chip
-              size="small"
-              label="Oculto"
-              color="warning"
-              variant="outlined"
-              sx={{ mt: 0.5, height: 18, fontSize: 11 }}
+              sx={{ p: 0.25 }}
+              checked={seleccion.has(doc.id)}
+              onChange={() => alternar(doc.id)}
+              inputProps={{ 'aria-label': `Seleccionar ${doc.numero_completo}` }}
             />
-          )}
-        </TableCell>
-        <TableCell sx={{ overflow: 'hidden' }}>
-          <Tooltip
-            title={doc.asunto || ''}
-            placement="top-start"
-            disableHoverListener={!doc.asunto}
-          >
-            <Box sx={sxLineas('asunto')}>{doc.asunto || '(sin asunto)'}</Box>
-          </Tooltip>
-        </TableCell>
-        {celdaDestinatario(doc)}
-        {celdaInstitucion(doc)}
-        <TableCell onClick={parar}>
-          <EstadoDocumento
-            estado={doc.estado}
-            tamano="sm"
-            onClick={doc.transiciones.length ? (e) => setMenuEstado({ el: e.currentTarget, doc }) : undefined}
-          />
-        </TableCell>
-        <TableCell align="center" onClick={parar}>
-          <TextField
-            key={`folios-${doc.id}-${doc.folios ?? ''}`}
-            variant="standard"
-            type="number"
-            size="small"
-            defaultValue={doc.folios ?? ''}
-            onBlur={(e) => guardarFolios(doc, e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
-            inputProps={{ min: 0, 'aria-label': 'Folios', style: { width: 40, textAlign: 'center' } }}
-          />
-        </TableCell>
-        <TableCell align="center">{celdaFirmado(doc)}</TableCell>
-        <TableCell align="center" onClick={parar}>{celdaRecepcion(doc)}</TableCell>
-        <TableCell align="center" onClick={parar}>
-          <ChipTramite t={doc.tramite} onClick={() => abrirTramite(doc)} />
-        </TableCell>
-        <TableCell align="center" onClick={parar}>
-          {doc.tramite.std ? (
-            <Tooltip title={`Registrado en el STD${doc.tramite.std_numero ? ` — expediente ${doc.tramite.std_numero}` : ''}${doc.tramite.std_fecha ? ` (${doc.tramite.std_fecha})` : ''}`}>
-              <CheckCircleIcon fontSize="small" color="success" />
-            </Tooltip>
-          ) : (
-            <Tooltip title={doc.tramite.puede_std ? 'Pendiente de registrar en el STD. Clic para registrarlo.' : (doc.tramite.motivo_std || 'Todavía no corresponde registrarlo en el STD.')}>
-              <span>
-                <IconButton
-                  size="small"
-                  disabled={!doc.tramite.puede_std}
-                  onClick={() => abrirStd(doc)}
-                  aria-label="Registrar en el STD"
-                >
-                  <RadioButtonUncheckedIcon sx={{ fontSize: 18, opacity: 0.4 }} />
-                </IconButton>
-              </span>
-            </Tooltip>
-          )}
-        </TableCell>
-        <TableCell sx={{ overflow: 'hidden', fontSize: 13 }} onClick={parar}>
-          <Tooltip
-            title={
-              doc.comentarios_pendientes
-                ? `${doc.comentarios_pendientes} observación(es)/indicación(es) pendiente(s). `
-                  + 'Clic para verlas y atenderlas.'
-                : 'Clic para encargar el documento o registrar una observación.'
-            }
-          >
-            <Box
-              onClick={() => setDlgGestion(doc)}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 0.5,
-                minWidth: 0,
-                cursor: 'pointer',
-              }}
-            >
-              <Box sx={{ ...sxLineas('responsable'), color: doc.responsable ? 'text.primary' : 'text.disabled' }}>
-                {doc.responsable || '—'}
-              </Box>
-              {/* 2026-10-06: sin el chip con el conteo: lo repetía el seguimiento. */}
-            </Box>
-          </Tooltip>
-        </TableCell>
-        <TableCell align="center">{celdaAnexos(doc)}</TableCell>
-        {esEquipo && (
-          <TableCell sx={{ color: 'text.secondary', fontSize: 13, overflow: 'hidden' }}>
-            <Box sx={sxLineas('procesado')}>{doc.procesado_por || '—'}</Box>
           </TableCell>
         )}
-        <TableCell sx={{ overflow: 'hidden' }}>
-          <Tooltip title={`Última modificación: ${new Date(doc.actualizado_en).toLocaleString('es-PE')}`}>
-            <Box sx={sxLineas('fecha')}>
-              {fechaVisible(doc)}
-            </Box>
-          </Tooltip>
-        </TableCell>
-        <TableCell align="right" sx={{ whiteSpace: 'nowrap', px: 0.5 }}>
-          {esAdmin && (
+        {ver('seguimiento') && (
+          <TableCell align="center" onClick={parar} sx={{ px: 0.25 }}>
+            {/* Seguimiento y gestión: observar, encargar y registrar en el STD
+                sin abrir el documento. Disponible para todos los roles —la API
+                ya decide quién puede qué—, y es lo que le faltaba al diputado
+                para observar de corrido desde la bandeja. Con observaciones
+                pendientes se enciende y lleva el número. */}
             <Tooltip
               title={
-                doc.oculto
-                  ? 'Mostrar de nuevo (visible para todos los roles)'
-                  : 'Ocultar (solo lo verá el administrador, al final de la lista)'
+                doc.comentarios_pendientes > 0
+                  ? `Seguimiento · ${doc.comentarios_pendientes} pendiente(s): observaciones, encargo y ruta del trámite`
+                  : 'Seguimiento: observaciones, encargo y ruta del trámite'
               }
             >
               <IconButton
                 size="small"
-                onClick={(e) => alternarOculto(doc, e)}
-                aria-label={doc.oculto ? `Mostrar ${doc.numero_completo}` : `Ocultar ${doc.numero_completo}`}
+                onClick={() => setDlgGestion(doc)}
+                aria-label={`Seguimiento de ${doc.numero_completo}`}
               >
-                {doc.oculto ? (
-                  <VisibilityIcon fontSize="small" color="warning" />
-                ) : (
-                  <VisibilityOffIcon fontSize="small" sx={{ opacity: 0.45 }} />
-                )}
+                <Badge
+                  badgeContent={doc.comentarios_pendientes}
+                  color="warning"
+                  sx={{ '& .MuiBadge-badge': { height: 16, minWidth: 16, fontSize: 11, px: 0.4 } }}
+                >
+                  <FactCheckIcon
+                    fontSize="small"
+                    color={doc.comentarios_pendientes > 0 ? 'warning' : 'primary'}
+                    sx={doc.comentarios_pendientes > 0 ? undefined : { opacity: 0.7 }}
+                  />
+                </Badge>
               </IconButton>
             </Tooltip>
-          )}
-          {puedeEliminar(doc) && (
-            <Tooltip title="Eliminar">
-              <IconButton
+          </TableCell>
+        )}
+        {esEquipo && ver('autor') && (
+          <TableCell align="center" sx={{ px: 0.25 }}>
+            {doc.procesado_por ? (
+              <Tooltip title={`Procesado por ${doc.procesado_por}`} disableInteractive>
+                <Box component="span" sx={{ display: 'inline-grid', placeItems: 'center', width: 26, height: 26, borderRadius: '50%', bgcolor: 'action.hover', color: 'text.secondary', fontSize: 11, fontWeight: 600, letterSpacing: 0.2 }}>
+                  {iniciales(doc.procesado_por)}
+                </Box>
+              </Tooltip>
+            ) : null}
+          </TableCell>
+        )}
+        {ver('tipo') && (
+          <TableCell sx={{ overflow: 'hidden' }}>
+            {/* El tipo, entero: «Moción de orden del día» se cortaba (2026-10-29). */}
+            <Box sx={{ whiteSpace: 'normal', lineHeight: 1.3 }}>{doc.tipo_nombre}</Box>
+            {/* En la mini bandeja no hay columna de número: el identificador va bajo el tipo. */}
+            {area && idBorrador(doc, { mt: 0.4 })}
+          </TableCell>
+        )}
+        {ver('numero') && (
+          <TableCell sx={{ overflow: 'hidden' }}>
+            {/* El origen (Archivo/Plataforma) ya no ocupa un chip: va en el
+                tooltip (pedido 2026-08-24: vista limpia, sin etiquetas). */}
+            <Tooltip
+              title={`${doc.numero_completo} · ${ETIQUETA_ORIGEN[doc.origen] ?? 'Plataforma'}`}
+              placement="top-start"
+            >
+              {/* «S/N» y su «#125»: en una línea si caben, si no, uno bajo el otro (nunca cortados). */}
+              <Box sx={doc.numero == null ? { display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.5, rowGap: 0.25 } : sxLineas('numero')}>
+                {doc.numero != null ? String(doc.numero).padStart(4, '0') : 'S/N'}
+                {idBorrador(doc)}
+              </Box>
+            </Tooltip>
+            {doc.oculto && (
+              <Chip
                 size="small"
-                color="error"
-                onClick={(e) => eliminar(doc, e)}
-                aria-label={`Eliminar ${doc.numero_completo}`}
-              >
-                <DeleteOutlineIcon fontSize="small" />
-              </IconButton>
+                label="Oculto"
+                color="warning"
+                variant="outlined"
+                sx={{ mt: 0.5, height: 18, fontSize: 11 }}
+              />
+            )}
+            {pastillaVisibilidad(doc, { mt: 0.5 }, true)}
+          </TableCell>
+        )}
+        {ver('asunto') && (
+          <TableCell sx={{ overflow: 'hidden' }}>
+            <Tooltip
+              title={doc.asunto || ''}
+              placement="top-start"
+              disableHoverListener={!doc.asunto}
+            >
+              <Box sx={sxLineas('asunto')}>{doc.asunto || '(sin asunto)'}</Box>
             </Tooltip>
-          )}
-        </TableCell>
+            {/* ¿Hecho dos veces? (2026-10-22): un aviso discreto; un clic abre el otro. */}
+            {(doc.parecidos?.length ?? 0) > 0 && (
+              <Tooltip title={`Parece el mismo documento que: ${doc.parecidos!.map((p) => `${p.numero_completo}${p.fecha ? ` (${String(p.fecha).slice(8, 10)}/${String(p.fecha).slice(5, 7)})` : ''}`).join('; ')}. Revise que no esté repetido.`}>
+                <Box component="span" role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); abrir(doc.parecidos![0].id) }}
+                  sx={{ display: 'inline-flex', alignItems: 'center', minHeight: 24, fontSize: 12, color: PALETA.aviso, cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }}>
+                  ¿Repetido?
+                </Box>
+              </Tooltip>
+            )}
+            {/* El plazo que apremia, en la misma fila (2026-10-26, Edison: «sutil, en las filas existentes»): «Venció hace
+                N días hábiles · Reiterar» o «Vence en N días hábiles», bajo el asunto, donde se lee. */}
+            <AvisoPlazo plazo={doc.plazo} atendido={doc.atendido} alReiterar={esEquipo ? () => reiterarDoc(doc) : undefined} />
+            <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} />
+          </TableCell>
+        )}
+        {ver('destinatario') && celdaDestinatario(doc)}
+        {ver('institucion') && celdaInstitucion(doc)}
+        {ver('estado') && (
+          <TableCell onClick={parar}>
+            <EstadoDocumento
+              estado={doc.estado}
+              tamano="sm"
+              onClick={doc.transiciones.length ? (e) => setMenuEstado({ el: e.currentTarget, doc }) : undefined}
+            />
+          </TableCell>
+        )}
+        {ver('folios') && (
+          <TableCell align="center" onClick={parar}>
+            <TextField
+              key={`folios-${doc.id}-${doc.folios ?? ''}`}
+              variant="standard"
+              type="number"
+              size="small"
+              defaultValue={doc.folios ?? ''}
+              onBlur={(e) => guardarFolios(doc, e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+              inputProps={{ min: 0, 'aria-label': 'Folios', style: { width: 40, textAlign: 'center' } }}
+            />
+          </TableCell>
+        )}
+        {ver('firmado') && <TableCell align="center">{celdaFirmado(doc)}</TableCell>}
+        {ver('recepcion') && <TableCell align="center" onClick={parar}>{celdaRecepcion(doc)}</TableCell>}
+        {ver('tramite') && (
+          <TableCell align="center" onClick={parar}>
+            <ChipTramite t={doc.tramite} onClick={() => abrirTramite(doc)} />
+          </TableCell>
+        )}
+        {ver('std') && (
+          <TableCell align="center" onClick={parar}>
+            {doc.tramite.std ? (
+              <Tooltip title={`Registrado en el STD${doc.tramite.std_numero ? ` — expediente ${doc.tramite.std_numero}` : ''}${doc.tramite.std_fecha ? ` (${doc.tramite.std_fecha})` : ''}`}>
+                <CheckCircleIcon fontSize="small" color="success" />
+              </Tooltip>
+            ) : (
+              <Tooltip title={doc.tramite.puede_std ? 'Pendiente de registrar en el STD. Clic para registrarlo.' : (doc.tramite.motivo_std || 'Todavía no corresponde registrarlo en el STD.')}>
+                <span>
+                  <IconButton
+                    size="small"
+                    disabled={!doc.tramite.puede_std}
+                    onClick={() => abrirStd(doc)}
+                    aria-label="Registrar en el STD"
+                  >
+                    <RadioButtonUncheckedIcon sx={{ fontSize: 18, opacity: 0.4 }} />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
+          </TableCell>
+        )}
+        {ver('responsable') && (
+          <TableCell sx={{ overflow: 'hidden', fontSize: 13 }} onClick={parar}>
+            <Tooltip
+              title={
+                doc.comentarios_pendientes
+                  ? `${doc.comentarios_pendientes} observación(es)/indicación(es) pendiente(s). `
+                    + 'Clic para verlas y atenderlas.'
+                  : 'Clic para encargar el documento o registrar una observación.'
+              }
+            >
+              <Box
+                onClick={() => setDlgGestion(doc)}
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 0.5,
+                  minWidth: 0,
+                  cursor: 'pointer',
+                }}
+              >
+                <Box sx={{ ...sxLineas('responsable'), color: doc.responsable ? 'text.primary' : 'text.disabled' }}>
+                  {doc.responsable || '—'}
+                </Box>
+                {/* 2026-10-06: sin el chip con el conteo: lo repetía el seguimiento. */}
+              </Box>
+            </Tooltip>
+          </TableCell>
+        )}
+        {ver('anexos') && <TableCell align="center">{celdaAnexos(doc)}</TableCell>}
+        {ver('fecha') && (
+          <TableCell sx={{ overflow: 'hidden' }}>
+            <Tooltip title={`Última modificación: ${new Date(doc.actualizado_en).toLocaleString('es-PE')}`}>
+              <Box sx={sxLineas('fecha')}>
+                {fechaVisible(doc)}
+              </Box>
+            </Tooltip>
+          </TableCell>
+        )}
+        {ver('visible') && (
+          <TableCell onClick={parar} sx={{ whiteSpace: 'nowrap' }}>{interruptorVisibilidad(doc)}</TableCell>
+        )}
+        {ver('word') && (
+          <TableCell align="center" onClick={parar}>{botonWord(doc)}</TableCell>
+        )}
+        {ver('acciones') && (
+          <TableCell align="right" sx={{ whiteSpace: 'nowrap', px: 0.5 }}>
+            {/* En «Mi área», el ojo de «Ocultar» se confundía con el interruptor de al lado: queda en el ⋮. */}
+            {esAdmin && !area && (
+              <Tooltip
+                title={
+                  doc.oculto
+                    ? 'Mostrar de nuevo (visible para todos los roles)'
+                    : 'Ocultar (solo lo verá el administrador, al final de la lista)'
+                }
+              >
+                <IconButton
+                  size="small"
+                  onClick={(e) => alternarOculto(doc, e)}
+                  aria-label={doc.oculto ? `Mostrar ${doc.numero_completo}` : `Ocultar ${doc.numero_completo}`}
+                >
+                  {doc.oculto ? (
+                    <VisibilityIcon fontSize="small" color="warning" />
+                  ) : (
+                    <VisibilityOffIcon fontSize="small" sx={{ opacity: 0.45 }} />
+                  )}
+                </IconButton>
+              </Tooltip>
+            )}
+            {puedeEliminar(doc) && (
+              <Tooltip title="Eliminar">
+                <IconButton
+                  size="small"
+                  color="error"
+                  onClick={(e) => eliminar(doc, e)}
+                  aria-label={`Eliminar ${doc.numero_completo}`}
+                >
+                  <DeleteOutlineIcon fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+          </TableCell>
+        )}
       </TableRow>
-    ))
+    )
+    let tramo = ''
+    return conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) => {
+      if (x.tipo === 'seccion') {
+        tramo = x.clave
+        return lineaSeccion(x.clave, x.n, i)
+      }
+      return x.tipo === 'dia' ? lineaDia(x.clave, i, false, tramo === 'sin-numero') : filaDe(x.fila)
+    })
   }
 
   // --- Piezas de la barra de filtros ------------------------------------
@@ -1992,10 +2448,18 @@ export default function Bandeja() {
         endIcon={<ArrowDropDownIcon />}
         fullWidth={celular}
         onClick={(e) => setAnclaNuevo(e.currentTarget)}
+        sx={{ whiteSpace: 'nowrap' }}
       >
-        Nuevo documento
+        {/* En el celular cabe en una línea junto a «Seguimiento» y «Filtros»; el título del módulo ya dice «Documentos». */}
+        {celular ? 'Nuevo' : 'Nuevo documento'}
       </BotonPaso>
     </Box>
+  )
+  // Pegar el seguimiento de uno o varios documentos sin abrirlos (2026-11-12).
+  const botonSeguimiento = (
+    <Button variant="outlined" onClick={() => setRepartir({})} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+      {celular ? 'Seguimiento' : 'Pegar seguimiento'}
+    </Button>
   )
   // El seguimiento del chat sin documento hallado: una línea y el texto a la mano.
   const avisoSeguimiento = pegarSeg && estado !== 'cargando' ? (
@@ -2080,30 +2544,34 @@ export default function Bandeja() {
       Más filtros
     </Button>
   )
-  const selectOrden = (
-    <TextField
-      select
-      size="small"
-      label="Ordenar"
-      value={orden}
-      onChange={(e) => cambiarOrden(e.target.value as 'reciente' | 'numero' | 'tipo')}
-      fullWidth={celular}
-      sx={celular ? undefined : { width: 180 }}
-    >
-      <MenuItem value="reciente">Más reciente</MenuItem>
-      <MenuItem value="numero">N.° de documento</MenuItem>
-      <MenuItem value="tipo">Tipo de documento</MenuItem>
-    </TextField>
-  )
-  const botonDir = (
-    <Tooltip title={ordenDir === 'asc' ? 'Ascendente (clic: descendente)' : 'Descendente (clic: ascendente)'}>
-      <IconButton size="small" onClick={alternarDir} aria-label="Invertir orden">
-        <SwapVertIcon
-          fontSize="small"
-          sx={{ transform: ordenDir === 'desc' ? 'scaleY(-1)' : 'none', color: 'primary.main' }}
-        />
-      </IconButton>
-    </Tooltip>
+  // El orden, en un botón que dice cuál rige y hacia dónde (2026-11-12, docs del rediseño §Gestalt y Hick): antes un
+  // selector y un icono suelto que se partían en dos líneas.
+  const botonOrden = (
+    <>
+      <Button
+        size="small"
+        variant="outlined"
+        color="inherit"
+        startIcon={<SwapVertIcon sx={{ transform: ordenDir === 'desc' ? 'scaleY(-1)' : 'none' }} />}
+        endIcon={<ArrowDropDownIcon />}
+        onClick={(e) => setMenuOrden(e.currentTarget)}
+        aria-label={`Ordenar: ${NOMBRE_ORDEN[orden]}, ${ordenDir === 'asc' ? 'ascendente' : 'descendente'}`}
+        sx={{ flexShrink: 0, whiteSpace: 'nowrap', justifyContent: 'flex-start' }}
+      >
+        {NOMBRE_ORDEN[orden]}
+      </Button>
+      <Menu anchorEl={menuOrden} open={menuOrden !== null} onClose={() => setMenuOrden(null)}>
+        {(Object.keys(NOMBRE_ORDEN) as (keyof typeof NOMBRE_ORDEN)[]).map((k) => (
+          <MenuItem key={k} selected={orden === k} onClick={() => { cambiarOrden(k); setMenuOrden(null) }}>{NOMBRE_ORDEN[k]}</MenuItem>
+        ))}
+        <Divider />
+        {(['desc', 'asc'] as const).map((d) => (
+          <MenuItem key={d} selected={ordenDir === d} onClick={() => { if (ordenDir !== d) alternarDir(); setMenuOrden(null) }}>
+            {d === 'desc' ? 'Descendente (lo último primero)' : 'Ascendente (lo primero primero)'}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
   )
   // El mismo «Actualizar» discreto de los demás módulos (BotonActualizar, 2026-10-18).
   const botonRefrescar = <BotonActualizar alActualizar={cargar} etiqueta="Actualizar documentos" />
@@ -2115,7 +2583,24 @@ export default function Bandeja() {
     </Tooltip>
   )
   // Filtros activos: el botón «Filtros» plegado avisa con un punto.
-  const hayFiltros = filtroTipo !== 'TODOS' || filtroEstado !== 'TODOS'
+  const nFiltros = (filtroTipo !== 'TODOS' ? 1 : 0) + (filtroEstado !== 'TODOS' ? 1 : 0) + (filtroEtiquetas.length ? 1 : 0)
+  // Tipo, etiquetas y la búsqueda avanzada bajo UN botón (2026-11-12): tres decisiones menos a la vista; el número dice
+  // cuántos filtros rigen aunque el panel esté cerrado.
+  const botonFiltros = (
+    <Button
+      size="small"
+      variant={filtrosAbiertos ? 'contained' : 'outlined'}
+      color={filtrosAbiertos ? 'primary' : 'inherit'}
+      startIcon={<TuneIcon />}
+      endIcon={nFiltros ? <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 18, px: 0.5, borderRadius: 999, bgcolor: filtrosAbiertos ? 'rgba(255,255,255,.2)' : 'action.selected', textAlign: 'center' }}>{nFiltros}</Box> : undefined}
+      onClick={() => setFiltrosAbiertos((v) => !v)}
+      aria-expanded={filtrosAbiertos}
+      aria-label={nFiltros ? `Filtros (${nFiltros} puestos)` : 'Filtros'}
+      sx={{ flexShrink: 0 }}
+    >
+      Filtros
+    </Button>
+  )
 
   // Selección para descargar. En la lista de tarjetas va DEBAJO y pegada al
   // borde inferior (sobre la barra del celular): quien marca bajando por la
@@ -2170,6 +2655,10 @@ export default function Bandeja() {
           </Button>
         </span>
       </Tooltip>
+      {/* Compartir lo seleccionado (2026-11-17): WhatsApp, Telegram o correo, eligiendo qué va de cada uno. */}
+      <Button size="small" startIcon={<IosShareOutlinedIcon />} onClick={() => setCompartiendo(true)}>
+        Compartir
+      </Button>
       {puedeElegirCarpeta() && (
         <Tooltip title="Carpeta donde se guardarán las descargas de este equipo (se recuerda para la próxima vez)">
           <Button size="small" startIcon={<FolderOpenIcon />} onClick={() => void elegirCarpetaDescargas()}>
@@ -2223,48 +2712,94 @@ export default function Bandeja() {
         <Box sx={{ '& .MuiAlert-root': { flexWrap: { xs: 'wrap', sm: 'nowrap' } } }}>
           <BarraSinConexion alAvisar={setAvisoOk} />
         </Box>
+        <DialogoDuplicar
+          documentoId={duplicarDe?.id ?? null}
+          rotulo={duplicarDe?.numero_completo}
+          alCerrar={() => setDuplicarDe(null)}
+          alHecho={(ids) => {
+            setDuplicarDe(null)
+            if (ids.length === 1) abrir(ids[0])
+            else {
+              cargar()
+              setAvisoOk(`Se crearon ${ids.length} borradores: complete cada uno con su destinatario.`)
+            }
+          }}
+        />
+        <DialogoRevision
+          abierto={revisionDe !== null}
+          alCerrar={() => setRevisionDe(null)}
+          avisoDe={revisionDe?.id}
+          alEnviar={async (quien, nota, aviso) => {
+            if (!revisionDe) return false
+            try {
+              await api(`/api/documentos/${revisionDe.id}/estado`, { method: 'PUT', body: JSON.stringify({ estado: 'EN_REVISION', comentario: nota, responsable_id: quien, ...aviso }) })
+              cargar()
+              return true
+            } catch (err) {
+              setErrorAccion(err instanceof Error ? err.message : 'No se pudo enviar a revisión.')
+              return false
+            }
+          }}
+        />
+        <DialogoCargo
+          documentoId={String(cargoBandeja?.doc.id ?? '')}
+          archivo={cargoBandeja?.archivo ?? null}
+          destinatarios={cargoBandeja?.doc.destinatarios ?? []}
+          destinatario={cargoBandeja?.destinatario ?? ''}
+          subiendo={subiendoCargo}
+          alSubir={(d) => void subirCargo(d)}
+          alCancelar={() => setCargoBandeja(null)}
+        />
         {/* La ruta del proceso, plegable: quien entra por primera vez ve por
             dónde empezar y en qué orden va todo (Edison 2026-09-05). */}
         {/* La bandeja por ETAPAS: cuánto hay en cada una y qué es mío; un
             toque filtra (Edison 2026-10-01: «hacer intuitiva la bandeja»). */}
-        <EtapasBandeja
-          documentos={documentos}
-          estado={filtroEstado}
-          soloMios={soloMios}
-          alElegir={(v) => elegirEstado(v === 'TODOS' || filtroEstado === v ? 'TODOS' : v)}
-          alMios={() => setSoloMios((x) => !x)}
-        />
+        {area ? (
+          <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+            <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+              <Typography component="h2" sx={{ fontWeight: 600, fontSize: { xs: 16, sm: 20 } }}>Mi área de trabajo</Typography>
+              <Typography variant="body2" color="text.secondary" title="Lo privado solo lo ve usted; al numerarlo o enviarlo a revisión, lo ven todos.">
+                Sus documentos sin número{documentos.length ? ` (${documentos.length}${documentos.some((d) => d.privado) ? `, ${documentos.filter((d) => d.privado).length} solo usted` : ''})` : ''}.
+              </Typography>
+            </Box>
+            {/* La otra mitad del área (2026-10-30): la matriz de seguimiento, al pie. */}
+            <Button size="small" color="inherit" endIcon={<ExpandMoreIcon />} sx={{ flexShrink: 0, textTransform: 'none', whiteSpace: 'nowrap' }}
+              onClick={() => document.getElementById('seguimiento-envios')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+              Seguimiento de envíos
+            </Button>
+          </Box>
+        ) : (
+          <EtapasBandeja
+            documentos={documentos}
+            estado={filtroEstado}
+            soloMios={soloMios}
+            alElegir={(v) => elegirEstado(v === 'TODOS' || filtroEstado === v ? 'TODOS' : v)}
+            alMios={() => setSoloMios((x) => !x)}
+          />
+        )}
         <Box sx={{ minWidth: 0, '& .MuiCollapse-wrapperInner > .MuiBox-root': { overflowX: 'auto' } }}>
-          <GuiaFlujo />
         </Box>
         {avisoSeguimiento}
+        <DialogoRepartirSeguimiento abierto={repartir !== null} textoInicial={repartir?.texto}
+          documentos={documentos.filter((d) => d.numero !== null).map((d) => ({ id: d.id, numero_completo: d.numero_completo, asunto: d.asunto }))}
+          alCerrar={() => setRepartir(null)} alAplicado={() => cargar()} />
         {celular ? (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1.5 }}>
             {campoBuscar}
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
               {botonNuevo}
-              <Button
-                variant={filtrosAbiertos ? 'contained' : 'outlined'}
-                color={filtrosAbiertos ? 'primary' : 'inherit'}
-                startIcon={
-                  <Badge variant="dot" color="secondary" invisible={!hayFiltros}>
-                    <TuneIcon />
-                  </Badge>
-                }
-                onClick={() => setFiltrosAbiertos((v) => !v)}
-                aria-expanded={filtrosAbiertos}
-                sx={{ flexShrink: 0 }}
-              >
-                Filtros
-              </Button>
+              {!area && botonSeguimiento}
+              {!area && botonFiltros}
               {botonRefrescar}
             </Box>
             <Collapse in={filtrosAbiertos}>
               <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1, pt: 0.5 }}>
                 {selectTipo}
-                <Box sx={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  {selectOrden}
-                  {botonDir}
+                <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                  <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
+                </Box>
+                <Box sx={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', '& > .MuiButton-root': { flex: 1 } }}>
+                  {botonOrden}
                 </Box>
                 <Box sx={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
                   {botonMasFiltros}
@@ -2274,28 +2809,43 @@ export default function Bandeja() {
             </Collapse>
           </Box>
         ) : (
-          <Box sx={{ display: 'flex', gap: 1.5, mb: 2, flexWrap: 'wrap', alignItems: 'center' }}>
-            {botonNuevo}
+          // Gestalt (proximidad, 2026-11-12): lo que se HACE a la izquierda y lo que sirve para ENCONTRAR a la derecha, con
+          // más aire entre los dos grupos que dentro de cada uno; si no caben, cada grupo baja entero a su línea.
+          <Box sx={{ mb: 2 }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 4, rowGap: 1.5 }}>
+            <Box role="group" aria-label="Crear" sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
+              {botonNuevo}
+              {!area && botonSeguimiento}
+            </Box>
+            <Box role="group" aria-label="Buscar, filtrar y ordenar" sx={{ display: 'flex', gap: 1, alignItems: 'center', flex: '1 1 420px', minWidth: 0 }}>
             {campoBuscar}
-            {selectTipo}
-            {botonMasFiltros}
-            {selectOrden}
-            {botonDir}
+            {/* «Mi área», la mini bandeja (Edison 2026-10-29): nuevo, buscar y refrescar; nada más. */}
+            {area ? botonRefrescar : <>
+            {botonFiltros}
+            {botonOrden}
             {botonRefrescar}
-            {/* Lo del administrador, junto en un menú: la barra cabe en una línea. */}
-            {esAdmin && (
+            </>}
+            {/* Lo de menos uso, junto en un menú: la barra cabe en una línea. La papelera, para el equipo; lo demás,
+                del administrador. */}
+            {esEquipo && !area && (
               <>
-                <Tooltip title="Herramientas del administrador">
-                  <IconButton size="small" onClick={(e) => setMenuAdmin(e.currentTarget)} aria-label="Herramientas del administrador">
+                <Tooltip title={esAdmin ? 'Papelera y herramientas del administrador' : 'Papelera'}>
+                  <IconButton size="small" onClick={(e) => setMenuAdmin(e.currentTarget)} aria-label="Más opciones de la bandeja">
                     <MoreVertIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
                 <Menu anchorEl={menuAdmin} open={menuAdmin !== null} onClose={() => setMenuAdmin(null)}>
+                  <MenuItem onClick={() => { setMenuAdmin(null); setPapelera(true) }}>
+                    <ListItemIcon><RestoreFromTrashOutlinedIcon fontSize="small" /></ListItemIcon>
+                    <ListItemText primary="Papelera" secondary="Lo eliminado de los últimos 30 días" />
+                  </MenuItem>
+                  {esAdmin && (
                   <MenuItem onClick={() => { setMenuAdmin(null); void reconocer() }}>
                     <ListItemIcon><TravelExploreIcon fontSize="small" /></ListItemIcon>
                     <ListItemText primary="Reconocer archivos" secondary="«…[R].pdf» y constancias ya existentes; autocompletar folios" />
                   </MenuItem>
-                  {!tarjetas && (
+                  )}
+                  {esAdmin && !tarjetas && (
                     <MenuItem onClick={() => { setMenuAdmin(null); setDlgColumnas(true) }}>
                       <ListItemIcon><ViewColumnIcon fontSize="small" /></ListItemIcon>
                       <ListItemText primary="Columnas" secondary="Ancho y líneas de cada columna" />
@@ -2304,7 +2854,7 @@ export default function Bandeja() {
                 </Menu>
               </>
             )}
-            {hayCambiosColumnas && !tarjetas && (
+            {hayCambiosColumnas && !tarjetas && !area && (
               <Tooltip title="Guardar el ancho y las líneas actuales como predeterminado para todos">
                 <Button
                   size="small"
@@ -2316,8 +2866,20 @@ export default function Bandeja() {
                 </Button>
               </Tooltip>
             )}
+            </Box>
+          </Box>
+          {!area && (
+            <Collapse in={filtrosAbiertos}>
+              <Box role="group" aria-label="Filtros" sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', pt: 1.5 }}>
+                {selectTipo}
+                <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
+                {botonMasFiltros}
+              </Box>
+            </Collapse>
+          )}
           </Box>
         )}
+        <DialogoPapelera abierto={papelera} alCerrar={() => setPapelera(false)} alRestaurado={(id) => { setPapelera(false); cargar(); abrir(id) }} />
         <ElegirEntrada
           ancla={anclaNuevo}
           alWord={() => navegar('/documentos/word?nuevo=1')}
@@ -2473,37 +3035,51 @@ export default function Bandeja() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1, minHeight: 24 }}>
           {/* En las tarjetas no hay cabecera: la casilla de «toda la
               página» se pone junto al conteo. */}
-          {tarjetas && estado === 'ok' && paginados.length > 0 && (
+          {tarjetas && !area && estado === 'ok' && paginados.length > 0 && (
             <Box sx={{ ml: '3px' }}>{cabeceraSeleccion()}</Box>
           )}
-          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            {estado === 'ok' && `${visibles.length} de ${documentos.length} documento(s)`}
-          </Typography>
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={vista}
-            onChange={(_, v) => cambiarVista(v)}
-            aria-label="Forma de ver la bandeja"
-            sx={{ bgcolor: 'background.paper', '& .MuiToggleButton-root': { px: { xs: 0.9, sm: 1.25 }, py: 0.4, gap: 0.6, textTransform: 'none', fontSize: 12.5 } }}
-          >
-            {([
-              ['lista', 'Lista', ViewListOutlinedIcon, 'La tabla de siempre'],
-              ['etapas', 'Por etapa', ViewKanbanOutlinedIcon, 'Un tablero por estado del documento'],
-              ['seguimiento', 'Seguimiento', AltRouteOutlinedIcon, 'Qué le falta a cada uno: enviar, cargo de recepción, registro en el STD'],
-              ['instituciones', 'Instituciones', AccountBalanceOutlinedIcon, 'Agrupados por la institución a la que van'],
-              ['cronologia', 'Cronología', EventNoteOutlinedIcon, 'Por mes y semana de su fecha'],
-            ] as const).map(([v, t, Icono, ayuda]) => (
-              <ToggleButton key={v} value={v} aria-label={t}>
-                <Tooltip title={ayuda}>
-                  <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.6 }}>
-                    <Icono sx={{ fontSize: 17 }} />
-                    <Box component="span" sx={{ display: { xs: 'none', lg: 'inline' } }}>{t}</Box>
-                  </Box>
-                </Tooltip>
-              </ToggleButton>
+          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+            <Typography variant="body2" color="text.secondary">
+              {estado === 'ok' && `${visibles.length} de ${documentos.length} documento(s)`}
+            </Typography>
+            {!area && <GuiaFlujo />}
+            {/* Los filtros de cabecera a la vista en todas las vistas (en Por etapa o Seguimiento no hay cabeceras):
+                uno por columna, con su ✕. */}
+            {Object.entries(filtrosCol).map(([clave, elegidos]) => (
+              <Chip
+                key={clave}
+                size="small"
+                variant="outlined"
+                label={`${clave === 'autor' ? 'Procesado por' : COLMAP[clave]?.label ?? clave}: ${elegidos.length > 2 ? `${elegidos.slice(0, 2).join(', ')} +${elegidos.length - 2}` : elegidos.join(', ')}`}
+                onDelete={() => ponerFiltroCol(clave, [])}
+                sx={{ height: 22, fontSize: 12, maxWidth: 320 }}
+              />
             ))}
-          </ToggleButtonGroup>
+          </Box>
+          {/* La forma de ver, UN botón con su nombre (2026-11-12): antes cinco iconos sin rótulo bajo 1200 px, que había que
+              reconocer o probar; el menú dice qué muestra cada una. */}
+          {!area && (() => {
+            const actual = VISTAS_BANDEJA.find(([v]) => v === vista) ?? VISTAS_BANDEJA[0]
+            const IconoActual = actual[2]
+            return (
+              <>
+                <Button size="small" color="inherit" startIcon={<IconoActual />} endIcon={<ArrowDropDownIcon />}
+                  onClick={(e) => setMenuVista(e.currentTarget)} aria-label={`Vista: ${actual[1]}`}
+                  sx={{ flexShrink: 0, color: 'text.secondary', whiteSpace: 'nowrap' }}>
+                  {actual[1]}
+                </Button>
+                <Menu anchorEl={menuVista} open={menuVista !== null} onClose={() => setMenuVista(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+                  {VISTAS_BANDEJA.map(([v, t, Icono, ayuda]) => (
+                    <MenuItem key={v} selected={vista === v} onClick={() => { cambiarVista(v); setMenuVista(null) }} sx={{ alignItems: 'flex-start', maxWidth: 360, whiteSpace: 'normal' }}>
+                      <ListItemIcon sx={{ mt: 0.25 }}><Icono fontSize="small" /></ListItemIcon>
+                      <ListItemText primary={t} secondary={ayuda} />
+                    </MenuItem>
+                  ))}
+                </Menu>
+              </>
+            )
+          })()}
         </Box>
         {vista !== 'lista' && estado === 'ok' ? (
           <VistasBandeja vista={vista} documentos={visibles} alAbrir={tocar} alAbrirCompleto={abrir} sigla={sinSiglas} />
@@ -2515,7 +3091,8 @@ export default function Bandeja() {
                 aria-label="Documentos"
                 sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}
               >
-                {paginados.map(tarjeta)}
+                {conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) =>
+                  x.tipo === 'seccion' ? lineaSeccion(x.clave, x.n, i, true) : x.tipo === 'dia' ? lineaDia(x.clave, i, true) : tarjeta(x.fila))}
               </Box>
             )}
             {barraSeleccion}
@@ -2527,7 +3104,10 @@ export default function Bandeja() {
             {menuDeFila()}
           </>
         ) : (
-          <TableContainer component={Paper} sx={{ overflowX: 'auto' }}>
+          <Paper>
+            {/* Barra horizontal arriba y flechas a los lados (2026-11-09, Edison: sin ratón ni tres dedos, bajar hasta el pie
+                para correr la tabla demora el trabajo): TablaDesplazable de Tiqsi. La página se desplaza en vertical. */}
+            <TablaDesplazable soloHorizontal etiqueta="Documentos de la bandeja">
             <Table sx={{ tableLayout: 'fixed', minWidth: anchoTotal }}>
               <colgroup>
                 {columnasVisibles.map((col) => (
@@ -2549,7 +3129,8 @@ export default function Bandeja() {
                         lineHeight: 1.25,
                         overflow: 'hidden',
                         userSelect: 'none',
-                        pr: esAdmin ? 1.5 : undefined,
+                        pr: esAdmin && !col.fija ? 1.5 : undefined,
+                        px: col.fija ? 0.25 : undefined,
                       }}
                     >
                       {col.key === 'sel' ? (
@@ -2558,8 +3139,17 @@ export default function Bandeja() {
                         <Tooltip title="Seguimiento: observaciones, encargo y ruta del trámite">
                           <FactCheckIcon sx={{ fontSize: 18, verticalAlign: 'middle', opacity: 0.6 }} aria-label="Seguimiento" />
                         </Tooltip>
+                      ) : col.key === 'autor' ? (
+                        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
+                          <FiltroColumna titulo="Procesado por" valores={valoresColumna.autor ?? []} elegidos={filtrosCol.autor ?? []} alCambiar={(v) => ponerFiltroCol('autor', v)} />
+                        </Box>
                       ) : (
-                        col.label
+                        <>
+                          {col.label}
+                          {FILTRABLES.has(col.key) && (
+                            <FiltroColumna titulo={col.label} valores={valoresColumna[col.key] ?? []} elegidos={filtrosCol[col.key] ?? []} alCambiar={(v) => ponerFiltroCol(col.key, v)} />
+                          )}
+                        </>
                       )}
                       {esAdmin && !col.fija && (
                         <Tooltip title="Arrastra para ajustar el ancho">
@@ -2584,8 +3174,9 @@ export default function Bandeja() {
               </TableHead>
               <TableBody>{cuerpoTabla()}</TableBody>
             </Table>
+            </TablaDesplazable>
             {paginacion}
-          </TableContainer>
+          </Paper>
         )}
         <Menu
           anchorEl={menuEstado?.el ?? null}
@@ -2594,7 +3185,7 @@ export default function Bandeja() {
         >
           {(menuEstado?.doc.transiciones ?? []).map((destino) => (
             <MenuItem key={destino} onClick={() => pedirCambioEstado(menuEstado!.doc, destino)}>
-              Pasar a «{ETIQUETA_ESTADO[destino] ?? destino}»
+              <ListItemText primary={`Pasar a «${ETIQUETA_ESTADO[destino] ?? destino}»`} secondary={destino === 'EN_REVISION' && menuEstado?.doc.faltan?.length ? `Falta: ${enumerar(menuEstado.doc.faltan)}` : undefined} />
             </MenuItem>
           ))}
         </Menu>
@@ -2639,6 +3230,8 @@ export default function Bandeja() {
               </MenuItem>
             ))}
         </Menu>
+        {/* La mitad de abajo de «Mi área»: documentos y contactos lado a lado, para relacionarlos (2026-10-30). */}
+        {area && <EspacioSeguimiento alAbrir={(id) => abrir(id)} alCambiar={() => cargar()} />}
       </Container>
       <Snackbar
         open={errorAccion !== ''}
@@ -2760,16 +3353,6 @@ export default function Bandeja() {
             />
           )}
         </DialogContent>
-        <DialogActions>
-          <Button
-            onClick={() => {
-              setDlgGestion(null)
-              cargar()
-            }}
-          >
-            Cerrar
-          </Button>
-        </DialogActions>
       </Dialog>
 
       <Dialog open={dlgStd !== null} onClose={() => setDlgStd(null)} maxWidth="xs" fullWidth fullScreen={celular}>
@@ -2847,11 +3430,8 @@ export default function Bandeja() {
       <Dialog open={dlgColumnas} onClose={() => setDlgColumnas(false)} maxWidth="sm" fullWidth fullScreen={celular}>
         <DialogTitle>Configuración de columnas</DialogTitle>
         <DialogContent dividers>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            Ajusta el ancho (px) y cuántas líneas puede ocupar el texto de cada
-            columna. También puedes arrastrar el borde derecho de cada encabezado
-            directamente en la tabla. «Guardar como predeterminado» fija la vista
-            para todos los usuarios.
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }} title="«Guardar como predeterminado» fija la vista para todos los usuarios.">
+            Ajuste el ancho y las líneas de cada columna, o arrastre el borde de su encabezado.
           </Typography>
           {columnasVisibles.filter((c) => !c.fija).map((col) => (
             <Box key={col.key} sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 1.5, flexWrap: 'wrap' }}>
@@ -2891,16 +3471,31 @@ export default function Bandeja() {
             Restablecer
           </Button>
           <Box sx={{ flexGrow: 1 }} />
-          <Button onClick={() => setDlgColumnas(false)}>Cerrar</Button>
           <Button variant="contained" startIcon={<SaveIcon />} onClick={guardarColumnas}>
             Guardar como predeterminado
           </Button>
         </DialogActions>
       </Dialog>
       <DialogoMesaDePartes documentoId={mesaDoc} alCerrar={() => setMesaDoc(null)} />
+      <DialogoEnviar documentoId={enviarDoc} alCerrar={() => setEnviarDoc(null)} alCambiar={() => cargar()} />
+      <DialogoCompartir
+        abierto={compartiendo}
+        alCerrar={() => setCompartiendo(false)}
+        documentos={[...seleccion].map((id) => documentos.find((d) => d.id === id)).filter((d): d is ResumenDocumento => Boolean(d))
+          .map((d) => ({ id: d.id, rotulo: d.numero_completo, asunto: d.asunto, destinatario: d.destinatario, estado: d.estado }))}
+      />
       {comparando && (
         <VisorComparar documentos={[...seleccion].map((id) => documentos.find((d) => d.id === id)).filter((d): d is ResumenDocumento => Boolean(d))} alCerrar={() => setComparando(false)} />
       )}
+      <DialogoReiterar
+        documentoId={reiterando}
+        alCerrar={() => setReiterando(null)}
+        alCreado={(id) => {
+          setReiterando(null)
+          void avisar('Reiteración creada: revísela y numérela como cualquier oficio.')
+          abrir(id)
+        }}
+      />
       {rapido !== null && (
         <VisorRapido
           documentos={visibles}

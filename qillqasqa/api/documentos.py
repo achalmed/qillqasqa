@@ -6,27 +6,32 @@ Solo orquesta HTTP y valida permisos; la lógica vive en app/servicios/*
 
 import asyncio
 import json
+import unicodedata
 from datetime import date
 from pathlib import Path
+from typing import Annotated
 
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import delete, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from tiqsi.web import enviar_archivo
 from qillqasqa.config import config
 from qillqasqa.db import obtener_sesion_qillqasqa
-from qillqasqa.flujo import ETIQUETA as ETIQUETA_ESTADO, transicion_permitida, transiciones_para, ve_autoria
+from qillqasqa.flujo import ETIQUETA as ETIQUETA_ESTADO, puede_numerar, transicion_permitida, transiciones_para, ve_autoria
 from qillqasqa.latex.generador import numero_completo as _fmt_numero
 from qillqasqa.modelos import Adjunto, Asignacion, Documento, DocumentoRelacion, Evento, VersionDocumento
-from tiqsi.puertos import Usuario, usuario_actual
-from qillqasqa.latex.redaccion import normalizar_campos
+from tiqsi.puertos import Usuario, solo_administrador, usuario_actual
+from qillqasqa.latex.redaccion import campos_en_texto, normalizar_campos
 from qillqasqa.servicios import adjuntos as svc_adjuntos
+from qillqasqa.servicios import plazos as svc_plazos
+from qillqasqa.servicios import duplicados as svc_duplicados
 from qillqasqa import puertos
 from qillqasqa import eventos as qillqasqa_eventos
 from qillqasqa.servicios import ambito as svc_ambito
@@ -35,28 +40,45 @@ from qillqasqa.servicios import copias as svc_copias
 from qillqasqa.servicios import verificacion as svc_verif
 from qillqasqa.servicios import borradores, compilacion, eliminacion, envio, tramite, vigencia
 from qillqasqa.servicios import colab as svc_colab
+from qillqasqa.servicios import minimos
+from qillqasqa.servicios import personal as svc_personal
+from qillqasqa.servicios import etiquetado as svc_etiquetado
+from qillqasqa.servicios import visibilidad as svc_vis
+from qillqasqa.servicios import emisores as svc_emisores
 from qillqasqa.servicios import comentarios as svc_com
 from qillqasqa.servicios import incorporacion as svc_incorporacion
 from qillqasqa.servicios import pdf as svc_pdf
 from qillqasqa.servicios import relaciones as svc_relaciones
 from qillqasqa.servicios import conciliacion_recibidos
+from qillqasqa.servicios import recibidos_documento as svc_recibidos_doc
 from qillqasqa.servicios.carpetas import carpeta
 from qillqasqa.servicios.comun import CUERPO_VACIO, ESTADOS_VALIDOS
 from qillqasqa.servicios import instituciones_destino as svc_inst
+from qillqasqa.servicios.destinatario_vinculo import vinculo as destinatario_vinculo
 from qillqasqa.servicios.numeracion import asignar_siguiente, numero_mostrado, tipodoc
-from qillqasqa.tipos import SQL_ASUNTO, asunto_de, destinatario_de, tipo_config
+from qillqasqa.tipos import SQL_ASUNTO, asunto_de, destinatario_de, es_externo, tipo_config
 
 # Los campos que viajan con los eventos de un documento: un solo lugar (servicios/documentos_contrato.py).
 from qillqasqa.servicios.documentos_contrato import datos_evento as _datos_evento_doc
 
 
 router = APIRouter(prefix="/api/documentos", tags=["documentos"])
+log = logging.getLogger("qillqa.documentos")
 
 
 # ------------------------------ modelos de entrada -------------------
 
+# Los campos que llegan a la API, siempre texto como los manda la web: una lista se vuelve
+# una línea por elemento ANTES de tocar nada (2026-10-26: un script mandó listas y tumbó la
+# bandeja de todos). Lo usan el PUT, /previsualizar, /generar, los manuales y los parecidos.
+CamposTexto = Annotated[dict, AfterValidator(campos_en_texto)]
+
+
 class DatosDocumento(BaseModel):
-    campos: dict = Field(default_factory=dict)
+    campos: CamposTexto = Field(default_factory=dict)
+    # Los datos sobre los que la pantalla editó (al abrir o al último guardado; 2026-10-29): solo cuenta lo que
+    # cambió desde ahí y lo demás queda como está guardado (servicios/colab.fusionar_campos). None = reemplaza todo.
+    campos_base: dict | None = None
     cuerpo: dict = Field(default_factory=lambda: dict(CUERPO_VACIO))
     # Solo en /generar: la persona revisó destinatario, asunto, fecha y copias
     # uno por uno. Sin esto, numerar se rechaza con 409 (ver
@@ -84,12 +106,43 @@ class DatosDocumento(BaseModel):
 
 class NuevoDocumento(BaseModel):
     tipo: str = "oficio"
+    # Quién emite (servicios/emisores.py); None = el despacho.
+    emisor_id: int | None = None
+
+
+class CambioEmisor(BaseModel):
+    emisor_id: int | None = None
+
+
+def _numero_de_fila(tipo: str, periodo: str, numero: int | None, serie: str, emisor_id: int | None,
+                    impreso: str | None) -> str:
+    """El número mostrado de una fila suelta de `documentos` (búsquedas), con su emisor: como `numero_mostrado`."""
+    if numero is not None and impreso:
+        return impreso
+    cfg = svc_emisores.cfg_documento(tipo_config(tipo), emisor_id, serie)
+    return _fmt_numero(numero, periodo, config.siglas, cfg["tipodoc"], cfg)
+
+
+def _emisor_permitido(cfg: dict, emisor_id: int | None) -> int | None:
+    """Valida el emisor para un tipo: existe y está activo, y el tipo admite otro emisor (no los externos, la moción
+    ni los que ya traen identidad propia, como los de la bancada). Devuelve el id o None (el despacho)."""
+    if not emisor_id:
+        return None
+    emisor = svc_emisores.de_id(emisor_id)
+    if emisor is None or not emisor.get("activo"):
+        raise HTTPException(422, "Ese emisor no existe o está desactivado (Administración → Emisores).")
+    if not svc_emisores.admite_emisor(cfg):
+        raise HTTPException(422, f"«{cfg['nombre']}» lo emite siempre el despacho.")
+    return emisor_id
 
 
 def _campos_entrantes(tipo: str, campos: dict) -> dict:
     """Normalización de redacción administrativa (mayúsculas ->
     convenciones), SALVO en los tipos cuyo formato usa MAYÚSCULAS a
-    propósito (normalizar=False en tipos.py, p. ej. la bancada)."""
+    propósito (normalizar=False en tipos.py, p. ej. la bancada). Las listas,
+    antes, en texto (`campos_en_texto`): también llegan por aquí los campos del
+    borrador nuevo desde un Word, que no pasan por `DatosDocumento`."""
+    campos = campos_en_texto(campos)
     if tipo_config(tipo).get("normalizar", True):
         return normalizar_campos(campos)
     return campos
@@ -103,6 +156,20 @@ class CambioEstado(BaseModel):
     comentario: str = ""
     # Al devolver a borrador se puede encargar el documento a alguien.
     responsable_id: int | None = None
+    # El aviso del chat y de Telegram (2026-11-17, Edison: «que me muestre qué mensaje va a mandar… ajustar algunos
+    # detalles… y desactivar el mensaje de ese documento, solo para mí, el administrador»): el texto que se vio y
+    # ajustó en la vista previa (vacío = el automático) y, solo el administrador, no avisar.
+    aviso_texto: str = Field("", max_length=4000)
+    silenciar: bool = False
+
+
+class VistaAviso(BaseModel):
+    estado: str
+    responsable_id: int | None = None
+
+
+class ReenvioAviso(BaseModel):
+    aviso_texto: str = Field("", max_length=4000)
 
 
 class CambioFolios(BaseModel):
@@ -133,9 +200,17 @@ def _resumen(doc: Documento) -> dict:
         "fecha": doc.campos.get("fecha"),
         "folios": doc.folios,
         "oculto": doc.oculto,
+        # Solo lo ven su autor y su responsable (2026-10-29; servicios/visibilidad.py).
+        "privado": svc_vis.es_privado(doc),
+        # Sus etiquetas, ids del catálogo (2026-10-29; servicios/etiquetado.py).
+        "etiquetas": list(doc.etiquetas or []),
         "responsable_id": doc.responsable_id,
         "actualizado_en": doc.actualizado_en.isoformat(),
         "version": doc.version_contenido,
+        "emisor_id": doc.emisor_id,
+        "emisor": (svc_emisores.de_id(doc.emisor_id) or {}).get("nombre", ""),
+        # Lo que le falta para enviar a revisión (2026-10-29): la bandeja lo dice antes de intentarlo.
+        "faltan": _faltan_para(doc) if doc.estado in ("BORRADOR", "OBSERVADO") else [],
     }
 
 
@@ -211,7 +286,12 @@ async def _preparar_escritura(
     `version_base`; el borrador vivo queda absorbido en lo guardado. Desde
     cualquier otro lado rige el control de siempre (409 si la base es vieja)
     y, si el documento tenía texto compartido, se reinicia: el contenido se
-    reemplazó por fuera de Yjs y unir el estado viejo lo duplicaría."""
+    reemplazó por fuera de Yjs y unir el estado viejo lo duplicaría.
+
+    Los datos del formulario no viajan por Yjs (2026-10-29): en los dos casos cuenta solo lo que la pantalla
+    cambió desde su `campos_base`; lo demás queda como está guardado."""
+    if datos.campos_base is not None:
+        datos.campos = svc_colab.fusionar_campos(doc.campos, campos_en_texto(datos.campos_base), datos.campos)
     if svc_colab.documento_en_vivo(doc) and datos.generacion == doc.colab_gen:
         doc.borrador = None
         doc.borrador_en = None
@@ -222,6 +302,17 @@ async def _preparar_escritura(
         await svc_colab.reiniciar_documento(sesion, doc)
 
 
+def _faltan_para(doc: Documento) -> list[str]:
+    """Lo que le falta a un documento del sistema para pasar de fase (servicios/minimos.py), sobre lo guardado y,
+    en vivo, el cuerpo que ya escribieron en el texto compartido. Los incorporados y heredados no se miden."""
+    if doc.origen != "qillqa" or es_externo(doc.tipo):
+        return []
+    cuerpo = doc.cuerpo
+    if svc_colab.documento_en_vivo(doc) and doc.borrador and doc.borrador.get("cuerpo"):
+        cuerpo = doc.borrador["cuerpo"]
+    return minimos.faltantes(doc.tipo, doc.campos, cuerpo)
+
+
 def _contenido_cambia(doc: Documento, campos: dict, cuerpo: dict) -> bool:
     return (doc.campos or {}) != (campos or {}) or (doc.cuerpo or {}) != (cuerpo or {})
 
@@ -229,7 +320,7 @@ def _contenido_cambia(doc: Documento, campos: dict, cuerpo: dict) -> bool:
 async def _agendar(sesion: AsyncSession, doc: Documento, usuario: Usuario) -> int:
     """Lo que el documento anuncia (reunión, sesión… con fecha y hora) queda en la agenda como
     PROPUESTO (servicios/agenda_detectada.py, 2026-10-08). Nunca hace fallar el guardado."""
-    from tiqsi.modulo import opcional
+    from qillqasqa.servicios.personal import opcional
 
     from qillqasqa.servicios.documentos_contrato import ficha_documento
 
@@ -273,6 +364,15 @@ async def _compilar_sin_perder(sesion: AsyncSession, doc: Documento, rapido: boo
         await sesion.refresh(doc)
         detalle = error.detail if isinstance(error.detail, str) else str(error.detail)
         return {"compilado": False, "error_compilacion": detalle, "estado_compilacion": doc.estado_compilacion or {}}
+    except Exception as error:  # noqa: BLE001 — el contenido ya está guardado: responder 500 lo dejaba a medias
+        # Incidente del 2026-10-26: un campo-lista hizo fallar el generador con AttributeError
+        # DESPUÉS del commit de compilar(); el PUT respondió 500 pero lo escrito quedó en la base.
+        # Un fallo inesperado es, para quien guarda, lo mismo que uno de LaTeX: guardado y sin PDF.
+        logging.getLogger("qillqa.compilacion").exception("Documento %s: la compilación falló de forma inesperada", doc.id)
+        await sesion.rollback()
+        await sesion.refresh(doc)
+        return {"compilado": False, "error_compilacion": f"No se pudo generar el PDF ({type(error).__name__}).",
+                "estado_compilacion": doc.estado_compilacion or {}}
 
 
 def _instituciones(doc: Documento, idx: svc_inst.Indice | None = None) -> list[str]:
@@ -299,6 +399,10 @@ def _instituciones(doc: Documento, idx: svc_inst.Indice | None = None) -> list[s
         crudas = [inst] if inst else []
     if idx is None:
         return crudas
+    # La institución elegida del Directorio (2026-11-12): con su nombre de hoy en el Directorio, sin adivinarla del texto.
+    _, inst_id = destinatario_vinculo(campos)
+    if inst_id is not None and inst_id in idx.por_id:
+        return [svc_inst.mostrar_par(*idx.por_id[inst_id])]
     # Un solo formato (2026-10-08): la institución, no el cargo; el nombre del directorio;
     # nombre propio en vez de MAYÚSCULAS (servicios/instituciones_destino.py).
     vistas: list[str] = []
@@ -309,13 +413,48 @@ def _instituciones(doc: Documento, idx: svc_inst.Indice | None = None) -> list[s
     return vistas
 
 
+def _automaticas(doc: Documento, idx: svc_inst.Indice, nombres: dict[int, str]) -> list[dict]:
+    """Las etiquetas automáticas del documento (2026-10-29; servicios/etiquetado.py), cada una con `apagada` si el
+    documento la apagó: la web las muestra o no, y el menú las vuelve a encender. Lo recibido no lleva: su destinatario
+    es el despacho."""
+    if es_externo(doc.tipo):
+        return []
+    ficha = getattr(idx, "ficha", None)
+    destinos = [(t, ficha(t) if ficha else None) for t in _instituciones(doc)]
+    manuales = [nombres[i] for i in (doc.etiquetas or []) if i in nombres]
+    fuera = set(doc.etiquetas_apagadas or [])
+    return [{**e, "apagada": e["clave"] in fuera} for e in svc_etiquetado.automaticas(destinos, doc.campos, manuales)]
+
+
+def _leer_como_texto(docs: list[Documento]) -> list[Documento]:
+    """Los campos guardados como lista se leen como texto (una línea por elemento), solo EN MEMORIA:
+    `set_committed_value` no marca la fila como modificada, así que leer nunca escribe en la base.
+    Un documento malo no apaga la bandeja ni el GET de todos (incidente del 2026-10-26); queda un
+    aviso en el log para repararlo por la API. La entrada ya no deja pasar listas (`CamposTexto`)."""
+    for d in docs:
+        listas = sorted(k for k, v in (d.campos or {}).items() if isinstance(v, (list, tuple)))
+        if listas:
+            log.warning("Documento %s: campos guardados como lista (%s); se leen como texto", d.id, ", ".join(listas))
+            set_committed_value(d, "campos", campos_en_texto(d.campos))
+    return docs
+
+
 async def _cargar(
-    documento_id: int, sesion: AsyncSession, con_bloqueo: bool = False
+    documento_id: int, sesion: AsyncSession, con_bloqueo: bool = False, usuario: Usuario | None = None
 ) -> Documento:
+    """El documento, o 404. Con `usuario`, también 404 si esa cuenta no lo ve (oculto o privado de otro;
+    servicios/visibilidad.py, 2026-10-29): la regla rige en la API, no solo en la bandeja."""
     doc = await sesion.get(Documento, documento_id, with_for_update=con_bloqueo)
-    if doc is None:
+    if doc is None or (usuario is not None and not svc_vis.visible_para(doc, usuario)):
         raise HTTPException(404, "El documento no existe.")
+    _leer_como_texto([doc])
     return doc
+
+
+def _exigir_equipo(usuario: Usuario) -> None:
+    """403 al invitado antes de tocar nada: guardar y generar el oficial son del equipo (`flujo.puede_numerar`)."""
+    if not puede_numerar(usuario):
+        raise HTTPException(403, "El rol invitado solo puede leer.")
 
 
 def _exigir_plataforma(doc: Documento) -> None:
@@ -355,6 +494,7 @@ async def _enriquecer(
     para la búsqueda avanzada): resumen + firmado/recepción + destinatarios +
     instituciones + anexos + procesado_por. Una consulta por dimensión (sin
     N+1)."""
+    _leer_como_texto(docs)
     ids = [d.id for d in docs]
     cat = await svc_adjuntos.por_categoria(sesion, ids)
     # Interno o externo (decide si el trámite exige cargo de recepción). El
@@ -362,10 +502,17 @@ async def _enriquecer(
     # decenas de filas y no puede pagar una consulta por documento.
     congreso = await svc_ambito.indice_congreso(sesion)
     idx_inst = await svc_inst.indice(sesion)
+    nombres_etiquetas = {e.id: e.nombre for e in await svc_etiquetado.catalogo(sesion, solo_activas=False)}
     anexos_n = await svc_adjuntos.conteo_anexos(sesion, ids)
     # Comentarios abiertos por documento (observaciones e indicaciones sin
     # levantar): la bandeja los marca para que no se pierdan de vista.
     pendientes = await svc_com.conteo_pendientes(sesion, ids)
+    # El plazo de respuesta de lo que pide (15 días hábiles; 7 la reiteración; servicios/plazos.py, 2026-10-22).
+    plazos = await svc_plazos.de_documentos(sesion, docs, svc_adjuntos.primera_recepcion(cat))
+    # `atendido` (2026-10-26): enviado y con un DOCUMENTO de respuesta; la fila dice «Respondido» en verde bajo el
+    # asunto, aunque no lleve plazo. No es un estado del flujo: la columna Estado sigue en «Enviado» (Edison: «se ve
+    # más bonito y ordenado así»).
+    atendidos = await svc_plazos.con_respuesta_documental(sesion, [d.id for d in docs if d.estado == "ENVIADO"])
     # «Procesado por» es dato INTERNO (nunca aparece en el PDF oficial), pero
     # del EQUIPO: todos los roles de trabajo lo ven para saber quién hizo qué
     # y seguir el recorrido del expediente (Edison 2026-10-01; antes, solo el
@@ -390,8 +537,11 @@ async def _enriquecer(
         ]
         return {
             **_resumen(d),
+            # Las automáticas (2026-10-29): del destinatario, sus siglas, su provincia, la actividad.
+            "etiquetas_auto": _automaticas(d, idx_inst, nombres_etiquetas),
             # Estados a los que el rol puede mover el documento (selector inline).
             "transiciones": transiciones_para(d.estado, usuario.rol),
+            "atendido": d.id in atendidos,
             "firmado_id": c["firmado"],
             "recepciones": c["recepciones"],
             "destinatarios": lineas,
@@ -399,24 +549,71 @@ async def _enriquecer(
             "anexos": anexos_n.get(d.id, 0),
             # Vacío solo para el rol invitado (ver `ve_autoria`).
             "procesado_por": nombres.get(d.creado_por, ""),
+            # Sin encargo, quien lo procesó es el encargado («A mi cargo», 2026-10-27).
+            "procesado_por_id": d.creado_por,
+            # ¿Puede esta cuenta volverlo privado? (2026-10-29): el interruptor de la bandeja y de «Mi área».
+            "puede_privar": svc_vis.puede_privar(d, usuario)[0],
             # Ruta del oficio: generado → enviado → constancia → STD. El check
             # verde de la bandeja es `tramite.completo` (servicios/tramite.py).
             # `etapas` agrega la ruta COMPLETA (redactar → … → STD): de ahí sale
             # el «paso que toca ahora» que la bandeja muestra en cada fila.
             "tramite": _con_etapas(
                 d,
-                tramite.estado(
-                    d,
-                    c["firmado"],
-                    len(c["recepciones"]),
-                    svc_ambito.clasificar(d, congreso),
-                ),
+                tramite.de_categoria(d, c, svc_ambito.clasificar(d, congreso)),
             ),
             "responsable": responsables.get(d.responsable_id or 0, ""),
             "comentarios_pendientes": pendientes.get(d.id, 0),
+            "plazo": plazos.get(d.id),
         }
 
-    return [fila(d) for d in docs]
+    filas = []
+    for d in docs:
+        # Un documento con un dato que nadie previó se salta con su aviso en el log: no apaga la
+        # bandeja de todo el equipo (2026-10-26). Se abre y se corrige desde su enlace.
+        try:
+            filas.append(fila(d))
+        except Exception:  # noqa: BLE001
+            log.exception("Bandeja: el documento %s no se pudo mostrar y se omite", d.id)
+    # Los que parecen el mismo documento hecho dos veces (2026-10-22): mismo destinatario o institución y asunto
+    # parecido (servicios/duplicados.py). Un aviso en la fila; nunca un impedimento.
+    parecidos = svc_duplicados.en_lista([f for f in filas if f["estado"] != "ARCHIVADO"])
+    for f in filas:
+        f["parecidos"] = parecidos.get(f["id"], [])
+    return filas
+
+
+def _fila_para_comparar(doc: Documento, idx) -> dict:
+    """Lo que el criterio de duplicados mira de un documento guardado."""
+    return {**_resumen(doc), "destinatarios": [l.split(" — ", 1)[0].strip() for l in (doc.campos.get("destinatario_nombre") or "").splitlines() if l.strip()],
+            "instituciones": _instituciones(doc, idx)}
+
+
+class CamposEnPantalla(BaseModel):
+    campos: CamposTexto = Field(default_factory=dict)
+
+
+@router.post("/{documento_id}/parecidos")
+async def parecidos(
+    documento_id: int,
+    datos: CamposEnPantalla,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> list[dict]:
+    """Los documentos que parecen el mismo que se está redactando, con lo que hay en pantalla (sin guardar): el aviso
+    del editor (2026-10-22, Edison: «a veces, sin darse cuenta, hacen el mismo oficio dos veces»)."""
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    idx = await svc_inst.indice(sesion)
+    actual = _fila_para_comparar(doc, idx)
+    if datos.campos:
+        provisional = Documento(id=doc.id, tipo=doc.tipo, campos={**(doc.campos or {}), **datos.campos}, numero=doc.numero,
+                                periodo=doc.periodo, serie=doc.serie, estado=doc.estado, origen=doc.origen,
+                                actualizado_en=doc.actualizado_en)
+        actual = _fila_para_comparar(provisional, idx)
+    otros = _leer_como_texto(list((await sesion.execute(
+        select(Documento).where(Documento.id != documento_id, Documento.estado != "ARCHIVADO"))).scalars().all()))
+    otros = [o for o in otros if svc_vis.visible_para(o, usuario)]
+    filas = [actual] + [_fila_para_comparar(o, idx) for o in otros]
+    return svc_duplicados.en_lista(filas, maximo=5).get(doc.id, [])
 
 
 @router.get("")
@@ -424,21 +621,48 @@ async def listar(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> list[dict]:
-    docs = (
-        (
-            await sesion.execute(
-                select(Documento).order_by(Documento.actualizado_en.desc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-    docs = await borradores.purgar_vacios(sesion, list(docs))
+    # Desde el emisor activo se ve lo suyo (2026-11-28, servicios/emisores.py): desde el despacho, todo, como siempre;
+    # desde la bancada, los suyos. Lo personal no pasa por aquí: lo aparta el filtro en la raíz (servicios/personal.py).
+    consulta = select(Documento).order_by(Documento.actualizado_en.desc())
+    if (emisor_activo := svc_emisores.activo()):
+        consulta = consulta.where(Documento.emisor_id == emisor_activo)
+    docs = (await sesion.execute(consulta)).scalars().all()
+    docs = await borradores.purgar_vacios(sesion, _leer_como_texto(list(docs)))
+    # El borrador recién abierto y aún sin nada escrito no se lista (2026-10-26): aparece al tener contenido.
+    docs = [d for d in docs if not borradores.sin_contenido(d)]
     # Documentos OCULTOS por el administrador: invisibles para los demás
     # roles (el admin sí los ve; su bandeja los relega al final).
-    if usuario.rol != "administrador":
-        docs = [d for d in docs if not d.oculto]
+    # Y los privados de otros (2026-10-29): servicios/visibilidad.py.
+    docs = [d for d in docs if svc_vis.visible_para(d, usuario)]
     return await _enriquecer(sesion, docs, usuario)
+
+
+@router.get("/mis-borradores")
+async def mis_borradores(
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> list[dict]:
+    """«Mi área de trabajo» (2026-10-29, Edison: «un área propia donde cada usuario ve solo lo que está haciendo y
+    desde ahí enciende o apaga la visibilidad de cada uno»): los documentos del sistema sin número que esta cuenta
+    creó o tiene a su cargo, también los vacíos que la bandeja no lista, con `privado` y `oculto`. Declarado ANTES de
+    /{documento_id}."""
+    consulta = select(Documento).where(
+        Documento.numero.is_(None), Documento.origen == "qillqa",
+        Documento.estado.in_(("BORRADOR", "EN_REVISION", "OBSERVADO")),
+        or_(Documento.creado_por == usuario.id, Documento.responsable_id == usuario.id),
+    ).order_by(Documento.actualizado_en.desc())
+    # Mi área también es la del emisor activo (2026-11-28).
+    if (emisor_activo := svc_emisores.activo()):
+        consulta = consulta.where(Documento.emisor_id == emisor_activo)
+    docs = (await sesion.execute(consulta)).scalars().all()
+    docs = [d for d in _leer_como_texto(list(docs)) if svc_vis.visible_para(d, usuario) or d.creado_por == usuario.id]
+    filas = await _enriquecer(sesion, docs, usuario)
+    por_id = {d.id: d for d in docs}
+    for f in filas:
+        d = por_id[f["id"]]
+        f["vacio"] = borradores.sin_contenido(d)
+        f["puede_privar"] = svc_vis.puede_privar(d, usuario)[0]
+    return filas
 
 
 @router.get("/buscar")
@@ -458,13 +682,16 @@ async def buscar(
     filas = (
         await sesion.execute(
             text(
-                f"SELECT id, numero, tipo, periodo, {SQL_ASUNTO} AS asunto "
+                f"SELECT id, numero, tipo, periodo, {SQL_ASUNTO} AS asunto, serie, emisor_id, numero_impreso "
                 "FROM documentos "
                 f"WHERE numero IS NOT NULL AND ({SQL_ASUNTO} ILIKE :kw "
                 "  OR CAST(numero AS TEXT) ILIKE :num) "
+                # SQL crudo: el filtro del ORM no llega aquí; lo personal, a mano (servicios/personal.py).
+                "AND personal = :personal "
                 "ORDER BY numero DESC LIMIT 15"
             ),
             {
+                "personal": svc_personal.en_espacio(),
                 "kw": f"%{q}%",
                 # Sin dígitos, un centinela no numérico: CAST(numero AS TEXT)
                 # es solo dígitos, así que nunca casa (evita int('') y no
@@ -474,20 +701,61 @@ async def buscar(
         )
     ).all()
     salida = []
-    for id_, numero, tipo, periodo, asunto in filas:
-        tipodoc = tipo_config(tipo)["tipodoc"]
+    for id_, numero, tipo, periodo, asunto, serie, emisor_id, impreso in filas:
         salida.append(
             {
                 # El id permite que una referencia a un documento del sistema
                 # quede vinculada sola como «documento relacionado».
                 "id": id_,
-                "numero_completo": _fmt_numero(
-                    numero, periodo, config.siglas, tipodoc, tipo_config(tipo)
-                ),
+                "numero_completo": _numero_de_fila(tipo, periodo, numero, serie, emisor_id, impreso),
                 "asunto": (asunto or "")[:120],
             }
         )
     return salida
+
+
+@router.get("/papelera")
+async def ver_papelera(
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> list[dict]:
+    """Lo eliminado de los últimos 30 días (2026-10-22): el administrador ve todo; cada persona, lo que eliminó o había
+    creado. Al mirarla se descarta lo que ya cumplió sus días. Declarado ANTES de /{documento_id}."""
+    from qillqasqa.modelos import PapeleraDocumento
+    from qillqasqa.servicios import papelera
+
+    if await papelera.vaciar_viejos(sesion):
+        await sesion.commit()
+    filas = (await sesion.execute(select(PapeleraDocumento).where(PapeleraDocumento.restaurado_en.is_(None))
+                                  .order_by(PapeleraDocumento.eliminado_en.desc()))).scalars().all()
+    if usuario.rol != "administrador":
+        filas = [f for f in filas if usuario.id in (f.eliminado_por, f.creado_por)]
+    nombres = await puertos.nombres_de({f.eliminado_por for f in filas if f.eliminado_por})
+    return [papelera.ficha(f, nombres) for f in filas]
+
+
+@router.post("/papelera/{pid}/restaurar")
+async def restaurar_de_papelera(
+    pid: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Vuelve como un borrador nuevo, sin número, con su contenido, sus versiones y sus adjuntos comunes."""
+    from qillqasqa.modelos import PapeleraDocumento
+    from qillqasqa.servicios import papelera
+
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Su rol no permite restaurar documentos.")
+    f = await sesion.get(PapeleraDocumento, pid)
+    if f is None or f.restaurado_en is not None:
+        raise HTTPException(404, "Ya no está en la papelera.")
+    if usuario.rol != "administrador" and usuario.id not in (f.eliminado_por, f.creado_por):
+        raise HTTPException(403, "Solo quien lo eliminó, quien lo creó o el administrador lo restaura.")
+    doc = await papelera.restaurar(sesion, f, usuario.id, config.periodo)
+    bitacora.registrar(sesion, doc.id, usuario, "restaurado",
+                       f"Restaurado de la papelera: era {f.etiqueta}, eliminado el {f.eliminado_en:%d/%m/%Y}")
+    await sesion.commit()
+    return {"documento_id": doc.id}
 
 
 @router.get("/equipo")
@@ -519,15 +787,18 @@ async def buscar_vinculo(
     filas = (
         await sesion.execute(
             text(
-                "SELECT id, tipo, periodo, numero, estado, oculto, "
-                f"{SQL_ASUNTO} AS asunto FROM documentos "
+                "SELECT id, tipo, periodo, numero, estado, oculto, privado, creado_por, responsable_id, "
+                f"{SQL_ASUNTO} AS asunto, serie, emisor_id, numero_impreso FROM documentos "
                 f"WHERE ({SQL_ASUNTO} ILIKE :kw OR CAST(numero AS TEXT) ILIKE :num) "
                 # asyncpg no infiere el tipo de un parámetro que solo se compara
                 # con NULL: hay que castearlo explícitamente a INTEGER.
                 "AND (CAST(:excluir AS INTEGER) IS NULL OR id <> CAST(:excluir AS INTEGER)) "
+                # SQL crudo: el filtro del ORM no llega aquí; lo personal, a mano (servicios/personal.py).
+                "AND personal = :personal "
                 "ORDER BY (numero IS NULL), numero DESC, actualizado_en DESC LIMIT 15"
             ),
             {
+                "personal": svc_personal.en_espacio(),
                 "kw": f"%{q}%",
                 "num": f"%{int(digitos)}%" if digitos else "sin-numero",
                 "excluir": excluir,
@@ -535,12 +806,13 @@ async def buscar_vinculo(
         )
     ).all()
     salida = []
-    for id_, tipo, periodo, numero, estado, oculto, asunto in filas:
-        if oculto and usuario.rol != "administrador":
+    for id_, tipo, periodo, numero, estado, oculto, privado, creado_por, responsable_id, asunto, serie, emisor_id, impreso in filas:
+        fila = Documento(oculto=oculto, privado=privado, numero=numero, estado=estado, creado_por=creado_por, responsable_id=responsable_id)
+        if not svc_vis.visible_para(fila, usuario):
             continue
         cfg = tipo_config(tipo)
         numero_txt = (
-            _fmt_numero(numero, periodo, config.siglas, cfg["tipodoc"], cfg)
+            _numero_de_fila(tipo, periodo, numero, serie, emisor_id, impreso)
             if numero is not None
             else "S/N (borrador)"
         )
@@ -577,6 +849,12 @@ def _texto_cuerpo(nodo) -> str:
     return " ".join(trozos)
 
 
+def _plano(texto: str | None) -> str:
+    """Texto para comparar en una búsqueda: sin tildes, sin mayúsculas y con los espacios juntos."""
+    sin_marcas = "".join(c for c in unicodedata.normalize("NFD", texto or "") if unicodedata.category(c) != "Mn")
+    return " ".join(sin_marcas.lower().split())
+
+
 @router.get("/buscar-avanzado")
 async def buscar_avanzado(
     q: str = "",
@@ -602,7 +880,7 @@ async def buscar_avanzado(
     - ``anio``: año de la fecha oficial (``campos.fecha`` empieza por «AAAA»).
     - ``desde`` / ``hasta``: rango sobre la fecha oficial (ISO; comparación de
       texto, válida para AAAA-MM-DD).
-    - ``destinatario``: subcadena en nombre/cargo/institución del destinatario.
+    - ``destinatario``: todas sus palabras en nombre/cargo/institución del destinatario o en las copias.
     - ``firma``: «firmado» (tiene PDF firmado) | «pendiente» (numerado y sin
       firma).
     - ``vinculo``: «respondido» (tiene relación de respuesta) | «relacionado»
@@ -619,8 +897,9 @@ async def buscar_avanzado(
             )
         ).scalars().all()
     )
-    if usuario.rol != "administrador":
-        docs = [d for d in docs if not d.oculto]
+    _leer_como_texto(docs)
+    # Y los privados de otros (2026-10-29): servicios/visibilidad.py.
+    docs = [d for d in docs if svc_vis.visible_para(d, usuario)]
 
     # Firma: mapa doc -> {firmado, recepciones} en una consulta.
     cat = await svc_adjuntos.por_categoria(sesion, [d.id for d in docs])
@@ -636,8 +915,10 @@ async def buscar_avanzado(
                     if r.tipo in ("responde", "respondido"):
                         con_respuesta.add(lado)
 
-    tokens = [t for t in q.lower().split() if t]
-    dest_kw = destinatario.strip().lower()
+    # Sin tildes ni mayúsculas en los dos lados (2026-11-13, Edison: «no encontraba los documentos de una
+    # persona»): «garcia» encuentra «García», «nahui» encuentra «Ñahui».
+    tokens = [t for t in _plano(q).split() if t]
+    dest_kw = _plano(destinatario)
 
     def coincide(d: Documento) -> bool:
         campos = d.campos or {}
@@ -653,15 +934,18 @@ async def buscar_avanzado(
         if hasta and fecha > hasta:
             return False
         if dest_kw:
-            dd = " ".join(
+            # La persona o la entidad, también entre las copias y con las palabras en cualquier orden (2026-11-14,
+            # Edison: «encontrar un documento enviado a un funcionario, una entidad o un contacto»).
+            dd = _plano(" ".join(
                 [
                     campos.get("destinatario_nombre", ""),
                     campos.get("destinatario_cargo", ""),
                     campos.get("destinatario_institucion", ""),
+                    campos.get("con_copia", ""),
                     " ".join(_instituciones(d)),
                 ]
-            ).lower()
-            if dest_kw not in dd:
+            ))
+            if not all(p in dd for p in dest_kw.split()):
                 return False
         firmado = cat.get(d.id, {}).get("firmado")
         if firma == "firmado" and firmado is None:
@@ -688,7 +972,8 @@ async def buscar_avanzado(
                     " ".join(_instituciones(d)),
                     _texto_cuerpo(d.cuerpo),
                 ]
-            ).lower()
+            )
+            hay = _plano(hay)
             if not all(tok in hay for tok in tokens):
                 return False
         return True
@@ -705,8 +990,17 @@ async def _nuevo_borrador(sesion: AsyncSession, usuario: Usuario, cfg: dict, cam
         # Un tipo externo (ISR, documento recibido) no se redacta aquí: su PDF se hace
         # fuera y entra por «incorporar» (o, el ISR, desde Semana de representación).
         raise HTTPException(422, f"«{cfg['nombre']}» no se redacta en el editor: se incorpora con su PDF.")
+    # Dentro del espacio personal (2026-11-18, servicios/personal.py): solo sus tipos, su lugar y nada de la entidad.
+    en_personal = svc_personal.en_espacio()
+    if cfg.get("solo_personal") and not en_personal:
+        raise HTTPException(422, "Ese tipo de documento no existe.")
+    if en_personal and not svc_personal.admite(cfg["codigo"]):
+        raise HTTPException(422, "En el espacio personal se redactan solicitudes, cartas y declaraciones juradas.")
+    perfil_personal = svc_personal.datos_perfil() if en_personal else {}
     # La fecha viene con HOY por defecto (editable en el formulario).
-    campos_iniciales = {"lugar": config.lugar, "fecha": date.today().isoformat()}
+    # Lo personal toma el lugar de «Mis datos»; nunca el de la entidad (a la vista si falta).
+    lugar = (perfil_personal.get("lugar") or "[lugar]") if en_personal else config.lugar
+    campos_iniciales = {"lugar": lugar, "fecha": date.today().isoformat()}
     # Formato PREDETERMINADO del tipo («convertir a predeterminado»).
     from qillqasqa.api.ajustes import formato_defecto
 
@@ -719,7 +1013,7 @@ async def _nuevo_borrador(sesion: AsyncSession, usuario: Usuario, cfg: dict, cam
     # que llevan c.c.; quien redacta las ve puestas desde el primer momento y
     # puede quitarlas. La verificación de /generar sigue exigiendo confirmar
     # cada una antes de numerar: sembrar no es confirmar.
-    if any(c["clave"] == "con_copia" for c in cfg["campos"]):
+    if not en_personal and any(c["clave"] == "con_copia" for c in cfg["campos"]):
         sugeridas = await svc_copias.sugeridas(sesion, cfg["codigo"])
         if sugeridas:
             campos_iniciales["con_copia"] = "\n".join(
@@ -741,6 +1035,14 @@ async def _nuevo_borrador(sesion: AsyncSession, usuario: Usuario, cfg: dict, cam
         cuerpo=cuerpo or dict(CUERPO_VACIO),
         creado_por=usuario.id,
     )
+    if en_personal:
+        # Su serie propia (PSOL, PCARTA) por año, sin edición simultánea (el servidor de colaboración no entra al espacio
+        # personal) y con el cuerpo de una solicitud de ciudadano.
+        doc.personal = True
+        doc.serie = svc_personal.serie_de(cfg["serie"])
+        doc.periodo = svc_personal.periodo_de(campos_iniciales.get("fecha"))
+        doc.colaboracion = False
+        doc.cuerpo = cuerpo or svc_personal.cuerpo_inicial(cfg["codigo"]) or dict(CUERPO_VACIO)
     sesion.add(doc)
     await sesion.flush()
     bitacora.registrar(
@@ -755,25 +1057,47 @@ async def crear(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
-    cfg = tipo_config((datos or NuevoDocumento()).tipo)
+    datos = datos or NuevoDocumento()
+    cfg = tipo_config(datos.tipo)
+    # Un documento personal no tiene emisor: es de su dueño (servicios/personal.py). Fuera de ahí, el que diga el
+    # formulario y, si no dice nada, el emisor activo cuando el tipo lo admite (2026-11-28).
+    emisor_id = (None if svc_personal.en_espacio()
+                 else _emisor_permitido(cfg, datos.emisor_id) or svc_emisores.por_omision(cfg))
     doc = await _nuevo_borrador(sesion, usuario, cfg)
+    if emisor_id:
+        doc.emisor_id = emisor_id
+        doc.serie = svc_emisores.serie_de(cfg["serie"], emisor_id)
     await sesion.commit()
     return {"id": doc.id}
+
+
+class PedidoDuplicar(BaseModel):
+    # Varias copias de una vez (Edison 2026-10-26: «mandar un oficio similar a varios: duplicar su avance para otra
+    # entidad o destinatario, y así sucesivamente»).
+    copias: int = Field(default=1, ge=1, le=20)
+    # Las copias sin el destinatario (nombre, cargo, institución): cada una se completa para su entidad.
+    sin_destinatario: bool = False
+
+
+_CLAVES_DESTINATARIO = ("destinatario_nombre", "destinatario_cargo", "destinatario_institucion", "destinatario_lugar")
 
 
 @router.post("/{documento_id}/duplicar")
 async def duplicar(
     documento_id: int,
+    datos: PedidoDuplicar | None = None,
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     """Un borrador nuevo con todo lo de otro documento (Edison 2026-10-08: «duplicar todo y
     hacer los cambios a partir de lo que ya se había hecho»): mismo tipo, campos y cuerpo,
-    sin número, con la fecha de hoy. Nada del trámite (firmado, cargos, STD) pasa a la copia."""
+    sin número, con la fecha de hoy. Nada del trámite (firmado, cargos, STD) pasa a la copia.
+    Con `copias` se hacen varias; con `sin_destinatario`, sin el bloque del destinatario (2026-10-26)."""
+    datos = datos or PedidoDuplicar()
     if usuario.rol == "invitado":
         raise HTTPException(403, "Su rol no permite crear documentos.")
-    origen = await _cargar(documento_id, sesion)
-    if origen.oculto and usuario.rol != "administrador":
+    origen = await _cargar(documento_id, sesion, usuario=usuario)
+    if not svc_vis.visible_para(origen, usuario):
         raise HTTPException(404, "El documento no existe.")
     cfg = tipo_config(origen.tipo)
     if cfg.get("externo") or origen.origen == "manual":
@@ -782,25 +1106,33 @@ async def duplicar(
         )
     campos = dict(origen.campos or {})
     campos["fecha"] = date.today().isoformat()
-    doc = Documento(
-        despacho_id=origen.despacho_id,
-        periodo=config.periodo,
-        tipo=origen.tipo,
-        serie=origen.serie,
-        campos=campos,
-        cuerpo=dict(origen.cuerpo or CUERPO_VACIO),
-        creado_por=usuario.id,
-    )
-    sesion.add(doc)
-    await sesion.flush()
+    if datos.sin_destinatario:
+        for clave in _CLAVES_DESTINATARIO:
+            campos.pop(clave, None)
+    ids: list[int] = []
+    for _ in range(datos.copias):
+        doc = Documento(
+            despacho_id=origen.despacho_id,
+            periodo=config.periodo,
+            tipo=origen.tipo,
+            serie=origen.serie,
+            emisor_id=origen.emisor_id,
+            campos=dict(campos),
+            cuerpo=dict(origen.cuerpo or CUERPO_VACIO),
+            creado_por=usuario.id,
+        )
+        sesion.add(doc)
+        await sesion.flush()
+        ids.append(doc.id)
+        bitacora.registrar(
+            sesion, doc.id, usuario, "creado", f"Duplicado de {numero_mostrado(origen)}"
+        )
     bitacora.registrar(
-        sesion, doc.id, usuario, "creado", f"Duplicado de {numero_mostrado(origen)}"
-    )
-    bitacora.registrar(
-        sesion, origen.id, usuario, "duplicado", f"Se duplicó como borrador (id {doc.id})"
+        sesion, origen.id, usuario, "duplicado",
+        f"Se duplicó como borrador (id {', '.join(map(str, ids))})" + (", sin destinatario" if datos.sin_destinatario else ""),
     )
     await sesion.commit()
-    return {"id": doc.id}
+    return {"id": ids[0], "ids": ids}
 
 
 @router.get("/{documento_id}")
@@ -809,9 +1141,9 @@ async def obtener(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     # Un documento oculto no existe para los roles no administradores.
-    if doc.oculto and usuario.rol != "administrador":
+    if not svc_vis.visible_para(doc, usuario):
         raise HTTPException(404, "El documento no existe.")
     cfg = tipo_config(doc.tipo)
     # (La puesta en revisión automática NO va aquí: es un POST /abrir. Este GET
@@ -830,9 +1162,19 @@ async def obtener(
         "campos": doc.campos,
         "cuerpo": doc.cuerpo,
         "esquema_campos": cfg["campos"],
+        "personal": svc_personal.es_personal(doc),
         "cuerpo_con_secciones": cfg["cuerpo_con_secciones"],
         "transiciones": transiciones_para(doc.estado, usuario.rol),
-        "ajuste_valores": compilacion.valores_ultimo_ajuste(doc.id),
+        # ¿Puede generar el oficial? Todo el equipo menos el invitado (2026-11-14, `flujo.puede_numerar`).
+        "puede_numerar": puede_numerar(usuario),
+        # ¿Quién lo ve? (2026-10-29; servicios/visibilidad.py): privado y si esta cuenta puede volverlo privado.
+        "puede_privar": svc_vis.puede_privar(doc, usuario)[0],
+        "es_autor": doc.creado_por == usuario.id,
+        # Lo que falta para enviar a revisión y para numerar (Edison 2026-10-29; servicios/minimos.py).
+        "faltan": {fase: list(_faltan_para(doc)) for fase in minimos.FASES},
+        "etiquetas_auto": _automaticas(doc, await svc_inst.indice(sesion),
+                                       {e.id: e.nombre for e in await svc_etiquetado.catalogo(sesion, solo_activas=False)}),
+        "ajuste_valores": compilacion.valores_ultimo_ajuste(doc.id, doc),
         "estado_compilacion": doc.estado_compilacion or {},
         "tramite": {
             **est_tramite,
@@ -871,9 +1213,11 @@ async def guardar(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
+    # El invitado solo lee (2026-11-14): antes nada se lo impedía aquí y su guardado pasaba.
+    _exigir_equipo(usuario)
     # Bloqueo de fila: serializa guardados concurrentes del MISMO
     # documento para que el versionado numere sin colisiones.
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     # Documento elaborado fuera del sistema: el MISMO PUT corrige sus DATOS
     # (destinatario, asunto, fecha… — lo que ve la bandeja), sin cuerpo, sin
     # compilar y sin tocar la firma: el PDF que se firmó no cambia.
@@ -898,6 +1242,11 @@ async def guardar(
     # Un Guardar sin cambios no crea versión ni figura como edición
     # (2026-10-05): llenaba el historial de copias idénticas y hacía decir
     # «última edición de X» a quien solo abrió y guardó.
+    # Un guardado AUTOMÁTICO nunca deja en blanco un documento con texto (2026-11-10): un editor que guardó antes de
+    # recibir el texto compartido borró el borrador 479 (27 CUI y su cuadro). Se conserva el cuerpo; los datos se guardan.
+    if datos.auto and svc_colab.cuerpo_vacio(datos.cuerpo) and not svc_colab.cuerpo_vacio(doc.cuerpo):
+        log.warning("Documento %s: guardado automático con el cuerpo vacío sobre uno con texto; se conserva el cuerpo.", doc.id)
+        datos.cuerpo = doc.cuerpo
     cambio = _contenido_cambia(doc, campos_nuevos, datos.cuerpo)
     doc.campos = campos_nuevos
     doc.cuerpo = datos.cuerpo
@@ -928,6 +1277,8 @@ async def guardar(
         "estado": doc.estado,
         **vig.respuesta(),
         "version": doc.version_contenido,
+        # Lo guardado tras fusionar y normalizar: la nueva base de la pantalla (2026-10-29).
+        "campos": doc.campos,
         **resultado,
     }
     respuesta["agenda_propuesta"] = await _agendar(sesion, doc, usuario)
@@ -945,7 +1296,7 @@ async def cambiar_folios(
     bandeja; no toca el contenido, así que vale también para heredados)."""
     if cambio.folios is not None and cambio.folios < 0:
         raise HTTPException(422, "El número de folios no puede ser negativo.")
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     doc.folios = cambio.folios
     bitacora.registrar(
         sesion, doc.id, usuario, "folios",
@@ -953,6 +1304,33 @@ async def cambiar_folios(
     )
     await sesion.commit()
     return {"ok": True, "folios": doc.folios}
+
+
+@router.put("/{documento_id}/emisor")
+async def cambiar_emisor(
+    documento_id: int,
+    cambio: CambioEmisor,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Quién emite el documento (servicios/emisores.py, 2026-10-29). Solo en borrador: el emisor fija la serie y,
+    numerado, el número ya es de esa serie. La carpeta se muda sola en la siguiente compilación."""
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Su rol no permite editar documentos.")
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    if doc.numero is not None or doc.origen != "qillqa":
+        raise HTTPException(409, "El emisor se elige antes de numerar: este documento ya tiene número.")
+    cfg = tipo_config(doc.tipo)
+    if svc_personal.es_personal(doc):
+        raise HTTPException(422, "Un documento personal no tiene emisor.")
+    emisor_id = _emisor_permitido(cfg, cambio.emisor_id)
+    if emisor_id != doc.emisor_id:
+        doc.emisor_id = emisor_id
+        doc.serie = svc_emisores.serie_de(cfg["serie"], emisor_id)
+        nombre = (svc_emisores.de_id(emisor_id) or {}).get("nombre") or "el despacho"
+        bitacora.registrar(sesion, doc.id, usuario, "emisor", f"Emite: {nombre.splitlines()[0]}")
+        await sesion.commit()
+    return {"ok": True, "emisor_id": doc.emisor_id, "serie": doc.serie}
 
 
 @router.put("/{documento_id}/oculto")
@@ -979,6 +1357,77 @@ async def cambiar_oculto(
     return {"ok": True, "oculto": doc.oculto}
 
 
+class CambioEtiquetas(BaseModel):
+    etiquetas: list[int] = Field(default_factory=list)
+    # Las automáticas apagadas, por clave (2026-10-29); None = no cambian.
+    apagadas: list[str] | None = None
+
+
+@router.put("/{documento_id}/etiquetas")
+async def cambiar_etiquetas(
+    documento_id: int,
+    cambio: CambioEtiquetas,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Las etiquetas del documento (2026-10-29): la lista entera, como queda. No toca el contenido ni la versión: no
+    se imprimen. Cualquiera del equipo que lo ve; el invitado, no."""
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "El rol invitado solo puede leer.")
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
+    cat = {e.id: e for e in await svc_etiquetado.catalogo(sesion, solo_activas=False)}
+    nuevas = svc_etiquetado.limpiar(cambio.etiquetas, cat)
+    # Las retiradas del catálogo que ya tenía se conservan (dejan de verse, no se pierden).
+    nuevas += [i for i in (doc.etiquetas or []) if i in cat and not cat[i].activa]
+    if cambio.apagadas is not None:
+        apagadas = sorted({a for a in cambio.apagadas if isinstance(a, str) and a.startswith("auto:")})[:60]
+        if apagadas != list(doc.etiquetas_apagadas or []):
+            doc.etiquetas_apagadas = apagadas
+            await sesion.commit()
+    if nuevas != list(doc.etiquetas or []):
+        doc.etiquetas = nuevas
+        bitacora.registrar(sesion, doc.id, usuario, "etiquetas",
+                           "Etiquetas: " + (", ".join(cat[i].nombre for i in nuevas if cat[i].activa) or "ninguna"))
+        await sesion.commit()
+    return {"ok": True, "etiquetas": list(doc.etiquetas or []), "apagadas": list(doc.etiquetas_apagadas or [])}
+
+
+class CambioPrivado(BaseModel):
+    privado: bool
+
+
+@router.put("/{documento_id}/privado")
+async def cambiar_privado(
+    documento_id: int,
+    cambio: CambioPrivado,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Borrador privado o visible para todos (2026-10-29, servicios/visibilidad.py): el interruptor del documento y
+    de «Mi área de trabajo». Volverlo privado, solo su autor y solo un borrador sin número; volverlo visible, su
+    autor, su responsable o el administrador. Un borrador que el administrador había OCULTADO y su autor vuelve
+    privado deja de estar oculto: lo privado es la forma nueva de apartarlo de la bandeja de los demás."""
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    if doc.creado_por != usuario.id and not svc_vis.visible_para(doc, usuario):
+        raise HTTPException(404, "El documento no existe.")
+    if cambio.privado:
+        puede, motivo = svc_vis.puede_privar(doc, usuario)
+        if not puede:
+            raise HTTPException(409, motivo)
+    elif not (svc_vis.es_suyo(doc, usuario) or usuario.rol == "administrador"):
+        raise HTTPException(403, "Solo su autor puede cambiar quién lo ve.")
+    if bool(doc.privado) != cambio.privado or (cambio.privado and doc.oculto):
+        doc.privado = cambio.privado
+        if cambio.privado and doc.oculto:
+            doc.oculto = False
+        bitacora.registrar(
+            sesion, doc.id, usuario, "privado",
+            "Borrador privado: solo lo ven su autor y su responsable" if cambio.privado else "Borrador visible para todos",
+        )
+        await sesion.commit()
+    return {"ok": True, "privado": svc_vis.es_privado(doc), "oculto": doc.oculto}
+
+
 @router.delete("/{documento_id}")
 async def eliminar_documento(
     documento_id: int,
@@ -989,7 +1438,7 @@ async def eliminar_documento(
     una secretaria, solo sus propios borradores aún sin número. Documentos
     numerados: solo el ÚLTIMO de su serie (el contador retrocede; un número
     intermedio se ARCHIVA, nunca se borra — sin saltos de numeración)."""
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     if usuario.rol != "administrador":
         propio_borrador = (
             doc.creado_por == usuario.id
@@ -1002,7 +1451,7 @@ async def eliminar_documento(
                 "No tiene permiso para eliminar este documento. "
                 "Solo el administrador puede eliminar documentos oficiales.",
             )
-    await eliminacion.eliminar(sesion, doc)
+    await eliminacion.eliminar(sesion, doc, usuario.id)
     return {"ok": True}
 
 
@@ -1016,7 +1465,7 @@ async def previsualizar(
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     """Guarda y compila SIN consumir número (S/N si es borrador)."""
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     _exigir_plataforma(doc)
     await _preparar_escritura(sesion, doc, datos)
     campos_nuevos = _campos_entrantes(doc.tipo, datos.campos)
@@ -1049,10 +1498,41 @@ async def previsualizar(
         "estado": doc.estado,
         **vig.respuesta(),
         "version": doc.version_contenido,
+        "campos": doc.campos,
         "estado_compilacion": doc.estado_compilacion or {},
     }
     respuesta["agenda_propuesta"] = await _agendar(sesion, doc, usuario)
     return respuesta
+
+
+async def _compilar_numerado(sesion: AsyncSession, doc: Documento, recien_numerado: bool) -> None:
+    """Compila lo que /generar acaba de numerar (o regenera uno ya numerado).
+
+    compilar() guarda (y con ello el número) ANTES de LaTeX: si el PDF falla, el número ya es del
+    documento y no se devuelve (invariante de numeración). Por eso el fallo de un recién numerado se
+    responde con el número (`numerado_sin_pdf`, con el estado del fallo), para que la web lo muestre y
+    no parezca que no se numeró (2026-10-26). Regenerar uno ya numerado falla como antes."""
+    fallo: HTTPException | None = None
+    try:
+        await compilacion.compilar(sesion, doc, permitir_perdida=False)
+    except HTTPException as error:
+        if not recien_numerado:
+            raise
+        fallo = error
+    if recien_numerado:
+        # Los adjuntos subidos al borrador llevaban «SN» en el archivo (ADJ-OF-SN-…) para siempre:
+        # ya con número y carpeta definitiva, toman el del documento (Edison 2026-10-19, OF-0160).
+        if await svc_adjuntos.renombrar_al_numerar(sesion, doc):
+            await sesion.commit()
+    if fallo is not None:
+        motivo = fallo.detail if isinstance(fallo.detail, str) else str(fallo.detail)
+        raise HTTPException(fallo.status_code, {
+            "codigo": "numerado_sin_pdf",
+            "mensaje": (f"Se asignó el número {numero_mostrado(doc)}, pero el PDF no se generó: {motivo} "
+                        "El número queda en el documento: corrija y vuelva a generar."),
+            "numero": doc.numero,
+            "numero_completo": numero_mostrado(doc),
+        }) from fallo
 
 
 @router.post("/{documento_id}/generar")
@@ -1069,8 +1549,11 @@ async def generar_oficial(
     con membrete, y el número ya no se devuelve. La guarda solo corre en la
     PRIMERA generación; regenerar el PDF de un documento ya numerado no vuelve
     a preguntar (Edison 2026-09-05).
+
+    Lo pide cualquiera del equipo, sea cual sea su rol (`flujo.puede_numerar`, Edison 2026-11-14); el invitado, no.
     """
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    _exigir_equipo(usuario)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     _exigir_plataforma(doc)
     await _preparar_escritura(sesion, doc, datos)
     campos_nuevos = _campos_entrantes(doc.tipo, datos.campos)
@@ -1079,6 +1562,9 @@ async def generar_oficial(
     # 2026-09-05), sin que nadie tenga que acomodarlas a mano.
     if campos_nuevos.get("con_copia"):
         campos_nuevos["con_copia"] = svc_copias.ordenar_copias(campos_nuevos["con_copia"])
+    # Numerar exige lo mínimo del tipo (Edison 2026-10-29), con lo que llega en esta misma petición.
+    if doc.numero is None and doc.origen == "qillqa" and (faltan := minimos.faltantes(doc.tipo, campos_nuevos, datos.cuerpo)):
+        raise HTTPException(422, minimos.detalle("APROBADO", faltan))
     if doc.numero is None and not datos.copias_verificadas:
         # Se revisa TODO lo que obliga a rehacer el documento con otro número
         # si está mal —destinatario, asunto, fecha y copias—, no solo las
@@ -1099,6 +1585,8 @@ async def generar_oficial(
                 ),
                 "puntos": puntos_v,
                 "copias": copias_v,
+                # Cómo saldrá y lo que pide atención (2026-10-26): no se marca, se lee.
+                "resumen": await svc_verif.resumen(sesion, doc, campos_nuevos, datos.cuerpo),
                 "sugeridas": svc_copias.faltantes(
                     campos_nuevos.get("con_copia", ""), sugerencias
                 ),
@@ -1123,6 +1611,8 @@ async def generar_oficial(
     recien_numerado = doc.numero is None
     if doc.numero is None:
         doc.numero = await asignar_siguiente(sesion, doc)
+        # Con número lo ven todos y ya no se oculta (2026-10-29, servicios/visibilidad.py).
+        doc.privado = False
         # Leídos ANTES del flush: tras un fallo el objeto no se puede consultar.
         numero, serie, periodo = doc.numero, doc.serie, doc.periodo
         try:
@@ -1168,13 +1658,8 @@ async def generar_oficial(
         f"Generado {'N°%04d' % doc.numero if doc.numero else 'S/N'}",
     )
     # Lo numerado sale COMPLETO: aquí no se aceptan reparaciones que pierdan contenido (tablas,
-    # imágenes); si hacen falta, el error se explica y no se numera a medias (2026-10-12).
-    await compilacion.compilar(sesion, doc, permitir_perdida=False)
-    if recien_numerado:
-        # Los adjuntos subidos al borrador llevaban «SN» en el archivo (ADJ-OF-SN-…) para siempre:
-        # ya con número y carpeta definitiva, toman el del documento (Edison 2026-10-19, OF-0160).
-        if await svc_adjuntos.renombrar_al_numerar(sesion, doc):
-            await sesion.commit()
+    # imágenes); si hacen falta, el error se explica con el número ya asignado (2026-10-12, 2026-10-26).
+    await _compilar_numerado(sesion, doc, recien_numerado)
     respuesta = {
         "ok": True,
         "numero": doc.numero,
@@ -1194,7 +1679,10 @@ async def descargar_pdf(
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> Response:
-    doc = await _cargar(documento_id, sesion)
+    # Mientras se compila, el PDF de la carpeta es una prueba de la escalera: se espera el definitivo (2026-11-17). Antes
+    # de tocar la base, para no retener una conexión durante la espera.
+    await compilacion.esperar_compilacion(documento_id)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     ruta = svc_pdf.principal(doc)
     if ruta is None:
         raise HTTPException(404, "Aún no se ha generado un PDF.")
@@ -1202,6 +1690,60 @@ async def descargar_pdf(
 
 
 # ------------------------------ flujo de estados ---------------------
+
+@router.post("/{documento_id}/aviso/vista-previa")
+async def vista_previa_aviso(
+    documento_id: int,
+    datos: VistaAviso,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """El aviso que el chat y Telegram publicarán al pasar el documento a `estado`, con el revisor que se está eligiendo
+    (2026-11-17, el patrón de la Mesa de Partes). Lo compone el anfitrión por «redaccion.v1»; sin él (u otra versión),
+    `disponible: False` y la ventana no muestra nada. No escribe nada."""
+    from qillqasqa.servicios.personal import opcional
+
+    await _cargar(documento_id, sesion, usuario=usuario)
+    redaccion = opcional("redaccion.v1")
+    if redaccion is None or not hasattr(redaccion, "vista_previa_documento"):
+        return {"disponible": False, "texto": ""}
+    try:
+        texto = await redaccion.vista_previa_documento(documento_id, datos.estado, datos.responsable_id)
+    except Exception:  # noqa: BLE001 — sin vista previa, el envío sigue igual
+        logging.getLogger("qillqa.documentos").warning("No se pudo componer el aviso de %s.", documento_id, exc_info=True)
+        return {"disponible": False, "texto": ""}
+    return {"disponible": bool(texto), "texto": texto or ""}
+
+
+@router.post("/{documento_id}/aviso/reenviar")
+async def reenviar_aviso(
+    documento_id: int,
+    datos: ReenvioAviso,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """«Volver a enviar a Telegram» (2026-11-17, Edison): el aviso del estado ACTUAL otra vez, al tema del chat que le dan
+    las reglas y, por el puente, a Telegram (con su imagen y sus archivos). `solo_chat`: las demás reglas (avisos en la
+    campana, tareas) no se repiten. Con `aviso_texto`, el texto ajustado a mano."""
+    import time
+
+    from qillqasqa.servicios.documentos_contrato import datos_evento
+
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Un invitado no puede enviar avisos.")
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    if doc.estado == "BORRADOR":
+        raise HTTPException(422, "Un borrador no se avisa en el chat: envíelo a revisión.")
+    texto = datos.aviso_texto.strip()
+    await qillqasqa_eventos.emitir(
+        sesion, "documento.estado", f"doc:{doc.id}",
+        {**datos_evento(doc, usuario), "estado": doc.estado, "estado_anterior": doc.estado, "reenvio": True, "solo_chat": True,
+         **({"aviso_texto": texto} if texto else {})},
+        clave=f"doc:{doc.id}:estado:{doc.estado}:reenvio:{time.time_ns()}", usuario=usuario,
+    )
+    await sesion.commit()
+    return {"ok": True, "estado": doc.estado}
+
 
 @router.put("/{documento_id}/estado")
 async def cambiar_estado(
@@ -1215,7 +1757,9 @@ async def cambiar_estado(
     a APROBADO se hace por /generar (asigna número)."""
     if cambio.estado not in ESTADOS_VALIDOS:
         raise HTTPException(422, f"Estado no válido: {cambio.estado}")
-    doc = await _cargar(documento_id, sesion)
+    if cambio.silenciar and usuario.rol != "administrador":
+        raise HTTPException(403, "Solo el administrador puede enviar sin avisar en el chat ni en Telegram.")
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     anterior = doc.estado
     if anterior == cambio.estado:
         return {"ok": True, "estado": doc.estado}
@@ -1247,6 +1791,17 @@ async def cambiar_estado(
                 "observación: escriba qué se debe corregir, para que quien lo "
                 "redactó sepa exactamente qué cambiar.",
             )
+
+    # --- Un mínimo para pasar de fase (Edison 2026-10-29) --------------------
+    # «No puede ser que un oficio casi sin nada llegue hasta revisión.» Lo mínimo del tipo (servicios/minimos.py).
+    if cambio.estado == "EN_REVISION" and (faltan := _faltan_para(doc)):
+        raise HTTPException(422, minimos.detalle("EN_REVISION", faltan))
+
+    # --- A revisión, siempre con revisor (Edison 2026-10-26) ---------------
+    # «Sí o sí debe seleccionar un revisor; si no, no pasa; puede seleccionarse a él mismo.» Las
+    # vueltas automáticas (abrir el borrador, levantar la última observación) no pasan por aquí.
+    if cambio.estado == "EN_REVISION" and anterior == "BORRADOR" and cambio.responsable_id is None:
+        raise HTTPException(422, "Elija quién revisa el documento (puede ser usted).")
 
     # --- Encargo al devolver a borrador (§4) ------------------------------
     # Devolver a BORRADOR puede venir con la indicación del trabajo a realizar
@@ -1314,9 +1869,15 @@ async def cambiar_estado(
 
     estado_anterior = doc.estado
     doc.estado = cambio.estado
+    # Fuera del borrador (a revisión, archivado) lo ven todos (2026-10-29, servicios/visibilidad.py).
+    if doc.estado != "BORRADOR":
+        doc.privado = False
     # El evento `documento.estado` y, firmado o enviado, los recibidos que responde: lo
     # mismo que un cambio automático (servicios/envio.anunciar_estado).
-    await envio.anunciar_estado(sesion, doc, usuario, estado_anterior)
+    await envio.anunciar_estado(sesion, doc, usuario, estado_anterior, extra={
+        **({"aviso_texto": cambio.aviso_texto.strip()} if cambio.aviso_texto.strip() else {}),
+        **({"sin_aviso_chat": True} if cambio.silenciar else {}),
+    })
     bitacora.registrar(
         sesion, doc.id, usuario, "estado",
         f"{anterior} → {cambio.estado}" + (f" · {texto[:200]}" if texto else ""),
@@ -1346,7 +1907,7 @@ async def historial(
     """Bitácora: qué pasó y cuándo (más reciente primero). QUIÉN lo hizo
     es dato interno del equipo (`ve_autoria`: todos menos el invitado);
     nunca sale en el documento oficial."""
-    await _cargar(documento_id, sesion)
+    await _cargar(documento_id, sesion, usuario=usuario)
     eventos = (
         await sesion.execute(
             select(Evento).where(Evento.documento_id == documento_id).order_by(Evento.fecha.desc())
@@ -1374,7 +1935,7 @@ async def listar_versiones(
 ) -> list[dict]:
     """Versiones guardadas (metadatos), más reciente primero. El autor de
     cada versión es dato interno del equipo (ver `ve_autoria`)."""
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     versiones = (
         await sesion.execute(
             select(VersionDocumento)
@@ -1414,7 +1975,7 @@ async def cambiar_colaboracion(
     apagar sube la generación: el texto compartido nace de lo guardado."""
     if usuario.rol == "invitado":
         raise HTTPException(403, "El rol invitado solo puede leer.")
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     if datos.activa and not svc_colab.documento_compartible(doc):
         raise HTTPException(
             409,
@@ -1446,8 +2007,8 @@ async def obtener_version(
     """Contenido completo de una versión (campos + cuerpo), para que el
     editor muestre qué cambió entre dos versiones (2026-10-05). Leer no
     restaura nada."""
-    doc = await _cargar(documento_id, sesion)
-    if doc.oculto and usuario.rol != "administrador":
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    if not svc_vis.visible_para(doc, usuario):
         raise HTTPException(404, "El documento no existe.")
     v = (
         await sesion.execute(
@@ -1480,7 +2041,7 @@ async def restaurar_version(
 ) -> dict:
     """Restaura una versión anterior: NO borra nada, crea una versión
     nueva con ese contenido (queda todo en el historial)."""
-    doc = await _cargar(documento_id, sesion, con_bloqueo=True)
+    doc = await _cargar(documento_id, sesion, con_bloqueo=True, usuario=usuario)
     _exigir_plataforma(doc)
     version = (
         await sesion.execute(
@@ -1547,7 +2108,7 @@ async def listar_relaciones(
 ) -> list[dict]:
     """Documentos vinculados a este (salientes y entrantes), con la etiqueta ya
     orientada y los datos del otro documento para enlazarlo."""
-    await _cargar(documento_id, sesion)
+    await _cargar(documento_id, sesion, usuario=usuario)
     rels = list(
         (
             await sesion.execute(
@@ -1562,8 +2123,10 @@ async def listar_relaciones(
         .scalars()
         .all()
     )
+    # Los recibidos de la Mesa de Partes vinculados a este documento (2026-11-12, un solo camino con ella).
+    de_mesa = await svc_recibidos_doc.de_documento(sesion, documento_id)
     if not rels:
-        return []
+        return _ordenar_relaciones(de_mesa)
     # Cargar el otro documento SOLO de los vínculos internos (destino no nulo).
     otros_ids = {
         (r.destino_id if r.origen_id == documento_id else r.origen_id)
@@ -1625,7 +2188,7 @@ async def listar_relaciones(
             continue
         sale = r.origen_id == documento_id
         otro = otros.get(r.destino_id if sale else r.origen_id)
-        if otro is None or (otro.oculto and usuario.rol != "administrador"):
+        if otro is None or (not svc_vis.visible_para(otro, usuario)):
             continue
         salida.append(
             {
@@ -1645,10 +2208,13 @@ async def listar_relaciones(
                 },
             }
         )
-    # Respuestas primero, luego relacionados; entrantes antes que salientes.
-    orden = {"responde": 0, "respondido": 0, "relacionado": 1}
-    salida.sort(key=lambda x: (orden.get(x["tipo"], 9), x["sale"]))
-    return salida
+    return _ordenar_relaciones([*de_mesa, *svc_recibidos_doc.sin_externos_repetidos(de_mesa, salida)])
+
+
+def _ordenar_relaciones(salida: list[dict]) -> list[dict]:
+    """Respuestas primero, luego relacionados; entrantes antes que salientes."""
+    orden = {"responde": 0, "respondido": 0, "propuesto": 0, "relacionado": 1}
+    return sorted(salida, key=lambda x: (orden.get(x["tipo"], 9), x["sale"]))
 
 
 @router.post("/{documento_id}/relaciones")
@@ -1662,8 +2228,8 @@ async def crear_relacion(
         raise HTTPException(422, "Tipo de relación no válido.")
     if datos.destino_id == documento_id:
         raise HTTPException(422, "Un documento no se vincula consigo mismo.")
-    await _cargar(documento_id, sesion)
-    destino = await _cargar(datos.destino_id, sesion)  # 404 si no existe
+    await _cargar(documento_id, sesion, usuario=usuario)
+    destino = await _cargar(datos.destino_id, sesion, usuario=usuario)  # 404 si no existe
     # ¿Ya existe el mismo vínculo? Para 'relacionado' (simétrico) también en
     # sentido inverso (A-B == B-A).
     condiciones = [
@@ -1725,7 +2291,17 @@ async def crear_relacion_externa(
         raise HTTPException(
             422, "Indique al menos el número o el asunto del documento externo."
         )
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    validos = [a for a in (archivos or []) if a is not None and a.filename]
+    # Lo recibido entra por la Mesa de Partes (2026-11-12): una respuesta o el documento al que este responde se
+    # registran allí, con su número, su ficha y su aviso, ya vinculados; aquí no queda un registro aparte.
+    if tipo in svc_recibidos_doc.VINCULOS and svc_recibidos_doc.recibidos() is not None:
+        if not validos:
+            raise HTTPException(
+                422, "Lo recibido entra por la Mesa de Partes con su archivo: adjunte el documento "
+                "o, si ya está registrado, búsquelo y vincúlelo."
+            )
+        return await _registrar_en_mesa(doc, tipo, validos, numero, doc_tipo, institucion, fecha, asunto, nota, usuario, sesion)
     rel = DocumentoRelacion(
         origen_id=documento_id,
         destino_id=None,
@@ -1743,7 +2319,6 @@ async def crear_relacion_externa(
     # Cada archivo (0..N) se guarda como Adjunto categoría 'respuesta' ligado a
     # la relación (relacion_id): se ven en el visor derecho como el firmado/las
     # constancias. svc_adjuntos.guardar valida extensión/tamaño y renombra.
-    validos = [a for a in (archivos or []) if a is not None and a.filename]
     base_etq = numero.strip() or asunto.strip()[:60] or "documento externo"
     for i, archivo in enumerate(validos):
         # Si vienen varios, numerarlos para distinguirlos (p. ej. el oficio del
@@ -1764,6 +2339,127 @@ async def crear_relacion_externa(
     return {"relacion_id": rel.id, "archivos": n_archivos}
 
 
+async def _registrar_en_mesa(doc, tipo, archivos, numero, doc_tipo, institucion, fecha, asunto, nota, usuario, sesion) -> dict:
+    """Los archivos de la ventana, a la Mesa de Partes por «recibidos.v1».registrar_para_documento (el primero, principal;
+    los demás, sus anexos). Si el archivo ya estaba registrado, nada se crea: vuelve `duplicado` con su ficha para que la
+    ventana ofrezca vincularlo."""
+    import shutil
+    import tempfile
+
+    tmp = Path(tempfile.mkdtemp(prefix=".recibido-"))
+    try:
+        rutas = []
+        for i, archivo in enumerate(archivos):
+            ext, contenido = await svc_adjuntos._leer_subida(archivo)  # extensión y tamaño, como un adjunto
+            nombre = Path(archivo.filename or f"documento{ext}").name
+            ruta = tmp / f"{i:02d}{ext}"
+            ruta.write_bytes(contenido)
+            rutas.append((ruta, nombre))
+        try:
+            r = await svc_recibidos_doc.recibidos().registrar_para_documento(
+                rutas, doc.id, tipo, usuario.id,
+                svc_recibidos_doc.campos_de_externo(numero, doc_tipo, institucion, fecha, asunto), nota.strip())
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if r.get("id"):
+        bitacora.registrar(sesion, doc.id, usuario, "vinculado", f"Registró en Mesa de Partes: {r['texto']}")
+        await sesion.commit()
+    elif not r.get("duplicado"):
+        raise HTTPException(422, r.get("texto") or "La Mesa de Partes no pudo registrarlo.")
+    duplicado = (r.get("duplicado") or {}).get("ficha")
+    return {"relacion_id": None, "entrada_id": r.get("id"), "texto": r.get("texto") or "",
+            "duplicado": svc_recibidos_doc.fila_de_recibido(duplicado) if duplicado else None,
+            "rechazos": r.get("rechazos") or []}
+
+
+class VinculoRecibido(BaseModel):
+    entrada_id: int
+    tipo: str = "respondido"  # 'respondido' (el recibido responde a este documento) | 'responde' (este lo atiende)
+
+
+def _mesa():
+    r = svc_recibidos_doc.recibidos()
+    if r is None:
+        raise HTTPException(503, "La Mesa de Partes no está disponible.")
+    return r
+
+
+@router.get("/{documento_id}/recibidos/buscar")
+async def buscar_recibidos(
+    documento_id: int,
+    q: str = "",
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> list[dict]:
+    """Lo que ya está en la Mesa de Partes (por su registro, su n.º STD, su número, su asunto o su remitente), para
+    vincularlo en vez de registrarlo otra vez."""
+    await _cargar(documento_id, sesion, usuario=usuario)
+    return [svc_recibidos_doc.fila_de_recibido(f) for f in await _mesa().buscar_para_vincular(q, documento_id)]
+
+
+@router.post("/{documento_id}/recibidos")
+async def vincular_recibido(
+    documento_id: int,
+    datos: VinculoRecibido,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Vincula un recibido de la Mesa de Partes con este documento, por el mismo servicio que su ficha (o confirma la
+    respuesta que ella propuso)."""
+    if datos.tipo not in svc_recibidos_doc.VINCULOS:
+        raise HTTPException(422, "El vínculo es «respondido» o «responde».")
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    try:
+        f = await _mesa().vincular_documento(datos.entrada_id, doc.id, datos.tipo, usuario.id)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    fila = svc_recibidos_doc.fila_de_recibido(f)
+    bitacora.registrar(sesion, doc.id, usuario, "vinculado",
+                       f"Vinculado ({fila['etiqueta'].lower()}) {fila['documento']['numero_completo']}")
+    await sesion.commit()
+    return fila
+
+
+@router.delete("/{documento_id}/recibidos/{entrada_id}")
+async def desvincular_recibido(
+    documento_id: int,
+    entrada_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Quita el vínculo con el recibido; el recibido sigue en la Mesa de Partes."""
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    try:
+        r = await _mesa().desvincular_documento(entrada_id, doc.id, usuario.id)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    bitacora.registrar(sesion, doc.id, usuario, "desvinculado", f"Se quitó el vínculo con el recibido n.º {entrada_id}")
+    await sesion.commit()
+    return r
+
+
+@router.post("/relaciones-externas/a-mesa-de-partes")
+async def externos_a_mesa(
+    aplicar: bool = False,
+    documento_id: int | None = None,
+    usuario: Usuario = Depends(solo_administrador),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Los registros externos de antes (respuestas y documentos a los que se responde, guardados aquí antes de que lo
+    recibido entrara por la Mesa de Partes) pasan a ella. Simula por defecto: qué se registraría, qué se vincularía
+    (ya está allí, por la huella de su archivo) y qué queda como está (sin archivo, un «relacionado»). Con `aplicar`,
+    lo hace (solo la administración)."""
+    plan = await svc_recibidos_doc.plan_externos(sesion, documento_id)
+    if aplicar:
+        plan = await svc_recibidos_doc.aplicar_externos(sesion, usuario, plan)
+    cuenta: dict[str, int] = {}
+    for item in plan:
+        cuenta[item["accion"]] = cuenta.get(item["accion"], 0) + 1
+    return {"aplicado": aplicar, "cuenta": cuenta, "registros": plan}
+
+
 @router.delete("/{documento_id}/relaciones/{relacion_id}")
 async def eliminar_relacion(
     documento_id: int,
@@ -1782,7 +2478,7 @@ async def eliminar_relacion(
         )
     ).scalars().all()
     if adjs:
-        doc = await _cargar(rel.origen_id, sesion)
+        doc = await _cargar(rel.origen_id, sesion, usuario=usuario)
         for adj in adjs:
             ruta = svc_adjuntos.ruta_en_disco(doc, adj)
             if ruta and ruta.is_file():
@@ -1865,7 +2561,7 @@ async def notas_sugeridas(
     insertarlas es decisión de quien redacta, y se editan como cualquier nota."""
     from qillqasqa.servicios import notas_normativas
 
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     if doc.origen != "qillqa":
         return {"notas": []}
     tipos = await notas_normativas.tipos_vigentes(sesion)
@@ -1889,7 +2585,7 @@ async def exportar_docx(
 
     from qillqasqa.servicios import exportar_docx as svc_docx
 
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     if doc.origen != "qillqa":
         raise HTTPException(409, "Este documento no tiene contenido en el editor: descargue su PDF.")
     cfg = tipo_config(doc.tipo)
@@ -1916,7 +2612,7 @@ async def exportar_md(
     from qillqasqa.servicios import exportar_docx as svc_docx
     from qillqasqa.servicios import exportar_md as svc_md
 
-    doc = await _cargar(documento_id, sesion)
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
     if doc.origen != "qillqa":
         raise HTTPException(409, "Este documento no tiene contenido en el editor: descargue su PDF.")
     numero = numero_mostrado(doc) if doc.numero is not None else ""

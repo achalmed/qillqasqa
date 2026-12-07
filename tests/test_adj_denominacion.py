@@ -104,3 +104,14 @@ def test_citas_de_lo_ya_cargado_sin_renombrar():
     assert c[1].startswith("Copia del Oficio N°0152") and c[3].startswith("Cargo de recepción del Oficio N°0152")
     assert c[4].startswith("Copia del Oficio N°0157")
     assert c[5] == "Informe técnico" and c[6] == "Cargo de recepción"  # el anterior a 6 es el informe
+
+
+def test_el_encabezado_del_oficio_no_es_asunto():
+    """2026-10-26: «FIRM-OF-SN-2026-2027_OFICIO-S-N-2026-2027-ABC-CD-CRP-Senor»."""
+    from qillqasqa.servicios.nombres import sin_encabezado
+
+    assert sin_encabezado("OFICIO S/N 2026-2027-ABC-CD/CRP Señor Juan Pérez, Director") == ""
+    assert sin_encabezado("OFICIO N.° 0152-2026-2027-ABC-CD/CRP Pedido de información") == "Pedido de información"
+    assert sin_encabezado("Pedido de información sobre el oficio N° 12") == "Pedido de información sobre el oficio N° 12"
+    assert sin_encabezado("Informe de la semana de representación") == "Informe de la semana de representación"
+    assert sin_encabezado("Informe nuevo sobre el puente 2026") == "Informe nuevo sobre el puente 2026"
