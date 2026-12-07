@@ -29,5 +29,7 @@ def principal(doc: Documento) -> Path | None:
         ruta = dir_doc / doc.pdf_archivo
         if ruta.is_file():
             return ruta
-    pdfs = sorted(dir_doc.glob("*.pdf"), key=lambda p: p.stat().st_mtime)
+    # Un PDF VACÍO no es el documento (2026-12-07): mientras LuaLaTeX escribe el suyo, la carpeta tiene un `oficio.pdf`
+    # a medio hacer y el respaldo lo elegía por ser el más reciente; el 2026-12-01 un aviso subió uno de 0 bytes al grupo.
+    pdfs = sorted((p for p in dir_doc.glob("*.pdf") if p.stat().st_size > 0), key=lambda p: p.stat().st_mtime)
     return pdfs[-1] if pdfs else None

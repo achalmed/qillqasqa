@@ -82,7 +82,7 @@ export default function Sincronizar() {
     void Promise.all(ORDEN_DESTINOS.map(leerCarpeta)).then(([laptop, usb]) => setCarpetas({ laptop, usb }))
   }, [])
 
-  const correr = async (d: Destino, dir: FileSystemDirectoryHandle) => {
+  const correr = async (d: Destino, dir: FileSystemDirectoryHandle, aFondo = false) => {
     setError('')
     setResumen(null)
     setFirmados([])
@@ -90,7 +90,7 @@ export default function Sincronizar() {
       setSincronizando(d)
       setProg({ hecho: 0, total: 0, ruta: '' })
       setPaso('')
-      const { resumen: r, firmados: f } = await sincronizarEn(d, dir, (hecho, total, ruta) => setProg({ hecho, total, ruta }), setPaso)
+      const { resumen: r, firmados: f } = await sincronizarEn(d, dir, (hecho, total, ruta) => setProg({ hecho, total, ruta }), setPaso, { aFondo: aFondo || undefined })
       setFirmados(f)
       setResumen({ destino: d, carpeta: dir.name, r })
       setUltimas((u) => ({ ...u, [d]: ultimaVez(d) }))
@@ -108,14 +108,14 @@ export default function Sincronizar() {
     }
   }
 
-  const elegir = async (d: Destino, inicio: FileSystemDirectoryHandle | null = null) => {
+  const elegir = async (d: Destino, inicio: FileSystemDirectoryHandle | null = null, aFondo = false) => {
     setError('')
     try {
       const dir = await elegirCarpeta(d, carpetas[d === 'laptop' ? 'usb' : 'laptop'], inicio)
       setGuia('')
       if (!dir) return
       setCarpetas((c) => ({ ...c, [d]: dir }))
-      await correr(d, dir)
+      await correr(d, dir, aFondo)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No se pudo abrir la carpeta.')
     } finally {
@@ -126,10 +126,10 @@ export default function Sincronizar() {
   // EL BOTÓN DE SINCRONIZAR SIN EL AVISO DE CHROME (2026-11-23). Sin permiso, Chrome lo pide con un aviso propio que en
   // la laptop de la secretaria nunca apareció: la pantalla quedaba «Esperando el permiso…». Elegir la carpeta en el
   // selector lo concede ahí mismo, así que, sin permiso, se abre el selector ya parado en la carpeta de siempre.
-  const sincronizarBoton = async (d: Destino, dir: FileSystemDirectoryHandle) => {
-    if (await permisoDado(dir)) return correr(d, dir)
+  const sincronizarBoton = async (d: Destino, dir: FileSystemDirectoryHandle, aFondo = false) => {
+    if (await permisoDado(dir)) return correr(d, dir, aFondo)
     setGuia(`Chrome pide confirmar la carpeta «${dir.name}»: en la ventana que se abre, pulse «Seleccionar carpeta» y luego acepte que Qillqa vea y edite los archivos.`)
-    await elegir(d, dir)
+    await elegir(d, dir, aFondo)
   }
 
   const pct = prog && prog.total ? Math.round((prog.hecho / prog.total) * 100) : 0
@@ -166,6 +166,8 @@ export default function Sincronizar() {
                   <li>Bajan solo PDF, cargos, firmados, adjuntos y recibidos; nada interno.</li>
                   <li>Sin conexión, la bandeja, el editor y Recibidos abren el PDF de la carpeta de la laptop, sin guardarlo otra vez en el navegador.</li>
                   <li>El navegador pide autorizar la carpeta una vez por sesión.</li>
+                  <li>Copia solo lo que cambió desde la última vez, así que con dos documentos nuevos termina en segundos.</li>
+                  <li>Una vez por semana comprueba archivo por archivo que no falte nada; «Revisar todo» lo hace cuando usted quiera.</li>
                   <li>Si un archivo cambia de nombre, la copia vieja pasa a <code>{CARPETA_RETIRADOS}</code>; lo demás no se toca.</li>
                   <li>Los firmados <code>…[R].pdf</code> que deje en la carpeta se incorporan solos.</li>
                 </Box>
@@ -206,6 +208,9 @@ export default function Sincronizar() {
                             {DESTINOS[d].boton}
                           </Button>
                           <Button onClick={() => void elegir(d)} disabled={sincronizando !== null}>Cambiar carpeta</Button>
+                          {/* La comprobación archivo por archivo, cuando alguien sospecha que falta algo. Sola se
+                              hace cada semana; sincronizar normalmente se fía del índice de la carpeta (2026-12-07). */}
+                          <Button onClick={() => void sincronizarBoton(d, dir, true)} disabled={sincronizando !== null}>Revisar todo</Button>
                         </>
                       ) : (
                         <Button variant="outlined" startIcon={<FolderSyncIcon />} onClick={() => void elegir(d)} disabled={sincronizando !== null}>
@@ -227,9 +232,9 @@ export default function Sincronizar() {
             {sincronizando && prog && (
               <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
                 <Typography variant="body2" sx={{ mb: 1 }}>
-                  {prog.total === 0 && paso
-                    ? paso
-                    : `Copiando ${DESTINOS[sincronizando].en}${carpetas[sincronizando] ? ` «${carpetas[sincronizando]!.name}»` : ''}… ${prog.hecho} / ${prog.total}`}
+                  {prog.total === 0
+                    ? paso || 'Revisando…'
+                    : `Copiando ${DESTINOS[sincronizando].en}${carpetas[sincronizando] ? ` «${carpetas[sincronizando]!.name}»` : ''}: ${prog.hecho} de ${prog.total} archivo${prog.total === 1 ? '' : 's'}`}
                 </Typography>
                 <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ mb: 1, height: 8, borderRadius: 1 }} />
                 <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>
@@ -241,7 +246,9 @@ export default function Sincronizar() {
             {resumen && !sincronizando && (
               <Alert severity={resumen.r.errores ? 'warning' : 'success'} sx={{ mb: 2 }}>
                 <AlertTitle>
-                  Copiado {DESTINOS[resumen.destino].en}, carpeta «{resumen.carpeta}»
+                  {resumen.r.bajados + resumen.r.actualizados === 0 && !resumen.r.errores
+                    ? `Ya estaba todo al día ${DESTINOS[resumen.destino].en}, carpeta «${resumen.carpeta}»`
+                    : `Copiado ${DESTINOS[resumen.destino].en}, carpeta «${resumen.carpeta}»`}
                 </AlertTitle>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 0.5 }}>
                   <Chip size="small" color="success" label={`${resumen.r.bajados} nuevos`} />
@@ -263,6 +270,7 @@ export default function Sincronizar() {
                       label={`${resumen.r.carpetas} carpeta${resumen.r.carpetas === 1 ? '' : 's'} con nombre anterior apartada${resumen.r.carpetas === 1 ? '' : 's'}`} />
                   )}
                   <Chip size="small" variant="outlined" label={`descargado: ${pesoLegible(resumen.r.bytes)}`} />
+                  {resumen.r.revisado && <Chip size="small" variant="outlined" label="revisado archivo por archivo" />}
                 </Stack>
                 {(resumen.r.retirados > 0 || resumen.r.carpetas > 0) && (
                   <Box sx={{ mt: 1.5 }}>

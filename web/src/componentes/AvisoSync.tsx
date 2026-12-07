@@ -31,6 +31,8 @@ export default function AvisoSync() {
   const [destinos, setDestinos] = useState<Partial<Record<Destino, Estado>>>({})
   const [sincronizando, setSincronizando] = useState<Destino | null>(null)
   const [prog, setProg] = useState<{ hecho: number; total: number } | null>(null)
+  // Qué se está haciendo mientras no hay archivos que contar (la revisión de cada semana, sobre todo).
+  const [paso, setPaso] = useState('')
   const [aviso, setAviso] = useState<{ texto: string; tipo: 'success' | 'error' } | null>(null)
   const [oculto, setOculto] = useState(false)
 
@@ -63,8 +65,9 @@ export default function AvisoSync() {
     if (!estado) return
     setSincronizando(d)
     setProg({ hecho: 0, total: 0 })
+    setPaso('')
     try {
-      const { resumen } = await sincronizarEn(d, estado.dir, (hecho, total) => setProg({ hecho, total }))
+      const { resumen } = await sincronizarEn(d, estado.dir, (hecho, total) => setProg({ hecho, total }), setPaso)
       setDestinos((x) => ({ ...x, [d]: { ...estado, pendientes: 0, disponible: true } }))
       setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.`, tipo: resumen.errores ? 'error' : 'success' })
     } catch (e) {
@@ -72,6 +75,7 @@ export default function AvisoSync() {
     } finally {
       setSincronizando(null)
       setProg(null)
+      setPaso('')
     }
   }
 
@@ -94,7 +98,9 @@ export default function AvisoSync() {
               const Icono = d === 'laptop' ? LaptopOutlinedIcon : UsbOutlinedIcon
               const lugar = `${d === 'usb' ? 'USB' : 'Laptop'} «${e.dir.name}»`
               const texto = sincronizando === d && prog
-                ? `Copiando ${DESTINOS[d].en} «${e.dir.name}»… ${prog.hecho}/${prog.total}`
+                ? prog.total === 0
+                  ? paso || `Revisando ${DESTINOS[d].en} «${e.dir.name}»…`
+                  : `Copiando ${DESTINOS[d].en} «${e.dir.name}»: ${prog.hecho} de ${prog.total}`
                 : !e.disponible
                   ? `${lugar}: no está conectado`
                   : e.pendientes === null
@@ -109,7 +115,9 @@ export default function AvisoSync() {
                       {sincronizando === d ? 'Copiando…' : DESTINOS[d].boton}
                     </Button>
                   </Box>
-                  {sincronizando === d && prog && <LinearProgress variant="determinate" value={pct} sx={{ mt: 0.75, borderRadius: 1 }} />}
+                  {sincronizando === d && prog && (
+                    <LinearProgress variant={prog.total ? 'determinate' : 'indeterminate'} value={pct} sx={{ mt: 0.75, borderRadius: 1 }} />
+                  )}
                 </Box>
               )
             })}

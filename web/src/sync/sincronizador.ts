@@ -2,10 +2,22 @@
 // API). Pide el manifiesto al backend, compara contra el índice guardado
 // DENTRO de la carpeta y baja SOLO lo nuevo o modificado, creando las
 // subcarpetas que falten y conservando los nombres originales.
+//
+// CUÁNTO TARDA (2026-12-07, Edison: «cuando genero un documento y lo firmo, la secretaria sincroniza y se
+// demora leyendo todo lo que ya existe; a veces es decisivo»). Antes, cada sincronización costaba lo mismo
+// con dos documentos nuevos que con ninguno: abría los 1 172 archivos del manifiesto uno por uno para
+// confirmar que seguían en la carpeta, y antes de eso recorría el árbol entero buscando firmados. Son unas
+// 2 800 llamadas seguidas al disco: en un USB, minutos. Ahora:
+//   · el servidor manda un SELLO de todo el manifiesto; si es el mismo que guardó la carpeta, no se toca
+//     un solo archivo (sincronizador.ts no llega ni a abrirse: lo resuelve destinos.ts en una petición);
+//   · lo que ya está al día se da por bueno por el ÍNDICE, sin abrirlo;
+//   · que nada falte de verdad lo comprueba la REVISIÓN A FONDO, una vez por semana o cuando se pide, y
+//     lista cada carpeta una vez en lugar de abrir archivo por archivo.
 
 import { api, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { recordarCarpetaSincronizada } from '../componentes/qillqasqa/apoyo'
 import { apartarCarpetasViejas } from './carpetasViejas'
+import { DIAS_REVISION, partirRuta, repartir, vencioLaRevision } from './pendientes'
 import { ESPERA_CARPETA_MS, conTope } from './permiso'
 
 export interface ItemManifiesto {
@@ -25,6 +37,8 @@ export interface ResumenSync {
   retirados: number
   /** Carpetas de documento que el servidor renombró, apartadas enteras a `.qillqa-retirados/` (2026-10-28). */
   carpetas: number
+  /** Esta vez se comprobó archivo por archivo en el disco, no solo por el índice (2026-12-07). */
+  revisado: boolean
 }
 
 // Índice ruta->version guardado en la carpeta: sobrevive a los cambios de URL
@@ -32,6 +46,19 @@ export interface ResumenSync {
 const ARCHIVO_INDICE = '.qillqa-sync.json'
 // Con este nombre lo dejó la sincronización antes del 2026-10-22: se lee si falta el nuevo y se reescribe con el nuevo.
 const ARCHIVO_INDICE_ANTES = '.sgdp-sync.json'
+
+
+export { DIAS_REVISION, vencioLaRevision }
+
+export interface Indice {
+  /** ruta -> versión de lo que esta carpeta ya tiene. */
+  archivos: Record<string, string>
+  /** El sello del manifiesto con el que se guardó: si el servidor devuelve el mismo, no hay nada que copiar. */
+  sello: string
+  /** Cuándo se comprobó por última vez en el disco que lo del índice sigue ahí (ISO). */
+  revisado: string
+}
+
 
 // Dónde van las copias que el sistema dejó de reconocer (típicamente porque el
 // archivo se renombró en el servidor: el nuevo se baja y el viejo sobra).
@@ -99,33 +126,55 @@ export async function vaciarRetirados(dir: FileSystemDirectoryHandle): Promise<v
   }
 }
 
-export async function obtenerManifiesto(): Promise<ItemManifiesto[]> {
-  const r = await api<{ archivos: ItemManifiesto[] }>('/api/sync/manifest')
-  return r.archivos
+export interface Manifiesto {
+  sello: string
+  /** El servidor confirmó que nada cambió desde el sello que se le mandó: `archivos` viene vacío. */
+  sinCambios: boolean
+  archivos: ItemManifiesto[]
+  /** Cuántos archivos tiene el manifiesto completo (también cuando no viene la lista). */
+  total: number
 }
 
-async function leerIndice(
-  dir: FileSystemDirectoryHandle,
-): Promise<Record<string, string>> {
+/** El manifiesto del servidor. Con `sello`, el de la última vez: si nada cambió, responde sin la lista. */
+export async function obtenerManifiesto(sello = ''): Promise<Manifiesto> {
+  const r = await api<{ archivos: ItemManifiesto[]; sello?: string; sin_cambios?: boolean; total_archivos?: number }>(
+    `/api/sync/manifest${sello ? `?sello=${encodeURIComponent(sello)}` : ''}`,
+  )
+  return {
+    sello: r.sello ?? '',
+    sinCambios: !!r.sin_cambios,
+    archivos: r.archivos ?? [],
+    total: r.total_archivos ?? (r.archivos ?? []).length,
+  }
+}
+
+export async function leerIndice(dir: FileSystemDirectoryHandle): Promise<Indice> {
   for (const nombre of [ARCHIVO_INDICE, ARCHIVO_INDICE_ANTES]) {
     try {
       const fh = await dir.getFileHandle(nombre)
       const obj = JSON.parse(await (await fh.getFile()).text())
-      return obj && typeof obj === 'object' ? (obj as Record<string, string>) : {}
+      if (!obj || typeof obj !== 'object') return { archivos: {}, sello: '', revisado: '' }
+      // Formato con sello (2026-12-07). El de antes era el mapa ruta->versión a secas: se lee igual y la
+      // primera sincronización lo reescribe con el nuevo, tras una revisión a fondo (no hay fecha).
+      if (obj.archivos && typeof obj.archivos === 'object') {
+        return {
+          archivos: obj.archivos as Record<string, string>,
+          sello: typeof obj.sello === 'string' ? obj.sello : '',
+          revisado: typeof obj.revisado === 'string' ? obj.revisado : '',
+        }
+      }
+      return { archivos: obj as Record<string, string>, sello: '', revisado: '' }
     } catch {
       /* el siguiente nombre */
     }
   }
-  return {}
+  return { archivos: {}, sello: '', revisado: '' }
 }
 
-async function guardarIndice(
-  dir: FileSystemDirectoryHandle,
-  idx: Record<string, string>,
-): Promise<void> {
+async function guardarIndice(dir: FileSystemDirectoryHandle, idx: Indice): Promise<void> {
   const fh = await dir.getFileHandle(ARCHIVO_INDICE, { create: true })
   const w = await fh.createWritable()
-  await w.write(JSON.stringify(idx))
+  await w.write(JSON.stringify({ v: 2, sello: idx.sello, revisado: idx.revisado, archivos: idx.archivos }))
   await w.close()
 }
 
@@ -156,12 +205,15 @@ async function resolverDir(
 // Cuántos archivos del manifiesto están pendientes (nuevos o modificados)
 // según el índice de la carpeta. NO escribe ni pide permisos de escritura:
 // sirve para el aviso «tienes N documentos para sincronizar» de la bandeja.
+// Con el sello, lo normal (nada cambió) es una petición y la lectura del índice.
 export async function contarPendientes(
   dir: FileSystemDirectoryHandle,
 ): Promise<number> {
-  const [items, idx] = await Promise.all([obtenerManifiesto(), leerIndice(dir)])
+  const idx = await leerIndice(dir)
+  const m = await obtenerManifiesto(idx.sello)
+  if (m.sinCambios) return 0
   let n = 0
-  for (const it of items) if (idx[it.ruta] !== it.version) n += 1
+  for (const it of m.archivos) if (idx.archivos[it.ruta] !== it.version) n += 1
   return n
 }
 
@@ -172,14 +224,83 @@ interface Tarea {
   nuevo: boolean
 }
 
+export interface OpcionesSync {
+  /** El sello del manifiesto que se está copiando: se guarda en el índice si todo sale bien. */
+  sello?: string
+  /** Comprobar en el disco que lo del índice sigue ahí (semanal o a pedido). Cuesta un listado por carpeta. */
+  aFondo?: boolean
+  concurrencia?: number
+  /** El mapa para abrir sin servidor solo es de la carpeta de este equipo: el USB se desconecta (2026-10-26). */
+  recordar?: boolean
+  /** Avance de la revisión a fondo, que es lo único que tarda cuando no hay nada que copiar. */
+  alRevisar?: (carpetas: number, total: number) => void
+}
+
+/** Las carpetas del manifiesto, cada una con los nombres que de verdad tiene en el disco (`null`: no está). */
+async function mirarCarpetas(
+  dir: FileSystemDirectoryHandle,
+  items: ItemManifiesto[],
+  concurrencia: number,
+  alRevisar?: (carpetas: number, total: number) => void,
+): Promise<Map<string, Set<string> | null>> {
+  const rutas = [...new Set(items.map((it) => partirRuta(it.ruta).carpeta))]
+  const salida = new Map<string, Set<string> | null>()
+  let siguiente = 0
+  let hechas = 0
+  // Cada carpeta se abre UNA vez, aunque la pidan sus 600 hermanas: se guarda la promesa, no el resultado,
+  // para que dos trabajadores que piden «Oficios» a la vez esperen la misma.
+  const abiertas = new Map<string, Promise<FileSystemDirectoryHandle | null>>()
+  const abrir = (ruta: string): Promise<FileSystemDirectoryHandle | null> => {
+    let p = abiertas.get(ruta)
+    if (!p) {
+      p = (async () => {
+        if (!ruta) return dir
+        const { carpeta, nombre } = partirRuta(ruta)
+        const padre = await abrir(carpeta)
+        if (!padre) return null
+        try {
+          return await padre.getDirectoryHandle(nombre)
+        } catch {
+          return null
+        }
+      })()
+      abiertas.set(ruta, p)
+    }
+    return p
+  }
+  // UN LISTADO POR CARPETA, no una apertura por archivo: una carpeta de documento tiene su PDF, su firmado,
+  // sus cargos y sus adjuntos, y antes cada uno costaba su propio viaje al disco. Y en paralelo, porque
+  // listar carpetas distintas no choca.
+  const trabajador = async () => {
+    while (siguiente < rutas.length) {
+      const ruta = rutas[siguiente++]
+      const actual = await abrir(ruta)
+      let nombres: Set<string> | null = null
+      if (actual) {
+        nombres = new Set<string>()
+        try {
+          for await (const nombre of (actual as unknown as { keys: () => AsyncIterable<string> }).keys()) nombres.add(nombre)
+        } catch {
+          nombres = null
+        }
+      }
+      salida.set(ruta, nombres)
+      hechas += 1
+      if (hechas % 25 === 0 || hechas === rutas.length) alRevisar?.(hechas, rutas.length)
+    }
+  }
+  alRevisar?.(0, rutas.length)
+  await Promise.all(Array.from({ length: Math.min(concurrencia, rutas.length) }, trabajador))
+  return salida
+}
+
 export async function sincronizar(
   dir: FileSystemDirectoryHandle,
   items: ItemManifiesto[],
   alProgresar: (hecho: number, total: number, ruta: string) => void,
-  concurrencia = 6,
-  // El mapa para abrir sin servidor solo es de la carpeta de este equipo: el USB se desconecta (2026-10-26).
-  recordar = true,
+  opciones: OpcionesSync = {},
 ): Promise<ResumenSync> {
+  const { sello = '', aFondo = false, concurrencia = 6, recordar = true, alRevisar } = opciones
   const idx = await leerIndice(dir)
   const resumen: ResumenSync = {
     bajados: 0,
@@ -189,55 +310,50 @@ export async function sincronizar(
     bytes: 0,
     retirados: 0,
     carpetas: 0,
+    revisado: aFondo,
   }
-  const total = items.length
-  let hecho = 0
 
-  // 1.ª pasada (SECUENCIAL, solo disco): crea las carpetas y separa lo que ya
-  // está al día de lo que hay que bajar. Barato: son operaciones locales.
+  // Qué hay de verdad en la carpeta. Solo en la revisión a fondo: el resto de las veces manda el índice,
+  // que esta misma función escribió, y así dos documentos nuevos cuestan dos escrituras y nada más.
+  // (Con el índice vacío no hay nada que comprobar: todo está pendiente de todos modos.)
+  const presentes = aFondo && Object.keys(idx.archivos).length
+    ? await mirarCarpetas(dir, items, concurrencia, alRevisar)
+    : null
+
+  // 1.ª pasada (EN MEMORIA): separa lo que ya está al día de lo que hay que bajar (pendientes.ts).
+  const { alDia, pendientes } = repartir(items, idx.archivos, presentes)
+  resumen.alDia = alDia
+
+  // Las carpetas de lo pendiente, creadas SECUENCIALMENTE para que no compitan con las descargas.
   const cacheDir = new Map<string, FileSystemDirectoryHandle>()
-  const pendientes: Tarea[] = []
-  for (const it of items) {
+  const tareas: Tarea[] = []
+  for (const { it, nuevo } of pendientes) {
     const partes = it.ruta.split('/')
     const nombre = partes.pop() as string
     try {
-      const destino = await resolverDir(dir, cacheDir, partes)
-      let alDia = false
-      if (idx[it.ruta] === it.version) {
-        try {
-          await destino.getFileHandle(nombre)
-          alDia = true
-        } catch {
-          alDia = false
-        }
-      }
-      if (alDia) {
-        resumen.alDia += 1
-        hecho += 1
-        alProgresar(hecho, total, it.ruta)
-      } else {
-        pendientes.push({ it, destino, nombre, nuevo: !idx[it.ruta] })
-      }
+      tareas.push({ it, destino: await resolverDir(dir, cacheDir, partes), nombre, nuevo })
     } catch {
       resumen.errores += 1
-      hecho += 1
-      alProgresar(hecho, total, it.ruta)
     }
   }
 
   // 2.ª pasada (PARALELA, red): descarga con un pool de `concurrencia`. Cada
   // tarea escribe un archivo distinto en una carpeta ya creada → sin choques.
+  // El total que ve la persona es LO QUE FALTA, no el archivo 126 de 1 172 (2026-12-07).
+  const total = tareas.length
+  let hecho = 0
+  alProgresar(0, total, '')
   let siguiente = 0
   const trabajador = async () => {
-    while (siguiente < pendientes.length) {
-      const t = pendientes[siguiente++] // lectura+incremento atómicos (JS 1 hilo)
+    while (siguiente < tareas.length) {
+      const t = tareas[siguiente++] // lectura+incremento atómicos (JS 1 hilo)
       try {
         const blob = await descargarBlob(t.it.url)
         const fh = await t.destino.getFileHandle(t.nombre, { create: true })
         const w = await fh.createWritable()
         await w.write(blob)
         await w.close()
-        idx[t.it.ruta] = t.it.version
+        idx.archivos[t.it.ruta] = t.it.version
         resumen.bytes += t.it.tamano
         if (t.nuevo) resumen.bajados += 1
         else resumen.actualizados += 1
@@ -249,7 +365,7 @@ export async function sincronizar(
     }
   }
   await Promise.all(
-    Array.from({ length: Math.min(concurrencia, pendientes.length) }, trabajador),
+    Array.from({ length: Math.min(concurrencia, tareas.length) }, trabajador),
   )
 
   // Copias que sobran: estaban en el índice (las bajó este sincronizador) y ya
@@ -258,19 +374,23 @@ export async function sincronizar(
   // quitan del índice. Un archivo ajeno nunca está en el índice, así que esta
   // limpieza no puede alcanzarlo.
   const vigentes = new Set(items.map((i) => i.ruta))
-  for (const k of Object.keys(idx)) {
+  for (const k of Object.keys(idx.archivos)) {
     if (vigentes.has(k)) continue
     try {
       if (await retirar(dir, k)) resumen.retirados += 1
     } catch {
       resumen.errores += 1
     }
-    delete idx[k]
+    delete idx.archivos[k]
   }
   // Y las carpetas que quedaron de esos renombres (o de antes de esta limpieza): se apartan enteras.
   resumen.carpetas = await apartarCarpetasViejas(dir, items.map((i) => i.ruta), CARPETA_RETIRADOS)
+  // El sello solo se guarda si TODO quedó al día: con un archivo en error, la próxima sincronización
+  // tiene que volver a mirar, no creerse que no hay nada que hacer.
+  idx.sello = resumen.errores ? '' : sello
+  if (aFondo) idx.revisado = new Date().toISOString()
   await guardarIndice(dir, idx)
-  if (recordar) await recordarLoSincronizado(dir, items, idx)
+  if (recordar) await recordarLoSincronizado(dir, items, idx.archivos)
   return resumen
 }
 
@@ -300,9 +420,9 @@ export async function carpetaDisponible(dir: FileSystemDirectoryHandle, esperaMs
 async function recordarLoSincronizado(
   dir: FileSystemDirectoryHandle,
   items: ItemManifiesto[],
-  idx: Record<string, string>,
+  archivos: Record<string, string>,
 ): Promise<void> {
-  const presentes = new Set(items.filter((it) => idx[it.ruta] === it.version).map((it) => it.ruta))
+  const presentes = new Set(items.filter((it) => archivos[it.ruta] === it.version).map((it) => it.ruta))
   try {
     // El anfitrión arma el mapa, lo guarda por cuenta y borra las copias del navegador de lo que ya está en la carpeta.
     await recordarCarpetaSincronizada(dir.name, items, presentes)
@@ -341,18 +461,45 @@ const mensaje = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo ma
 
 const ES_FIRMADO_R = /\[\s*R\s*\]\.pdf$/i
 
+// `adjuntos/`: la llena el sistema con lo que ya está registrado, y el firmador deja su «…[R].pdf» junto al
+// original, en la carpeta del documento. Saltarla es la mitad de las carpetas del árbol (2026-12-07).
+const CARPETAS_DEL_SISTEMA = new Set(['adjuntos'])
+
+/**
+ * Las carpetas del árbol, por tandas y EN PARALELO (2026-12-07). Antes se entraba a una por una, de forma
+ * recursiva: con 800 carpetas en un USB, eso solo ya eran minutos, y ocurría ANTES de copiar nada.
+ */
 async function recorrer(
   dir: FileSystemDirectoryHandle,
-  base: string,
   salida: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[],
-  alEntrar?: () => void,
+  concurrencia = 8,
+  alEntrar?: (revisadas: number) => void,
 ) {
-  alEntrar?.()
-  for await (const [nombre, h] of (dir as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }).entries()) {
-    // `.sgdp-…`: lo que esta carpeta guardó antes del 2026-10-22 (lo ya importado no vuelve a mandarse).
-    if (nombre.startsWith('.qillqa-') || nombre.startsWith('.sgdp-')) continue
-    if (h.kind === 'directory') await recorrer(h as FileSystemDirectoryHandle, `${base}${nombre}/`, salida, alEntrar)
-    else if (ES_FIRMADO_R.test(nombre)) salida.push({ ruta: `${base}${nombre}`, carpeta: dir, nombre })
+  let cola: { h: FileSystemDirectoryHandle; base: string }[] = [{ h: dir, base: '' }]
+  let revisadas = 0
+  while (cola.length) {
+    const tanda = cola
+    cola = []
+    let siguiente = 0
+    const trabajador = async () => {
+      while (siguiente < tanda.length) {
+        const { h, base } = tanda[siguiente++]
+        revisadas += 1
+        alEntrar?.(revisadas)
+        try {
+          for await (const [nombre, hijo] of (h as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+            // `.sgdp-…`: lo que esta carpeta guardó antes del 2026-10-22 (lo ya importado no vuelve a mandarse).
+            if (nombre.startsWith('.qillqa-') || nombre.startsWith('.sgdp-')) continue
+            if (hijo.kind === 'directory') {
+              if (!CARPETAS_DEL_SISTEMA.has(nombre.toLowerCase())) cola.push({ h: hijo as FileSystemDirectoryHandle, base: `${base}${nombre}/` })
+            } else if (ES_FIRMADO_R.test(nombre)) salida.push({ ruta: `${base}${nombre}`, carpeta: h, nombre })
+          }
+        } catch {
+          /* una carpeta que no se deja leer no detiene a las demás */
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrencia, tanda.length) }, trabajador))
   }
 }
 
@@ -374,10 +521,8 @@ export async function importarFirmados(
   alRevisar?: (carpetas: number) => void,
 ): Promise<FirmadoImportado[]> {
   const hallados: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[] = []
-  let revisadas = 0
   // Cada 25 carpetas, cuántas van: una carpeta grande (o en la nube) tarda, y la pantalla debe decir que avanza.
-  await recorrer(dir, '', hallados, () => {
-    revisadas += 1
+  await recorrer(dir, hallados, 8, (revisadas) => {
     if (revisadas % 25 === 1) alRevisar?.(revisadas)
   })
   const salida: FirmadoImportado[] = []

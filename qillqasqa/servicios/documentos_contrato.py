@@ -552,10 +552,30 @@ async def referencias() -> list[dict]:
         return [{"id": d.id, "estado": d.estado, "referencia": str((d.campos or {}).get("referencia") or "")} for d in docs]
 
 
+# EL PDF DEL AVISO, YA ESCRITO (2026-12-07, Edison: el aviso de un documento numerado llegaba a Telegram sin la imagen
+# del documento, «antes mandaba el mensaje con una imagen»). Numerar emite el hecho y `compilar()` hace commit ANTES de
+# ejecutar LaTeX (para no retener la fila mientras espera el candado, 2026-10-24): el repartidor entregaba el evento
+# mientras LuaLaTeX seguía compilando (ocho segundos en el OF-0268), así que la carpeta no tenía aún el PDF numerado y
+# `imagen_del_documento` devolvía None; cuando `principal()` caía en su respaldo («el PDF más reciente de la carpeta»),
+# el aviso se llevaba el `oficio.pdf` a medio escribir, una vez de 0 bytes. Quien arma un aviso espera aquí a que la
+# compilación en curso termine, como `GET /pdf` desde el 2026-11-17, y SIEMPRE fuera de la sesión: esperar con una
+# conexión tomada agotó el pool el 2026-10-24. El tope es corto: un aviso no espera una escalera trabada, sale sin
+# archivos como salía antes.
+TOPE_ESPERA_PDF = 60.0
+
+
+async def _pdf_escrito(doc_id: int) -> None:
+    """Si el documento se está compilando, espera a que su PDF esté en disco (nunca falla ni bloquea para siempre)."""
+    from qillqasqa.servicios.compilacion import esperar_compilacion
+
+    await esperar_compilacion(int(doc_id), tope=TOPE_ESPERA_PDF)
+
+
 async def entregable(doc_id: int) -> dict | None:
     from qillqasqa.db import SesionQillqasqa
     from qillqasqa.modelos import Documento
 
+    await _pdf_escrito(doc_id)
     async with SesionQillqasqa() as sesion:
         doc = await sesion.get(Documento, int(doc_id))
         if doc is None:
@@ -587,6 +607,7 @@ async def archivos_del_envio(doc_id: int) -> list[dict]:
     from qillqasqa.servicios import adjuntos as svc_adjuntos
     from qillqasqa.servicios import vigencia
 
+    await _pdf_escrito(doc_id)
     async with SesionQillqasqa() as sesion:
         doc = await sesion.get(Documento, int(doc_id))
         if doc is None:
@@ -611,6 +632,7 @@ async def imagen_del_documento(doc_id: int, firmado: bool = True) -> dict | None
     from qillqasqa.servicios import imagen
     from qillqasqa.servicios.pdf import principal
 
+    await _pdf_escrito(doc_id)
     async with SesionQillqasqa() as sesion:
         doc = await sesion.get(Documento, int(doc_id))
         if doc is None:

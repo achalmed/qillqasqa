@@ -9,8 +9,10 @@ import { olvidarCarpetaSincronizada } from '../componentes/qillqasqa/apoyo'
 import {
   carpetaDisponible,
   importarFirmados,
+  leerIndice,
   obtenerManifiesto,
   sincronizar,
+  vencioLaRevision,
   type FirmadoImportado,
   type ResumenSync,
 } from './sincronizador'
@@ -134,16 +136,41 @@ export async function elegirCarpeta(
   return dir
 }
 
+const VACIO: ResumenSync = {
+  bajados: 0, actualizados: 0, alDia: 0, errores: 0, bytes: 0, retirados: 0, carpetas: 0, revisado: false,
+}
+
+/** Las dos vueltas de una misma sincronización, en un solo resumen. Pura. */
+function unir(a: ResumenSync, b: ResumenSync): ResumenSync {
+  return {
+    bajados: a.bajados + b.bajados,
+    actualizados: a.actualizados + b.actualizados,
+    alDia: b.alDia,   // el estado final de la carpeta, no la suma de las dos vueltas
+    errores: a.errores + b.errores,
+    bytes: a.bytes + b.bytes,
+    retirados: a.retirados + b.retirados,
+    carpetas: a.carpetas + b.carpetas,
+    revisado: a.revisado || b.revisado,
+  }
+}
+
 /**
- * Copia a la carpeta del destino: primero los firmados «…[R].pdf» que volvieron en ella, luego lo nuevo del servidor.
- * El permiso se pide ANTES de cualquier otro await (conserva el gesto de la persona). `alPaso` dice en palabras qué se
- * está haciendo mientras todavía no hay archivos que contar (2026-11-23: «0 / 0» sin más no le decía nada a nadie).
+ * Copia a la carpeta del destino. El permiso se pide ANTES de cualquier otro await (conserva el gesto de la
+ * persona). `alPaso` dice en palabras qué se está haciendo mientras todavía no hay archivos que contar
+ * (2026-11-23: «0 / 0» sin más no le decía nada a nadie).
+ *
+ * EL ORDEN (2026-12-07). Primero se copia lo nuevo, que es lo urgente cuando alguien espera un documento
+ * recién firmado, y después se buscan los «…[R].pdf» que volvieron en la carpeta. Antes era al revés y el
+ * documento nuevo esperaba a que se recorriera el árbol entero. Lo que se perdería con el cambio —que el
+ * FIRM-… oficial de un firmado recién incorporado baje en la misma sincronización— se recupera con una
+ * segunda vuelta, que ahora cuesta una petición y las escrituras de lo nuevo.
  */
 export async function sincronizarEn(
   d: Destino,
   dir: FileSystemDirectoryHandle,
   alProgresar: (hecho: number, total: number, ruta: string) => void,
   alPaso?: (texto: string) => void,
+  opciones: { aFondo?: boolean } = {},
 ): Promise<{ resumen: ResumenSync; firmados: FirmadoImportado[] }> {
   alPaso?.(`Esperando el permiso para escribir en «${dir.name}». Si Chrome muestra un aviso junto a la barra de direcciones, acéptelo.`)
   const permiso = await pedirPermiso(dir)
@@ -151,15 +178,45 @@ export async function sincronizarEn(
   if (permiso === 'negado') throw new Error(textoSinPermiso(dir.name, false))
   alPaso?.(`Revisando la carpeta «${dir.name}»…`)
   if (!(await carpetaDisponible(dir))) throw new CarpetaNoDisponible(DESTINOS[d].noEsta(dir.name))
+
+  const indice = await leerIndice(dir)
+  // `aFondo` sin decir nada: la revisión de cada semana, cuando toca. En `false`, nunca (quien llama no
+  // tiene dónde explicar la espera); en `true`, ahora mismo (el botón «Revisar todo»).
+  const aFondo = opciones.aFondo ?? vencioLaRevision(indice.revisado)
+  const recordar = d === 'laptop'
+
+  // 1) Lo nuevo del servidor. Con el sello de la última vez, «no hay nada que copiar» se resuelve aquí mismo.
+  alPaso?.('Preguntando al servidor qué hay de nuevo…')
+  const m = await obtenerManifiesto(aFondo ? '' : indice.sello)
+  let resumen: ResumenSync
+  if (m.sinCambios) {
+    resumen = { ...VACIO, alDia: m.total }
+  } else {
+    if (aFondo) alPaso?.(`Revisión de cada semana: comprobando en «${dir.name}» que no falte nada…`)
+    resumen = await sincronizar(dir, m.archivos, alProgresar, {
+      sello: m.sello,
+      aFondo,
+      recordar,
+      alRevisar: (hechas, total) => alPaso?.(`Revisión de cada semana: ${hechas} de ${total} carpetas comprobadas…`),
+    })
+  }
+
+  // 2) Los firmados «…[R].pdf» que volvieron en la carpeta.
+  alPaso?.(`Buscando firmados en «${dir.name}»…`)
   const firmados = await importarFirmados(
     dir,
     (hecho, total, ruta) => alProgresar(hecho, total, `Firmado: ${ruta}`),
     (carpetas) => alPaso?.(`Buscando firmados en «${dir.name}»: ${carpetas} carpeta${carpetas === 1 ? '' : 's'} revisada${carpetas === 1 ? '' : 's'}…`),
   )
-  alPaso?.('Pidiendo al servidor la lista de documentos…')
-  const items = await obtenerManifiesto()
-  alPaso?.('')
-  const resumen = await sincronizar(dir, items, alProgresar, 6, d === 'laptop')
+
+  // 3) Si entró algún firmado, su FIRM-… oficial ya existe en el servidor: una segunda vuelta lo trae en
+  //    esta misma sincronización, sin esperar a la siguiente.
+  if (firmados.some((f) => f.estado === 'incorporado')) {
+    alPaso?.('Trayendo los firmados que se acaban de incorporar…')
+    const m2 = await obtenerManifiesto()
+    resumen = unir(resumen, await sincronizar(dir, m2.archivos, alProgresar, { sello: m2.sello, recordar }))
+  }
+
   try {
     localStorage.setItem(DESTINOS[d].ultima, new Date().toISOString())
   } catch {

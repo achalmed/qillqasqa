@@ -16,14 +16,24 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 
 @router.get("/manifest")
 async def manifest(
+    sello: str = "",
     usuario: Usuario = Depends(usuario_actual),
     sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
 ) -> dict:
     """Lista de archivos documentales (PDF + adjuntos) que el dispositivo del
     usuario debe tener localmente, con ruta relativa y versión para bajar solo
-    lo nuevo o modificado. No incluye `.tex`, código ni archivos internos."""
+    lo nuevo o modificado. No incluye `.tex`, código ni archivos internos.
+
+    `sello`: el que el dispositivo guardó la última vez (2026-12-07). Si nada cambió desde entonces,
+    la respuesta es `sin_cambios` y viene sin la lista (son unos 200 KB por un enlace de celular):
+    el dispositivo sabe así, en una sola petición, que no tiene nada que copiar."""
     archivos = await svc.manifiesto(sesion, usuario)
+    actual = svc.sello(archivos)
+    if sello and sello == actual:
+        return {"sello": actual, "sin_cambios": True, "archivos": [], "total_archivos": len(archivos)}
     return {
+        "sello": actual,
+        "sin_cambios": False,
         "archivos": archivos,
         "total_archivos": len(archivos),
         "total_bytes": sum(a["tamano"] for a in archivos),

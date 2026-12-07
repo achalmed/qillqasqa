@@ -18,6 +18,7 @@ que se agregue en el futuro.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -35,6 +36,19 @@ def _version(ruta: Path) -> str:
     """Clave de versión barata (sin leer el archivo): tamaño-mtime."""
     st = ruta.stat()
     return f"{st.st_size}-{int(st.st_mtime)}"
+
+
+def sello(items: list[dict]) -> str:
+    """Huella de TODO el manifiesto: cambia si cambia cualquier ruta o versión (2026-12-07).
+
+    Con ella, la sincronización que no tiene nada que copiar (el caso de siempre) se resuelve en una
+    petición: el dispositivo guarda el último sello en su índice y, si el servidor devuelve el mismo,
+    no toca un solo archivo de la carpeta. Antes abría los 1 172 archivos para confirmar que seguían
+    ahí, que en un USB son minutos. Pura."""
+    h = hashlib.sha256()
+    for it in sorted(items, key=lambda i: i["ruta"]):
+        h.update(f"{it['ruta']}\x00{it['version']}\n".encode())
+    return h.hexdigest()[:32]
 
 
 # Rótulo en español de cada CLASIFICACIÓN documental. Se indexa por la
