@@ -247,15 +247,23 @@ async def descripciones(ids, con_papelera: bool = False) -> dict[int, dict]:
                  for d in (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars()}
         if not con_papelera or len(vivos) == len(ids):
             return vivos
+        # Sin filtrar por `restaurado_en`: restaurar crea un BORRADOR NUEVO con otro id, así que el id de antes NO
+        # vuelve nunca a `documentos` (`modelos.py`: «el id que tenía (ya no existe)»). Pedir las no restauradas
+        # dejaba fuera justo las filas que guardan el único nombre que queda: el 2026-12-07 eran cuatro (376, 383,
+        # 384 y 396), y a `doc:384` lo cita un evento de la Agenda. Lo vivo ya gana antes, porque aquí solo se
+        # pregunta por `ids - vivos`; y con varias filas del mismo documento gana la última, la más reciente.
         filas = (await sesion.execute(
-            select(PapeleraDocumento).where(PapeleraDocumento.documento_id.in_(ids - set(vivos)),
-                                            PapeleraDocumento.restaurado_en.is_(None))
+            select(PapeleraDocumento).where(PapeleraDocumento.documento_id.in_(ids - set(vivos)))
             .order_by(PapeleraDocumento.id))).scalars().all()
     return {**vivos, **{f.documento_id: _describir_de_papelera(f) for f in filas}}
 
 
 def _describir_de_papelera(f) -> dict:
     """Lo que la papelera sabe de un documento eliminado, con los nombres de `describir`. Pura (no toca la base).
+
+    Las claves son las MISMAS que las de `describir`, vacías las que la papelera no guarda: quien lea esto no tiene
+    por qué saber de dónde vino. Decían `expediente` y `encargado`, que no existen allá, así que el primero que
+    leyera algo más que el nombre se llevaba un KeyError (2026-12-07).
 
     «papelera» y «eliminado» no se pueden decir igual: de la papelera se vuelve, y quien lea «en la papelera» irá a
     buscarlo allí para restaurarlo. De lo descartado solo queda el nombre."""
@@ -264,7 +272,7 @@ def _describir_de_papelera(f) -> dict:
     return {"id": f.documento_id, "tipo": f.tipo, "nombre_tipo": "", "serie": "", "numero": None, "origen": "",
             "estado": "eliminado" if solo_el_nombre(f) else "papelera", "oculto": False,
             "mostrado": f.etiqueta or "", "vigente": f.etiqueta or "", "corta": "", "asunto": f.asunto or "",
-            "destinatario": "", "institucion": "", "expediente": "", "encargado": ""}
+            "destinatario": "", "institucion": "", "expediente_entidad": "", "responsable_id": None}
 
 
 async def externos() -> list[dict]:
