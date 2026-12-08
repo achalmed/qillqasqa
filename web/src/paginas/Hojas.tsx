@@ -4,6 +4,11 @@
  * (`EspacioWord`): a la izquierda sus hojas y las compartidas, al centro la hoja activa sobre el papel, arriba la barra de
  * formato. Sin número, estado, destinatario ni firma: se escribe y, cuando se quiere, sale el PDF con el papel del
  * despacho (membrete, pie y marca de agua). Ver qillqasqa/servicios/hojas.py.
+ *
+ * Formatos y papel (2026-12-07, tras rehacer a mano un texto sustitutorio): «Nueva hoja» abre la lista de formatos
+ * (texto sustitutorio, oralización, ayuda memoria, en blanco), que nacen con el nombre del titular y la firma con su aire;
+ * «Papel del PDF» elige entre el de la Cámara (por omisión), el del Congreso con los datos de la entidad y sin membrete;
+ * «Insertar» suma la firma del titular y el gráfico con sus datos.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
@@ -22,24 +27,33 @@ import AddIcon from '@mui/icons-material/Add'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined'
+import DrawOutlinedIcon from '@mui/icons-material/DrawOutlined'
 import EditNoteOutlinedIcon from '@mui/icons-material/EditNoteOutlined'
+import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined'
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined'
 import SaveIcon from '@mui/icons-material/Save'
 import EspacioWord from '../componentes/word/EspacioWord'
-import SeccionHoja, { type HojaDatos, type ManejadorHoja } from '../componentes/word/SeccionHoja'
+import SeccionHoja, { type HojaDatos, type ManejadorHoja, type PapelHoja } from '../componentes/word/SeccionHoja'
 import type { NotaResumen, SeccionResumen } from '../componentes/word/PanelEstructura'
 import type { ControlReferencias } from '../extensiones/AutocompletarReferencias'
 import { SEPARADOR, type ItemMenu } from '../componentes/word/menus'
-import { api } from '@qillqa/tiqsi'
+import { ListaCatalogo, api } from '@qillqa/tiqsi'
 import { apiPdf, descargarPdf } from '../componentes/qillqasqa/apoyo'
 
 type Aviso = { tipo: 'success' | 'info' | 'warning' | 'error'; texto: string }
+/** Con qué nace una hoja y en qué papel sale (`GET /api/hojas/formatos`; servicios/hojas_formatos.py, 2026-12-07). */
+interface Formatos {
+  formatos: { clave: string; nombre: string; descripcion: string }[]
+  papeles: PapelHoja[]
+  papel_por_omision: string
+  firma: { nombre: string; cargo: string; lugar: string; bloque: object[] }
+}
 
 const iguales = (a: HojaDatos, b: HojaDatos) =>
   a.titulo === b.titulo && a.nombre === b.nombre && a.version === b.version && a.compartida === b.compartida
-  && a.imprimir_titulo === b.imprimir_titulo && a.palabras === b.palabras
+  && a.imprimir_titulo === b.imprimir_titulo && a.palabras === b.palabras && a.papel === b.papel
 
 export default function Hojas() {
   const { id } = useParams()
@@ -57,6 +71,13 @@ export default function Hojas() {
   const [aviso, setAviso] = useState<Aviso | null>(null)
   const [quitar, setQuitar] = useState<HojaDatos | null>(null)
   const [error, setError] = useState('')
+  const [formatos, setFormatos] = useState<Formatos | null>(null)
+  /** Ya se preguntó por los formatos (con o sin respuesta): «Nueva hoja» del menú del módulo espera a saberlo. */
+  const [formatosListos, setFormatosListos] = useState(false)
+  const [eligiendo, setEligiendo] = useState(false)
+  useEffect(() => {
+    api<Formatos>('/api/hojas/formatos').then(setFormatos).catch(() => setFormatos(null)).finally(() => setFormatosListos(true))
+  }, [])
   const avisar = useCallback((tipo: Aviso['tipo'], texto: string) => setAviso({ tipo, texto }), [])
   const fallo = (e: unknown, texto: string) => avisar('error', e instanceof Error ? e.message : texto)
 
@@ -82,26 +103,34 @@ export default function Hojas() {
   useEffect(() => { void cargarLista() }, [cargarLista])
   useEffect(() => { void cargarHoja() }, [cargarHoja])
 
+  // «Nueva hoja» abre la lista de formatos (2026-12-07, Edison: «esos formatos debemos tener listos en el módulo Hojas»);
+  // sin la lista (servidor viejo), nace en blanco como antes.
   const nueva = useCallback(async () => {
+    if (formatos?.formatos.length) { setEligiendo(true); return }
+    await crear('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formatos])
+  const crear = async (formato: string) => {
+    setEligiendo(false)
     try {
       await manejador.current?.guardar()
-      const h = await api<HojaDatos>('/api/hojas', { method: 'POST', body: JSON.stringify({}) })
+      const h = await api<HojaDatos>('/api/hojas', { method: 'POST', body: JSON.stringify(formato ? { formato } : {}) })
       setLista((l) => [h, ...(l ?? [])])
       navegar(`/hojas/${h.id}`)
     } catch (e) {
       fallo(e, 'No se pudo crear la hoja.')
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navegar])
+  }
   // «Nueva hoja» del menú del módulo (/hojas?nueva=1); sin hoja abierta, la más reciente.
   useEffect(() => {
     if (busqueda.get('nueva')) {
+      if (!formatosListos) return
       setBusqueda({}, { replace: true })
       void nueva()
       return
     }
     if (activoId == null && lista?.length) navegar(`/hojas/${lista[0].id}`, { replace: true })
-  }, [busqueda, setBusqueda, nueva, activoId, lista, navegar])
+  }, [busqueda, setBusqueda, nueva, activoId, lista, navegar, formatosListos])
 
   // Lo que la hoja cuenta: su nombre y versión en la lista, si tiene algo sin guardar y sus notas al pie.
   const alCambio = useCallback((h: HojaDatos, sucio: boolean, n: NotaResumen[]) => {
@@ -177,10 +206,14 @@ export default function Hojas() {
     ] : []),
   ]
   const archivo: ItemMenu[] = [
-    { texto: 'Nueva hoja', icono: <AddIcon fontSize="small" />, accion: () => void nueva() },
+    { texto: 'Nueva hoja…', icono: <AddIcon fontSize="small" />, accion: () => void nueva() },
     { texto: 'Guardar', icono: <SaveIcon fontSize="small" />, deshabilitado: !hoja || !sucios[hoja.id], accion: () => void manejador.current?.guardar() },
     SEPARADOR,
-    { texto: 'Ver o imprimir el PDF (papel de la entidad)', icono: <PrintOutlinedIcon fontSize="small" />, deshabilitado: !hoja, accion: imprimir },
+    { texto: 'Ver o imprimir el PDF', icono: <PrintOutlinedIcon fontSize="small" />, deshabilitado: !hoja, accion: imprimir },
+    ...(formatos && hoja ? [{
+      texto: 'Papel del PDF', icono: <DescriptionOutlinedIcon fontSize="small" />, deshabilitado: !hoja.editable,
+      hijos: formatos.papeles.map((x) => ({ texto: x.nombre, activo: hoja.papel === x.clave, accion: () => void manejador.current?.cambiar({ papel: x.clave }) })),
+    }] : []),
     { texto: 'Descargar el PDF', icono: <DownloadOutlinedIcon fontSize="small" />, deshabilitado: !hoja, accion: descargar },
     ...(hoja ? [SEPARADOR, ...menuDe(hoja)] : []),
   ]
@@ -199,6 +232,9 @@ export default function Hojas() {
       titulo="Hojas"
       volver="/"
       archivo={archivo}
+      grafico
+      insertar={formatos ? [{ texto: `Firma (${formatos.firma.nombre})`, icono: <DrawOutlinedIcon fontSize="small" />, deshabilitado: !editor || !hoja?.editable,
+        accion: () => { editor?.chain().focus().insertContent(formatos.firma.bloque).run() } }] : []}
       alImprimir={hoja ? imprimir : undefined}
       icono={<EditNoteOutlinedIcon sx={{ fontSize: { xs: 28, md: 36 } }} />}
       editorActivo={editor}
@@ -219,19 +255,30 @@ export default function Hojas() {
           <EditNoteOutlinedIcon sx={{ fontSize: 48, color: 'text.secondary' }} />
           <Typography variant="h6" sx={{ mt: 1 }}>Escriba lo que necesite</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-            Notas, apuntes, oralizaciones o lo que haga falta, sin formularios ni trámite. Cuando quiera, sale en PDF con el
-            papel de la entidad: membrete, pie y marca de agua.
+            Un texto sustitutorio, una oralización, una ayuda memoria o lo que haga falta, sin formularios ni trámite. Sale
+            en PDF con el papel de la Cámara, o el que elija.
           </Typography>
           <Button variant="contained" startIcon={<AddIcon />} onClick={() => void nueva()}>Nueva hoja</Button>
         </Box>
       )}
     >
       {hoja && hoja.id === activoId && (
-        <SeccionHoja key={hoja.id} ref={manejador} hoja={hoja} anchoHoja={anchoHoja} alEditor={alEditor} alCambio={alCambio} alRecargar={cargarHoja} alAviso={avisar} />
+        <SeccionHoja key={hoja.id} ref={manejador} hoja={hoja} anchoHoja={anchoHoja} alEditor={alEditor} alCambio={alCambio} alRecargar={cargarHoja} alAviso={avisar} papeles={formatos?.papeles} />
       )}
       {lista.length > 0 && activoId != null && (!hoja || hoja.id !== activoId) && (
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}><CircularProgress /></Box>
       )}
+      <Dialog open={eligiendo} onClose={() => setEligiendo(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Nueva hoja</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            Nace con su texto, el nombre de quien firma y el espacio para firmar. Sale en papel de la Cámara; se cambia en «Papel».
+          </Typography>
+          <ListaCatalogo buscar={false} items={(formatos?.formatos ?? []).map((x) => ({ clave: x.clave, titulo: x.nombre, descripcion: x.descripcion }))}
+            alElegir={(item) => void crear(item.clave)} />
+        </DialogContent>
+        <DialogActions><Button onClick={() => setEligiendo(false)}>Cancelar</Button></DialogActions>
+      </Dialog>
       <Dialog open={quitar !== null} onClose={() => setQuitar(null)} maxWidth="xs" fullWidth>
         <DialogTitle>¿Quitar «{quitar?.nombre}»?</DialogTitle>
         <DialogContent><Typography variant="body2">La hoja deja de verse en la lista{quitar?.compartida ? ' y el equipo tampoco la verá' : ''}.</Typography></DialogContent>

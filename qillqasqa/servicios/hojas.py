@@ -19,6 +19,7 @@ from tiqsi.puertos import Usuario
 
 from qillqasqa.config import config, raiz_documentos
 from qillqasqa.modelos import Hoja
+from qillqasqa.servicios import hojas_formatos as formatos
 
 SIN_TITULO = "Hoja sin título"
 CUERPO_VACIO = {"type": "doc", "content": [{"type": "paragraph"}]}
@@ -73,6 +74,7 @@ def ficha(h: Hoja, usuario: Usuario, nombres: dict[int, str] | None = None) -> d
         "titulo": h.titulo or "",
         "nombre": nombre_visible(h),
         "imprimir_titulo": bool(h.imprimir_titulo),
+        "papel": formatos.papel_valido(h.papel),
         "compartida": bool(h.compartida),
         "mia": es_dueno(h, usuario),
         "dueno": (nombres or {}).get(h.dueno_id, ""),
@@ -106,10 +108,15 @@ def nombre_pdf(h: Hoja) -> str:
 async def componer_pdf(h: Hoja) -> tuple[bool, str]:
     """Compila la hoja con la clase `hoja` del marco y deja su PDF como `hoja.pdf` en su carpeta."""
     from qillqasqa.latex.compilador import compilar_en_carpeta
+    from qillqasqa.servicios.catalogos_legislativos import perfil
 
     destino = carpeta(h)
     r = await compilar_en_carpeta(destino, "hoja", "Hoja", campos_pdf(h), h.cuerpo or CUERPO_VACIO, None,
-                                  tipo_cfg={"serie": "HOJA", "sin_siglas": True})
+                                  tipo_cfg={"serie": "HOJA", "sin_siglas": True,
+                                            # El papel lo aplica la clase al empezar el documento (hoja.cls).
+                                            "metadata_extra": {"papel": formatos.papel_valido(h.papel),
+                                                               # El pie del papel de la ayuda memoria, del perfil.
+                                                               "piedespacho": formatos.pie_despacho(perfil())}})
     if not r.exito or r.ruta_pdf is None:
         return False, r.mensaje
     final = destino / PDF

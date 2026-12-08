@@ -7,6 +7,12 @@ versiones y lo que tenía alrededor) y mueve su carpeta a `<archivo documental>/
 adjuntos comunes (el firmado y los cargos eran del número de antes y no vuelven: se quedan en la papelera hasta que se
 descarte). La numeración no cambia: solo se elimina el último número de una serie (el contador retrocede), así que el
 número vuelve a darse al numerar el borrador restaurado. Pasados los días, la papelera se vacía sola.
+
+Vaciarse BORRA todo menos el nombre (2026-12-07, igual que `punku/papelera.py`): se van la carpeta, los campos, el
+cuerpo y los datos, y queda una fila con su etiqueta y su asunto. No es para restaurarlo —no se puede, y la papelera
+deja de listarlo— sino porque lo que CITA a un documento le sobrevive: un evento de la Agenda ligado a uno descartado
+dibujaba «doc:386», su identificador interno, que no le dice nada a nadie. Mientras el nombre viva aquí, su dueño
+puede seguir respondiendo quién era.
 """
 from __future__ import annotations
 
@@ -65,14 +71,31 @@ async def guardar(sesion: AsyncSession, doc: Documento, usuario_id: int | None) 
     return fila
 
 
+def solo_el_nombre(f: PapeleraDocumento) -> bool:
+    """¿Ya se descartó y solo queda su nombre? Entonces no se lista, no se restaura y no se vuelve a descartar. Pura."""
+    return bool((f.datos or {}).get("descartada"))
+
+
+def descartar(f: PapeleraDocumento) -> None:
+    """Borra su carpeta apartada y TODO lo suyo, menos su nombre. Sin sesión: solo toca la fila y el disco."""
+    if f.carpeta and Path(f.carpeta).is_relative_to(raiz()):
+        shutil.rmtree(f.carpeta, ignore_errors=True)
+    if solo_el_nombre(f):
+        return
+    f.carpeta = ""
+    f.campos = {}
+    f.cuerpo = {}
+    f.datos = {"descartada": True}
+
+
 async def vaciar_viejos(sesion: AsyncSession) -> int:
-    """Descarta lo que lleva más de DIAS días (y su carpeta apartada)."""
+    """Descarta lo que lleva más de DIAS días: su carpeta y todo lo suyo, menos su nombre (ver la cabecera)."""
     corte = datetime.now(timezone.utc) - timedelta(days=DIAS)
-    viejos = (await sesion.execute(select(PapeleraDocumento).where(PapeleraDocumento.eliminado_en < corte))).scalars().all()
+    viejos = [f for f in (await sesion.execute(
+        select(PapeleraDocumento).where(PapeleraDocumento.eliminado_en < corte))).scalars().all()
+        if not solo_el_nombre(f)]
     for f in viejos:
-        if f.carpeta and Path(f.carpeta).is_relative_to(raiz()):
-            shutil.rmtree(f.carpeta, ignore_errors=True)
-        await sesion.delete(f)
+        descartar(f)
     return len(viejos)
 
 
@@ -89,6 +112,9 @@ def ficha(f: PapeleraDocumento, nombres: dict[int, str]) -> dict:
 
 async def restaurar(sesion: AsyncSession, f: PapeleraDocumento, usuario_id: int, periodo: str) -> Documento:
     """Un borrador nuevo con lo que tenía. Devuelve el documento (sin commit)."""
+    if solo_el_nombre(f):
+        raise ValueError("Ese documento ya se descartó: de él solo queda su nombre, para que lo que lo cita siga "
+                         "diciendo qué era.")
     d = f.datos or {}
     doc = Documento(despacho_id=1, periodo=periodo, tipo=f.tipo, serie=d.get("serie") or "", campos=dict(f.campos or {}),
                     cuerpo=dict(f.cuerpo or {}), creado_por=f.creado_por or usuario_id, folios=d.get("folios"),

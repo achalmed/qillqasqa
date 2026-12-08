@@ -1061,6 +1061,9 @@ class Hoja(BaseQillqasqa):
     # Cómo se llama en la lista (no se imprime salvo que se pida, `imprimir_titulo`).
     titulo: Mapped[str] = mapped_column(String(200), default="")
     imprimir_titulo: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+    # El papel del PDF (2026-12-07; servicios/hojas_formatos.py::PAPELES): camara (por omisión), congreso o blanco. Lo aplica la
+    # clase `hoja` del marco al leer \meta{papel}.
+    papel: Mapped[str] = mapped_column(String(20), default="camara", server_default="camara")
     # El JSON del editor (TipTap), el mismo que el cuerpo de un documento.
     cuerpo: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Cada guardado la sube: dos pestañas no se pisan (409 si `version_base` no coincide).

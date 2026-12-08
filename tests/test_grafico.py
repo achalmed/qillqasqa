@@ -64,9 +64,9 @@ def test_rango_estimado_y_destacado():
         {"etiqueta": "No oficial", "valores": [100], "rotulo": "más de 100", "estimado": True},
         {"etiqueta": "Pueblo", "valores": [7], "destacado": True},
     ]))
-    assert "puka200" in tex and "de 10 a 20 días" in tex      # el rango: claro y oscuro
+    assert "qgserie1!30" in tex and "de 10 a 20 días" in tex   # el rango: claro y oscuro
     assert "pattern=north east lines" in tex and "más de 100" in tex   # lo estimado, rayado
-    assert "neutral500" in tex                                  # lo no destacado pasa a gris
+    assert "qgserie2" in tex                                    # lo no destacado pasa a gris
 
 
 def test_cronologia_y_lineas():
@@ -111,3 +111,73 @@ def test_la_nota_preliminar_va_sin_numero():
 def test_inciso_entre_parentesis():
     par = {"type": "paragraph", "content": [{"type": "text", "text": "(ii) Identificar a las personas beneficiarias."}]}
     assert pl._parrafo_o_inciso(par).startswith("\\itemlegislativo{(ii)}")
+
+
+# --- los tipos que llegaron de Consolidados y del Observatorio (2026-12-07) -------------------------------------------
+
+def test_las_clases_de_datafw_se_leen_como_un_tipo_de_aqui():
+    assert g.leer(nodo(tipo="barras_apiladas"))["tipo"] == "columnas_apiladas"
+    assert g.leer(nodo(tipo="puntos"))["tipo"] == "dispersion"
+    assert g.leer(nodo(tipo="barras_agrupadas"))["tipo"] == "columnas"
+    assert g.leer(nodo(tipo="no-existe"))["tipo"] == "barras"
+
+
+def test_sin_decimales_cada_cifra_con_los_suyos():
+    d = g.leer(nodo(filas=[{"etiqueta": "A", "valores": [1.8]}]))
+    assert d["decimales"] == -1 and g.cifra(1.8, d["decimales"]) == "1,8"
+    assert g.leer(nodo(decimales="0"))["decimales"] == 0
+
+
+def test_cada_tipo_nuevo_dibuja_y_se_escapa():
+    filas = [{"etiqueta": "Puno & Juliaca", "valores": [40, 67, 3], "destacado": True}, {"etiqueta": "Lima", "valores": [25, 30, 5]},
+             {"etiqueta": "Cusco", "valores": [20, 53, None]}]
+    for tipo in ("columnas_apiladas", "area", "combinado", "dispersion", "pendiente", "calor"):
+        tex = g.a_latex(nodo(tipo=tipo, series=["A", "B", "C"], filas=filas))
+        assert "\\begin{tikzpicture}" in tex and "\\end{tikzpicture}" in tex, tipo
+        assert "Puno \\& Juliaca" in tex and "Puno & Juliaca" not in tex, tipo
+
+
+def test_dispersion_y_pendiente_usan_dos_cifras():
+    d = g.leer(nodo(tipo="dispersion", filas=[{"etiqueta": "A", "valores": [1, 2, 3]}]))
+    assert d["series"] == ["X", "Y"] and d["filas"][0]["valores"] == [1, 2]
+    assert g.leer(nodo(tipo="pendiente"))["series"] == ["Antes", "Después"]
+
+
+def test_la_tendencia_es_la_de_minimos_cuadrados():
+    a = g.ajuste([(0, 1), (1, 3), (2, 5), (3, 7)])
+    assert abs(a["b"] - 2) < 1e-9 and abs(a["a"] - 1) < 1e-9 and abs(a["r"] - 1) < 1e-9
+    assert g.ajuste([(0, 1), (1, 1)]) is None          # menos de tres casos: no hay recta
+
+
+def test_las_referencias_entran_en_la_escala_y_se_dibujan():
+    datos = json.dumps({"series": [], "filas": [{"etiqueta": "A", "valores": [10]}], "referencias": [{"valor": "95", "etiqueta": "Meta"}]})
+    tex = g.dibujo({"tipo": "columnas", "datos": datos})
+    assert "qgref, dash pattern" in tex and "Meta: 95" in tex
+    assert g.leer({"tipo": "calor", "datos": datos})["referencias"] == []   # en una matriz no hay línea que trazar
+
+
+def test_apiladas_escriben_el_total_encima():
+    tex = g.dibujo(nodo(tipo="columnas_apiladas", series=["A", "B"], filas=[{"etiqueta": "2024", "valores": [120, 40]}]))
+    assert "{160}" in tex
+
+
+def test_la_dispersion_pide_dos_casos_completos():
+    assert any("dos casos" in a for a in g.avisos(nodo(tipo="dispersion", filas=[{"etiqueta": "A", "valores": [1, 2]}])))
+
+
+def test_los_cuadros_de_datos_para_word():
+    cab, filas = g.datos_planos(nodo(tipo="dispersion", series=["Pobreza", "Anemia"], filas=[{"etiqueta": "Puno", "valores": [40, 67]}]))
+    assert cab == ["Caso", "Pobreza", "Anemia"] and filas == [["Puno", "40", "67"]]
+
+
+def test_la_figura_lleva_el_diseno_de_consolidados():
+    """2026-12-07, Edison: las figuras ya tienen su diseño (Consolidados, el Observatorio): la paleta de Qillqa, no el vino
+    ni el dorado del marco; la misma que qillqa/backend/app/servicios/graficos.py."""
+    assert g.COLORES["qgserie1"] == "0061D0" and g.COLORES["qgrejilla"] == "E5E5EA" and g.COLORES["qgref"] == "515154"
+    assert [g.COLORES[c] for c in g.SERIES] == ["0061D0", "88888C", "346F70", "4A5C7A", "377245", "AD4146", "48484A", "46679A"]
+    for tipo in g.TIPOS:
+        filas = [{"etiqueta": "A", "valores": [1, 2], "texto": "x"}, {"etiqueta": "B", "valores": [3, 4], "texto": "y"},
+                 {"etiqueta": "C", "valores": [5, 1], "texto": "z"}]
+        tex = g.a_latex(nodo(tipo=tipo, series=["Uno", "Dos"], filas=filas))
+        assert not any(c in tex for c in ("puka", "qillu", "neutral")), tipo
+        assert "\\fuentegrafico" in tex

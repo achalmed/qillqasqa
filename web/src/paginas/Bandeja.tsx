@@ -90,7 +90,8 @@ import type { Etapa } from '../flujo'
 import PanelSeguimiento, { ChipTramite, faltaTramite, type Tramite, type MiembroEquipo } from '../componentes/PanelSeguimiento'
 import { PALETA, api, esSinServidor, subirArchivo, descargarArchivo, avisar, confirmar, Marco, ElegirEntrada, TablaDesplazable } from '@qillqa/tiqsi'
 import { EstadoDocumento } from '../componentes/EstadoDocumento'
-import { BotonActualizar } from '@qillqa/tiqsi/estilo'
+import { BotonActualizar, MarcaCopiaTelegram } from '@qillqa/tiqsi/estilo'
+import type { CopiaTelegram } from '@qillqa/tiqsi/copias-telegram'
 import { carpetaGuardada, elegirCarpeta, escribirEn, guardarEn, ofrecerAlVolver, permisoCarpeta, puedeElegirCarpeta, traerArchivo } from '../componentes/qillqasqa/apoyo'
 import { copiarTexto, textoDeMensaje, valorDelBloque } from '../componentes/qillqasqa/pegar'
 import { DialogoMesaDePartes, hayMesaDePartes } from '../componentes/qillqasqa/piezas'
@@ -172,6 +173,8 @@ interface ResumenDocumento {
   plazo?: PlazoDoc | null
   /** Los que parecen el mismo documento hecho dos veces (servicios/duplicados.py, 2026-10-22). */
   parecidos?: { id: number; numero_completo: string; asunto: string; fecha: string; estado: string; parecido: number }[]
+  /** Lo que su aviso tiene en el grupo de Telegram (2026-12-07); ausente: el chat no contestó y no se pinta marca. */
+  copias_telegram?: CopiaTelegram[]
 }
 
 interface TipoDoc {
@@ -297,6 +300,14 @@ const COLUMNAS: ColDef[] = [
 // Las etiquetas automáticas que se ven en la fila de la bandeja (las demás, en Word y en el filtro; 2026-10-29).
 const GRUPOS_AUTO_EN_BANDEJA = new Set(['Siglas', 'Actividad'])
 const COLUMNAS_AREA = new Set(['n', 'tipo', 'asunto', 'destinatario', 'estado', 'fecha', 'visible', 'word', 'acciones'])
+
+/** «07/12, 09:00» para el detalle de la marca de Telegram: la misma forma breve con que el chat dice las horas. */
+const fechaDeCopia = (iso: string): string => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const dos = (n: number) => String(n).padStart(2, '0')
+  return `${dos(d.getDate())}/${dos(d.getMonth() + 1)}, ${dos(d.getHours())}:${dos(d.getMinutes())}`
+}
 const COLMAP: Record<string, ColDef> = Object.fromEntries(COLUMNAS.map((c) => [c.key, c]))
 // Claves que SÍ se guardan como ajuste (las fijas no existen para el servidor).
 const CLAVES_AJUSTABLES = COLUMNAS.filter((c) => !c.fija).map((c) => c.key)
@@ -1873,6 +1884,8 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
                   <Chip size="small" variant="outlined" icon={<AttachFileIcon />} label={doc.anexos} sx={{ height: 22 }} />
                 </Box>
               )}
+              {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07): en la línea de los datos, no en el título. */}
+              <MarcaCopiaTelegram copias={doc.copias_telegram} fecha={fechaDeCopia} />
             </Box>
             {/* dd/mm/aa: el año completo no cabe con la letra grande del celular. */}
             <Typography component="span" noWrap sx={{ fontSize: 12, color: 'text.secondary', textAlign: 'right' }}>
@@ -2282,7 +2295,11 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
             {/* El plazo que apremia, en la misma fila (2026-10-26, Edison: «sutil, en las filas existentes»): «Venció hace
                 N días hábiles · Reiterar» o «Vence en N días hábiles», bajo el asunto, donde se lee. */}
             <AvisoPlazo plazo={doc.plazo} atendido={doc.atendido} alReiterar={esEquipo ? () => reiterarDoc(doc) : undefined} />
-            <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} />
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+              <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} />
+              {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07): punto, aro o rayita, y el detalle al pasar. */}
+              <MarcaCopiaTelegram copias={doc.copias_telegram} fecha={fechaDeCopia} />
+            </Box>
           </TableCell>
         )}
         {ver('destinatario') && celdaDestinatario(doc)}

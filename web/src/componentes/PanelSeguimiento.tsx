@@ -11,6 +11,11 @@
  *  2. RESPONSABLE — a quién se le encargó el documento, con su historial.
  *  3. OBSERVACIONES E INDICACIONES — qué hay que corregir o hacer, quién lo
  *     pidió, y el botón para darlo por atendido.
+ *  4. LO QUE DIJO EN EL GRUPO DE TELEGRAM (2026-12-07) — en qué tema está su
+ *     copia y desde cuándo, con «Quitar de Telegram» (saca la copia del grupo
+ *     y no toca nada en Qillqa) y «Volver a enviar» (el aviso otra vez, con
+ *     los datos de hoy y citando el anterior). La pieza es de Tiqsi web y la
+ *     comparten las fichas de la Mesa de Partes y de la Agenda.
  *
  * Lo usan por igual el editor de la plataforma y la vista heredada: el
  * seguimiento del trámite no depende de cómo se redactó el documento.
@@ -61,7 +66,8 @@ import { RutaPasos } from './Paso'
 import ResumenSeguimiento from './seguimiento/DestinosEnvio'
 import VentanaSeguimiento from './seguimiento/VentanaSeguimiento'
 import { ComentariosContext, MarcaObservacion, TarjetaComentario, fechaCorta, useComentarios, type Comentarios } from './ObservacionesSeccion'
-import { PALETA, api, BotonAyuda, pedirTexto } from '@qillqa/tiqsi'
+import { PALETA, api, BotonAyuda, pedirTexto, rol } from '@qillqa/tiqsi'
+import CopiaTelegram from '@qillqa/tiqsi/copia-telegram'
 import { abrirConExtension } from '../extensionMesa'
 import { DialogoReiterar, detallePlazo, plazoBreve, ultima, type PlazoDoc } from './CeldaPlazo'
 import { useNavigate } from 'react-router'
@@ -638,6 +644,14 @@ export default function PanelSeguimiento({
           ))}
         </Box>
       )}
+
+      {/* Lo que el documento dice en el GRUPO DE TELEGRAM, gobernado desde la ficha (2026-12-07): en qué tema está su
+          copia y desde cuándo, quitarla del grupo (sin tocar nada en Qillqa) y volver a enviar el aviso con los datos
+          de hoy, citando el anterior. Va en el seguimiento porque responde «¿qué dijimos de esto y dónde?», y lo ven
+          por igual el editor y la vista heredada. */}
+      <Divider sx={{ my: 1.5 }} />
+      <CopiaTelegram base={`/api/documentos/${documentoId}`} que="el aviso del documento"
+                     puedeEscribir={rol() !== 'invitado'} alCambiar={alCambiar} />
 
       {compacto && (
         <>

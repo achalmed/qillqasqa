@@ -3,6 +3,10 @@
  * documento, pero sin formulario ni trámite: su nombre arriba (no se imprime, salvo que se pida) y el texto libre.
  * Se guarda sola a los pocos segundos de dejar de escribir (`PUT /api/hojas/{id}` con `version_base`; 409
  * `hoja_modificada`: se avisa y se carga lo vigente).
+ *
+ * Desde el 2026-12-07 la hoja es el lugar de las tablas y figuras de Consolidados y del Observatorio: una tabla se llena
+ * desde un consolidado y queda VINCULADA (`hoja:N`, el mismo camino que un documento: TablaVinculada.tsx), y se pone al
+ * día sola al abrirla y cada 30 s; el reemplazo pasa por el guardado de siempre.
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { EditorContent } from '@tiptap/react'
@@ -12,12 +16,16 @@ import Checkbox from '@mui/material/Checkbox'
 import Chip from '@mui/material/Chip'
 import FormControlLabel from '@mui/material/FormControlLabel'
 import InputBase from '@mui/material/InputBase'
+import MenuItem from '@mui/material/MenuItem'
+import Select from '@mui/material/Select'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { extensionesDocumento } from '../../extensiones/esquema'
 import { EVENTO_ABRIR_NOTA } from '../../extensiones/NotaAlPie'
 import PaginaWord, { estilosHoja } from './PaginaWord'
 import { useEditorWord } from './useEditorWord'
 import { crearControl, type ControlReferencias } from '../../extensiones/AutocompletarReferencias'
+import { BarraTablaVinculada, useTablasVinculadas } from '../TablaVinculada'
 import type { ManejadorSeccion } from './SeccionWord'
 import type { NotaResumen } from './PanelEstructura'
 import { api, ErrorApi, PALETA } from '@qillqa/tiqsi'
@@ -27,6 +35,8 @@ export interface HojaDatos {
   titulo: string
   nombre: string
   imprimir_titulo: boolean
+  /** El papel del PDF (2026-12-07): camara, congreso o blanco (servicios/hojas_formatos.py). */
+  papel: string
   compartida: boolean
   mia: boolean
   dueno: string
@@ -36,6 +46,9 @@ export interface HojaDatos {
   editable: boolean
   cuerpo?: object
 }
+
+/** Un papel que la hoja puede llevar (`GET /api/hojas/formatos`). */
+export interface PapelHoja { clave: string; nombre: string; descripcion: string }
 
 /** Lo que la página pide a la hoja: lo de toda sección y cambiar un dato suyo (compartir) con su versión al día. */
 export interface ManejadorHoja extends ManejadorSeccion {
@@ -59,7 +72,9 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
   alCambio: (h: HojaDatos, sucio: boolean, notas: NotaResumen[]) => void
   alRecargar: () => Promise<unknown>
   alAviso: (tipo: 'success' | 'info' | 'warning' | 'error', texto: string) => void
-}>(function SeccionHoja({ hoja, anchoHoja, alEditor, alCambio, alRecargar, alAviso }, ref) {
+  /** Los papeles para elegir (vacío: el selector no se muestra). */
+  papeles?: PapelHoja[]
+}>(function SeccionHoja({ hoja, anchoHoja, alEditor, alCambio, alRecargar, alAviso, papeles = [] }, ref) {
   const [titulo, setTitulo] = useState(hoja.titulo)
   const [sucio, setSucio] = useState(false)
   const [guardando, setGuardando] = useState(false)
@@ -80,6 +95,8 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
     alFallar: () => {},
   })
   useEffect(() => { alEditor(editor, controlReferencias); return () => alEditor(null) }, [editor, alEditor, controlReferencias])
+  // Sin edición simultánea (proveedor nulo): esta pestaña es la única que pone al día sus tablas vinculadas.
+  useTablasVinculadas(editable ? editor : null, `hoja:${hoja.id}`)
 
   const guardarRef = useRef<() => Promise<boolean>>(async () => false)
   const marcarSucio = useCallback(() => {
@@ -174,6 +191,22 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
         label={<Typography variant="caption">Imprimir como título</Typography>}
         sx={{ mr: 0 }}
       />
+      {papeles.length > 0 && (
+        <Tooltip title={papeles.find((x) => x.clave === hoja.papel)?.descripcion ?? ''} disableInteractive>
+          <Select size="small" variant="standard" disableUnderline value={hoja.papel} disabled={!editable}
+            onChange={(e) => void guardar({ papel: e.target.value })}
+            inputProps={{ 'aria-label': 'Papel del PDF' }}
+            renderValue={(v) => <Typography variant="caption">Papel: {papeles.find((x) => x.clave === v)?.nombre ?? v}</Typography>}
+            sx={{ minWidth: 0, '& .MuiSelect-select': { py: 0.25 } }}>
+            {papeles.map((x) => (
+              <MenuItem key={x.clave} value={x.clave} sx={{ display: 'block', maxWidth: 360, whiteSpace: 'normal' }}>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>{x.nombre}</Typography>
+                <Typography variant="caption" color="text.secondary">{x.descripcion}</Typography>
+              </MenuItem>
+            ))}
+          </Select>
+        </Tooltip>
+      )}
       {hoja.compartida && <Chip size="small" label={hoja.mia ? 'Compartida' : `De ${hoja.dueno || 'otra persona'}`} sx={{ height: 20, fontSize: 11, fontWeight: 600, color: PALETA.textoTenue }} />}
       {editable && <Typography variant="caption" sx={{ color: sucio ? 'warning.main' : 'text.secondary', minWidth: 72, textAlign: 'right' }}>{guardando ? 'Guardando…' : sucio ? 'Sin guardar' : 'Guardado'}</Typography>}
       {error && <Typography variant="caption" color="error">{error}</Typography>}
@@ -188,6 +221,7 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
         )}
         <Box sx={estilosHoja(letra)}><EditorContent editor={editor} /></Box>
       </PaginaWord>
+      {editable && <BarraTablaVinculada editor={editor} documento={`hoja:${hoja.id}`} alAviso={(texto, error) => alAviso(error ? 'error' : 'success', texto)} />}
     </Box>
   )
 })

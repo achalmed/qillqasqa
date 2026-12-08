@@ -25,7 +25,7 @@ import { HojaInferior } from '@qillqa/tiqsi/estilo'
 /** Ancho del panel de documentos dentro del lienzo (escritorio). */
 const ANCHO_PANEL = 260
 
-export default function EspacioWord({ modulo, titulo, volver, acciones, editorActivo, controlActivo, contextoReferencias = 'documento', secciones, activo, notas, alIr, alNota, alNuevo, rotuloLista, textoNuevo, menuSeccion, alMoverSeccion, panelExtra, filtrosLista, tituloBarra, vacio, alAncho, archivo, herramientas, formato, alImprimir, alHistorial, imagen, enlaceCompartir, alAviso, icono, children }: {
+export default function EspacioWord({ modulo, titulo, volver, acciones, editorActivo, controlActivo, contextoReferencias = 'documento', secciones, activo, notas, alIr, alNota, alNuevo, rotuloLista, textoNuevo, menuSeccion, alMoverSeccion, panelExtra, filtrosLista, tituloBarra, vacio, alAncho, archivo, herramientas, insertar, grafico, formato, alImprimir, alHistorial, imagen, enlaceCompartir, alAviso, icono, children }: {
   modulo: string
   titulo: ReactNode
   volver: string
@@ -60,6 +60,9 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
   archivo: ItemMenu[]
   /** Lo que el módulo suma a «Herramientas». */
   herramientas?: ItemMenu[]
+  /** Lo que el módulo suma a «Insertar» y si ofrece el gráfico (BarraWord; 2026-12-07, las Hojas). */
+  insertar?: ItemMenu[]
+  grafico?: boolean
   /** Tamaño de letra e interlineado de la sección activa (campos del PDF); sin esto, la plantilla manda. */
   formato?: FormatoHoja | null
   alImprimir?: () => void
@@ -135,6 +138,8 @@ export default function EspacioWord({ modulo, titulo, volver, acciones, editorAc
             icono={icono}
             archivo={archivo}
             herramientas={herramientas}
+            insertar={insertar}
+            grafico={grafico}
             formato={formato}
             zoom={zoom}
             alZoom={alZoom}

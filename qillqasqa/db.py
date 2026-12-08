@@ -150,6 +150,8 @@ MIGRACIONES = (
     "ALTER TABLE documentos DROP CONSTRAINT IF EXISTS documentos_despacho_id_tipo_periodo_numero_key",
     "UPDATE documentos SET origen = 'qillqa' WHERE origen = 'sgdp'",
     "UPDATE proyecto_fuentes SET clave_externa = 'qillqa:' || substr(clave_externa, 6) WHERE clave_externa LIKE 'sgdp:%'",
+    # El papel de cada hoja (2026-12-07): nace en «camara», el que todas tomaron ese día.
+    "ALTER TABLE hojas ADD COLUMN IF NOT EXISTS papel varchar(20) NOT NULL DEFAULT 'camara'",
 )
 
 

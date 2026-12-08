@@ -404,6 +404,12 @@ def _lista(nodo: dict, entorno: str, clase: str, tabla_tamano: str = "\\small") 
         _PADRE_LISTA.reset(marca_padre)
 
 
+def _sin_etiqueta(texto: str) -> str:
+    """Un renglón que empieza con «[» (los «[Inserta aquí: …]» de los formatos) lo leía `\\item` como su etiqueta: la
+    viñeta desaparecía y el texto iba al margen (2026-12-07, la ayuda memoria). Unas llaves vacías cortan esa lectura."""
+    return "{}" + texto if texto.startswith("[") else texto
+
+
 def _lista_cuerpo(nodo: dict, entorno: str, clase: str, tabla_tamano: str, anidada: bool, padre: str, nivel: int = 1) -> str:
     filas = []
     for item in _hijos(nodo):
@@ -411,12 +417,12 @@ def _lista_cuerpo(nodo: dict, entorno: str, clase: str, tabla_tamano: str, anida
             # Elemento suelto en la lista (pegado raro): rescatar su texto.
             texto = _solo_texto(item).strip()
             if texto:
-                filas.append(f"  \\item {texto}")
+                filas.append(f"  \\item {_sin_etiqueta(texto)}")
             continue
         contenido = " ".join(
             _bloque(sub, clase, tabla_tamano) for sub in _hijos(item)
         ).strip()
-        filas.append(f"  \\item {contenido}")
+        filas.append(f"  \\item {_sin_etiqueta(contenido)}")
     if not filas:
         return ""
     cuerpo = "\n".join(filas)
@@ -464,6 +470,14 @@ def _encabezado(nodo: dict, clase: str) -> str:
     if clase == "mocion":
         # En la moción, los subtítulos de los considerandos («I. Marco normativo»), sin sangría (2026-10-26).
         return f"\\rotulomocion{{{texto}}}"
+    if clase == "hoja":
+        # En la hoja, el nivel decide (hoja.cls: \hojaencabezado; 2026-12-07, la ayuda memoria): el 2, el de la barra, en
+        # negrita como siempre; el 1, el 3, el 4 y el 5, el título, el subtítulo, el antetítulo y la fecha.
+        try:
+            nivel = min(6, max(1, int((nodo.get("attrs") or {}).get("level") or 2)))
+        except (TypeError, ValueError):
+            nivel = 2
+        return f"\\hojaencabezado{{{nivel}}}{{{texto}}}"
     return f"\\textbf{{{texto}}}"
 
 
@@ -661,7 +675,7 @@ def _partir_filas_altas(filas: list[dict]) -> tuple[list[dict], set[int]]:
     return salida, continuas
 
 
-def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, centrado: bool = False) -> str:
+def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, centrado: bool = False, clase: str = "") -> str:
     """Tabla del editor (pegada de Word/Excel) -> longtable del
     framework (booktabs). SIEMPRE a todo el ancho del texto (columnas
     p{} que reparten \\linewidth de extremo a extremo) y parte entre
@@ -832,14 +846,27 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
     spec = ("|" + "|".join(cols) + "|") if cuadricula else ("@{} " + " ".join(cols) + " @{}")
     arriba, medio, abajo = (r"\hline", r"\hline", r"\hline") if cuadricula else (r"\toprule", r"\midrule", r"\bottomrule")
     fina = r"\arrayrulecolor{black!25}\specialrule{0.3pt}{2pt}{2pt}\arrayrulecolor{black}"
+    # «datos», el de la tabla de Consolidados (2026-12-07, Edison: las tablas ya tienen su diseño; informe_pdf.py::_tabla):
+    # sin las rayas negras de booktabs; la cabecera sobre el gris de superficie (EFEFF1) con una línea firme debajo (D1D1D6),
+    # una hairline (E5E5EA) entre filas y al final, y la letra de los datos (Inter con cifras tabulares) si la clase la trae.
+    datos = estilo == "datos" and not cuadricula
+    previo = ""
+    if datos:
+        from qillqasqa.latex.grafico import FUENTE
+        previo = (r"\providecolor{qgcabecera}{HTML}{EFEFF1}\providecolor{qgborde}{HTML}{D1D1D6}"
+                  r"\providecolor{qgrejilla}{HTML}{E5E5EA}" + FUENTE + r"\fuentegrafico")
+        arriba = ""
+        medio = r"\arrayrulecolor{qgborde}\specialrule{0.6pt}{0pt}{2pt}\arrayrulecolor{black}"
+        fina = r"\arrayrulecolor{qgrejilla}\specialrule{0.4pt}{2pt}{2pt}\arrayrulecolor{black}"
+        abajo = r"\arrayrulecolor{qgrejilla}\specialrule{0.4pt}{2pt}{0pt}\arrayrulecolor{black}"
     # Desde aquí y hasta cerrar el cuadro, una nota al pie que caiga en una celda se recoge como NOTA DEL CUADRO
     # (ver `_NOTAS_CUADRO`): un `\footnote` dentro de `longtable` se imprime encima del texto.
     notas_cuadro: list[str] = []
     marca_notas = _NOTAS_CUADRO.set(notas_cuadro)
-    out = [f"{{{tamano}", rf"\begin{{longtable}}{{{spec}}}", arriba]
+    out = [f"{{{tamano}{previo}", rf"\begin{{longtable}}{{{spec}}}", *([arriba] if arriba else [])]
     cuerpo_desde = 0
     if es_encabezado:
-        realce = r"\rowcolor{black!8}" if estilo in ("realce", "completo") else ""
+        realce = r"\rowcolor{qgcabecera}" if datos else r"\rowcolor{black!8}" if estilo in ("realce", "completo") else ""
         out += [render(filas[0], negrita=True, color_fila=realce), medio, r"\endhead"]
         cuerpo_desde = 1
     continuas = set()
@@ -858,7 +885,7 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
             out.append(r"\hline" if cuadricula else fina)
         elif i and cuadricula:
             out.append(r"\hline")
-        elif i and lineas == "filas":
+        elif i and (lineas == "filas" or datos):
             out.append(fina)
         elif proporcional and i:
             # Tablas por contenido: un poco de aire entre filas (con celdas de
@@ -884,6 +911,10 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
         # nunca más de seis: lo que pida un cuadro que de todos modos parte páginas no lo arregla nadie.
         alto_notas = min(6, 2 * len(notas_cuadro))
         rotulo = (
+            rf"\par\needspace{{{7 + alto_notas}\baselineskip}}\medskip\begingroup\raggedright\refstepcounter{{cuadroqillqa}}"
+            + _grafico.rotulo_elegante("Cuadro", r"\thecuadroqillqa", titulo)
+            + r"\endgroup\nopagebreak\smallskip"
+        ) if clase == "hoja" else (
             # Nunca el rótulo solo al pie de una página (2026-11-18, el cuadro de derechos del proyecto de salud): si no
             # caben el rótulo, el título y unas filas, el cuadro empieza en la siguiente.
             rf"\par\needspace{{{7 + alto_notas}\baselineskip}}\medskip\begingroup\centering\refstepcounter{{cuadroqillqa}}"
@@ -892,7 +923,12 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
             + (rf"{{\itshape {titulo}}}\par" if titulo else "")
             + r"\endgroup\nopagebreak\smallskip"
         )
-        pie = rf"{{\footnotesize\noindent Fuente: {fuente}\par}}" if fuente else ""
+        if clase == "hoja":
+            # Pegado al cuadro, sin otra línea: la tabla ya cierra con su línea fina, y el espacio que longtable deja
+            # debajo (\LTpost) separaba la fuente de su cuadro como si fuera de otro (visto en la ayuda memoria).
+            pie = (r"\nopagebreak\vspace{-\LTpost}\vspace{5pt}" + _grafico.pie_elegante(fuente, "", con_linea=False)) if fuente else ""
+        else:
+            pie = rf"{{\footnotesize\noindent Fuente: {fuente}\par}}" if fuente else ""
         out = [rotulo, *out, *([pie] if pie else [])]
     # Las notas del cuadro, bajo él y tras la fuente (APA 7: la nota general primero, las específicas después), cada
     # una con la letra de su llamada. Van aquí y no al pie de la página: ver `_NOTAS_CUADRO`. `\nopagebreak` las
@@ -903,7 +939,8 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
             rf"\textsuperscript{{{letra_nota_cuadro(i)}}}\,{_texto_con_urls(t)}" + ("" if t.endswith(".") else ".")
             for i, t in enumerate(notas_cuadro, 1)
         )
-        out.append(rf"\nopagebreak{{\footnotesize\noindent Nota: {renglones}\par}}")
+        out.append(r"\nopagebreak" + (("" if fuente else r"\vspace{-\LTpost}\vspace{5pt}") + _grafico.pie_elegante("", renglones, con_linea=False)) if clase == "hoja"
+                   else rf"\nopagebreak{{\footnotesize\noindent Nota: {renglones}\par}}")
     if titulo or fuente or notas_cuadro:
         out.append(r"\medskip")
     # Un cuadro muy ancho, en una página horizontal (pdflscape: el visor la muestra girada). `landscape` deja el cuadro
@@ -988,9 +1025,19 @@ def _bloque(nodo: dict, clase: str, tabla_tamano: str = "\\small") -> str:
         return fotografia(nodo)
     if tipo == "grafico":
         # Gráfico estadístico con sus datos (2026-11-18; latex/grafico.py): «FIGURA — N° n», dibujado en TikZ.
-        return _grafico.a_latex(nodo.get("attrs") or {}, texto_fuente=lambda f: _texto_con_urls(f))
+        return _grafico.a_latex(nodo.get("attrs") or {}, texto_fuente=lambda f: _texto_con_urls(f), elegante=clase == "hoja")
     if tipo == "paragraph":
-        return _alineado(nodo, _con_sangria(nodo, _parrafo(nodo)))
+        compuesto = _alineado(nodo, _con_sangria(nodo, _parrafo(nodo)))
+        if not compuesto.strip() and clase == "hoja":
+            # HOJA = «modo Word»: un párrafo VACÍO es una línea en blanco de
+            # verdad, como la ve quien escribe. `cuerpo_a_latex` descarta los
+            # bloques vacíos, así que sin esto el aire desaparecía al componer
+            # el PDF y la firma quedaba pegada al texto (2026-12-07, Edison:
+            # «no dejaste espacio para firmar», hoja del texto sustitutorio).
+            # Solo en la hoja: en un proyecto de ley o un dictamen un párrafo
+            # vacío es basura del pegado y no debe mover la caja.
+            return "\\vspace*{\\baselineskip}"
+        return compuesto
     if tipo == "saltoPagina":
         # Salto de página pedido en el editor (2026-10-01).
         return r"\clearpage"
@@ -1006,7 +1053,8 @@ def _bloque(nodo: dict, clase: str, tabla_tamano: str = "\\small") -> str:
         por_contenido = str((nodo.get("attrs") or {}).get("anchos") or "") == "contenido"
         # El cuadro por contenido, además, centrado de arriba abajo; las tablas del proyecto de ley siguen arriba (textos
         # largos que se comparan renglón a renglón).
-        return _tabla(nodo, tabla_tamano, proporcional=por_contenido or clase in _TABLA_PROPORCIONAL, centrado=por_contenido)
+        return _tabla(nodo, tabla_tamano, proporcional=por_contenido or clase in _TABLA_PROPORCIONAL, centrado=por_contenido,
+                      clase=clase)
     # Bloque desconocido (p. ej. imagen pegada de Word): se rescata su
     # texto interno; si no tiene, se OMITE sin abortar la compilación.
     return _solo_texto(nodo)
@@ -1040,6 +1088,8 @@ _PAQUETES = (
     ("\\begin{tikzpicture}", "\\usepackage{tikz}"),
     ("pattern=", "\\usetikzlibrary{patterns}"),
     ("{figuraqillqa}", "\\newcounter{figuraqillqa}"),
+    # La figura de la hoja va en una tarjeta (2026-12-07; latex/grafico.py: a_latex con elegante).
+    ("\\begin{tcolorbox}", "\\usepackage{tcolorbox}"),
     ("\\needspace{", "\\usepackage{needspace}"),
     # La línea gris entre filas del cuadro por contenido (colortbl; carga array).
     ("\\arrayrulecolor", "\\usepackage{colortbl}"),

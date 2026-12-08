@@ -579,6 +579,13 @@ async def _enriquecer(
     parecidos = svc_duplicados.en_lista([f for f in filas if f["estado"] != "ARCHIVADO"])
     for f in filas:
         f["parecidos"] = parecidos.get(f["id"], [])
+    # ¿De qué documentos sigue el aviso en el grupo de Telegram? (2026-12-07, tras el «Delete all from …» que borró
+    # todos los del bot): UNA lectura para toda la bandeja. Si el chat no contesta, la clave no viaja y la fila no
+    # pinta marca; un hueco mentiría, porque «no se sabe» no es «no salió».
+    copias = await puertos.copias_telegram([f"doc:{f['id']}" for f in filas])
+    if copias is not None:
+        for f in filas:
+            f["copias_telegram"] = copias.get(f"doc:{f['id']}", [])
     return filas
 
 
@@ -726,8 +733,11 @@ async def ver_papelera(
 
     if await papelera.vaciar_viejos(sesion):
         await sesion.commit()
-    filas = (await sesion.execute(select(PapeleraDocumento).where(PapeleraDocumento.restaurado_en.is_(None))
-                                  .order_by(PapeleraDocumento.eliminado_en.desc()))).scalars().all()
+    # Lo ya descartado NO se lista (2026-12-07): de él solo queda el nombre, para que lo que lo cita siga diciendo qué
+    # era. Enseñarlo prometería un «Restaurar» que no existe, y esta lista es justamente la de lo recuperable.
+    filas = [f for f in (await sesion.execute(
+        select(PapeleraDocumento).where(PapeleraDocumento.restaurado_en.is_(None))
+        .order_by(PapeleraDocumento.eliminado_en.desc()))).scalars().all() if not papelera.solo_el_nombre(f)]
     if usuario.rol != "administrador":
         filas = [f for f in filas if usuario.id in (f.eliminado_por, f.creado_por)]
     nombres = await puertos.nombres_de({f.eliminado_por for f in filas if f.eliminado_por})
@@ -749,6 +759,9 @@ async def restaurar_de_papelera(
     f = await sesion.get(PapeleraDocumento, pid)
     if f is None or f.restaurado_en is not None:
         raise HTTPException(404, "Ya no está en la papelera.")
+    if papelera.solo_el_nombre(f):
+        # Se descartó al cumplir sus días: de él solo queda el nombre, para que lo que lo cita siga diciendo qué era.
+        raise HTTPException(404, "Ese documento ya se descartó y no se puede restaurar.")
     if usuario.rol != "administrador" and usuario.id not in (f.eliminado_por, f.creado_por):
         raise HTTPException(403, "Solo quien lo eliminó, quien lo creó o el administrador lo restaura.")
     doc = await papelera.restaurar(sesion, f, usuario.id, config.periodo)
@@ -1743,6 +1756,118 @@ async def reenviar_aviso(
     )
     await sesion.commit()
     return {"ok": True, "estado": doc.estado}
+
+
+# --- lo que el documento dice en el grupo de Telegram (2026-12-07) ----------------------------
+# Edison, el 2026-12-07, después de que un «Delete all from …» de Telegram Desktop borrara todos los mensajes del bot
+# en el grupo: lo que Qillqa manda a Telegram se gobierna desde Qillqa, desde la ficha del registro, y no con botones
+# dentro de los mensajes de Telegram. La ficha del documento hace lo mismo que la de la Mesa de Partes y la de una
+# actividad, por «redaccion.v1» del anfitrión. Sin anfitrión (o con otra versión), `disponible: False` con su motivo y
+# la ficha deja las acciones apagadas, nunca un error.
+#
+# No es lo mismo que `POST …/aviso/reenviar`, que es de «Compartir»: ese vuelve a contar el estado por TODAS las reglas
+# que hoy se cumplen (su camino de siempre); este publica UN aviso, en un solo tema, citando el anterior.
+SIN_REDACCION_TELEGRAM = "El chat no está disponible desde aquí."
+
+
+def _redaccion_telegram(*funciones: str):
+    """«redaccion.v1» si ofrece esas funciones; None si el anfitrión no está o es de otra versión."""
+    from qillqasqa.servicios.personal import opcional
+
+    r = opcional("redaccion.v1")
+    return r if r is not None and all(hasattr(r, f) for f in funciones) else None
+
+
+class QuitarCopia(BaseModel):
+    mensaje_id: int
+
+
+class ReenvioAlGrupo(BaseModel):
+    """`tema`: la clave del tema del chat; vacío, el que le dan las reglas según el estado del documento. `texto`: el
+    aviso ajustado a mano; vacío, el automático."""
+
+    tema: str = Field("", max_length=60)
+    texto: str = Field("", max_length=4000)
+    responde_a_id: int | None = None
+
+
+@router.get("/{documento_id}/telegram")
+async def copias_en_telegram(
+    documento_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Qué dijo este documento en el grupo: `copias` (la copia viva en Telegram, con su tema y desde cuándo) y
+    `avisos` (los mensajes del chat sobre él, para elegir cuál citar al volver a enviarlo). Solo lectura."""
+    await _cargar(documento_id, sesion, usuario=usuario)
+    redaccion = _redaccion_telegram("copias_telegram", "avisos_de")
+    if redaccion is None:
+        return {"disponible": False, "motivo": SIN_REDACCION_TELEGRAM, "copias": [], "avisos": []}
+    entidad = f"doc:{documento_id}"
+    return {"disponible": True, "motivo": "",
+            "copias": list(await redaccion.copias_telegram([entidad])),
+            "avisos": list(await redaccion.avisos_de(entidad))}
+
+
+@router.get("/{documento_id}/telegram/vista-previa")
+async def vista_previa_en_telegram(
+    documento_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """El aviso de su estado de HOY tal como saldrá al volver a enviarlo, para verlo antes. No escribe nada."""
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    redaccion = _redaccion_telegram("vista_previa_documento")
+    if redaccion is None or doc.estado == "BORRADOR":
+        return {"disponible": False, "texto": ""}
+    try:
+        texto = await redaccion.vista_previa_documento(documento_id, doc.estado)
+    except Exception:  # noqa: BLE001 — sin vista previa, la ficha lo dice y no ofrece enviar a ciegas
+        logging.getLogger("qillqa.documentos").warning("No se pudo componer el aviso de %s.", documento_id, exc_info=True)
+        return {"disponible": False, "texto": ""}
+    return {"disponible": bool(texto), "texto": texto or ""}
+
+
+@router.post("/{documento_id}/telegram/quitar")
+async def quitar_de_telegram(
+    documento_id: int,
+    datos: QuitarCopia,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Saca del grupo de Telegram la copia de ese aviso. NO TOCA NADA en Qillqa: el documento, su estado y el mensaje
+    del chat quedan como estaban. → {quitado, motivo}."""
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Un invitado no puede quitar avisos del grupo.")
+    await _cargar(documento_id, sesion, usuario=usuario)
+    redaccion = _redaccion_telegram("quitar_de_telegram")
+    if redaccion is None:
+        return {"quitado": False, "motivo": SIN_REDACCION_TELEGRAM}
+    return dict(await redaccion.quitar_de_telegram(datos.mensaje_id))
+
+
+@router.post("/{documento_id}/telegram/reenviar")
+async def reenviar_a_telegram(
+    documento_id: int,
+    datos: ReenvioAlGrupo,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Vuelve a enviar el aviso del documento al chat y, por el puente, al grupo: con los datos de HOY (o el texto que
+    se escribió), en el tema que le toca por su estado (o el que se eligió) y citando un aviso anterior. No cambia el
+    estado ni toca el documento. → {mensaje_id, canal}."""
+    if usuario.rol == "invitado":
+        raise HTTPException(403, "Un invitado no puede enviar avisos.")
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    if doc.estado == "BORRADOR":
+        raise HTTPException(422, "Un borrador no se avisa en el chat: envíelo a revisión.")
+    redaccion = _redaccion_telegram("reenviar_documento")
+    if redaccion is None:
+        raise HTTPException(409, SIN_REDACCION_TELEGRAM)
+    try:
+        return dict(await redaccion.reenviar_documento(documento_id, datos.tema, datos.texto, datos.responde_a_id))
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.put("/{documento_id}/estado")

@@ -66,7 +66,7 @@ def test_el_titulo_solo_se_imprime_si_se_pide():
 def test_el_maestro_es_el_papel_y_el_texto():
     tex = generar_maestro("hoja", {"titulo": "ORALIZACIÓN"}, CUERPO)
     assert "{hoja}" in tex and "\\titulohoja{ORALIZACIÓN}" in tex
-    assert "\\textbf{Demandas en el Sector Educación}" in tex and "\\begin{itemize}" in tex
+    assert "\\hojaencabezado{2}{Demandas en el Sector Educación}" in tex and "\\begin{itemize}" in tex
     for ausente in ("\\bloquefirma", "\\selloalfondo", "\\lugaryfecha", "\\destinatario", "\\numerodocumento", "\\atentamente"):
         assert ausente not in tex
 

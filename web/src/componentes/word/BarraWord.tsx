@@ -57,6 +57,7 @@ import BorderColorOutlinedIcon from '@mui/icons-material/BorderColorOutlined'
 import InsertLinkIcon from '@mui/icons-material/InsertLink'
 import AddCommentOutlinedIcon from '@mui/icons-material/AddCommentOutlined'
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined'
+import BarChartIcon from '@mui/icons-material/BarChart'
 import FormatQuoteIcon from '@mui/icons-material/FormatQuote'
 import FormatAlignJustifyIcon from '@mui/icons-material/FormatAlignJustify'
 import FormatAlignLeftIcon from '@mui/icons-material/FormatAlignLeft'
@@ -106,6 +107,7 @@ import SortByAlphaIcon from '@mui/icons-material/SortByAlpha'
 import TrackChangesIcon from '@mui/icons-material/TrackChanges'
 import { Boton, editorVivo, lista, ponerEnlace, useHerramientasEditor } from '../BarraFormato'
 import MenuFlotante from '../MenuFlotante'
+import BotonGrafico from '../BotonGrafico'
 import { TIPOS_SANGRIA } from '../../extensiones/SangriaParrafo'
 import { COLORES_TEXTO } from '../../extensiones/ColorTexto'
 import { ETIQUETA_ESTADO, sxEstado } from '../../estados'
@@ -231,7 +233,7 @@ const ATAJOS: [string, string][] = [
   ['Ctrl+Enter', 'Guardar la nota al pie'], ['@ o «Ley…»', 'Citar un documento o una norma'], ['Alt+/', 'Buscar en los menús'],
 ]
 
-export default function BarraWord({ editor, documento, icono, archivo, herramientas = [], formato, zoom, alZoom, angosta, estructuraVisible, alEstructura, alImprimir, alComentar, alHistorial, imagen, tituloEstilo, enlaceCompartir, alAviso }: {
+export default function BarraWord({ editor, documento, icono, archivo, herramientas = [], insertar = [], grafico = false, formato, zoom, alZoom, angosta, estructuraVisible, alEstructura, alImprimir, alComentar, alHistorial, imagen, tituloEstilo, enlaceCompartir, alAviso }: {
   editor: Editor | null
   documento: DocumentoActivo | null
   icono?: ReactNode
@@ -239,6 +241,10 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
   archivo: ItemMenu[]
   /** Lo que el módulo suma al final de «Herramientas». */
   herramientas?: ItemMenu[]
+  /** Lo que el módulo suma al final de «Insertar» (2026-12-07: la firma de una hoja). */
+  insertar?: ItemMenu[]
+  /** El gráfico estadístico en la píldora y en «Insertar» (2026-12-07: las Hojas; `BotonGrafico`). */
+  grafico?: boolean
   formato?: FormatoHoja | null
   zoom: number
   alZoom: (z: number) => void
@@ -387,6 +393,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
     ] },
     { clave: 'insertar', titulo: 'Insertar', items: [
       { texto: 'Imagen', icono: <ImageOutlinedIcon fontSize="small" />, deshabilitado: !imagen, accion: imagen ? () => document.querySelector<HTMLButtonElement>('[aria-label="Insertar fotografía"]')?.click() : undefined },
+      ...(grafico ? [{ texto: 'Gráfico o figura (con sus datos)', icono: <BarChartIcon fontSize="small" />, deshabilitado: !hay, accion: () => document.querySelector<HTMLButtonElement>('[aria-label="Insertar gráfico"]')?.click() }] : []),
       { texto: 'Tabla (3 × 3)', icono: <TableChartIcon fontSize="small" />, deshabilitado: !hay || est?.tabla, accion: puede((x) => x.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()) },
       { texto: 'Convertir el texto seleccionado en tabla', icono: <TableChartIcon fontSize="small" />, deshabilitado: !hay || est?.tabla, accion: puede((x) => { const r = textoATabla(x); if (r) aviso('info', r) }) },
       { texto: 'Enlace', icono: <InsertLinkIcon fontSize="small" />, deshabilitado: !hay, accion: puede((x) => void ponerEnlace(x)) },
@@ -396,6 +403,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
       SEPARADOR,
       { texto: 'Salto de página', icono: <InsertPageBreakIcon fontSize="small" />, deshabilitado: !hay, accion: puede((x) => x.chain().focus().insertarSaltoPagina().run()) },
       { texto: 'Fecha de hoy', icono: <EventOutlinedIcon fontSize="small" />, deshabilitado: !hay, accion: puede((x) => x.chain().focus().insertContent(fechaLarga(new Date().toISOString().slice(0, 10))).run()) },
+      ...(insertar.length ? [SEPARADOR, ...insertar] : []),
     ] },
     { clave: 'formato', titulo: 'Formato', items: [
       { texto: 'Texto', icono: <TextFieldsIcon fontSize="small" />, hijos: [
@@ -569,6 +577,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
         <Boton icono={<InsertLinkIcon fontSize="small" />} activo={est?.enlace} etiqueta="Enlace" accion={puede((x) => void ponerEnlace(x))} deshabilitado={!hay} />
         <Boton icono={<AddCommentOutlinedIcon fontSize="small" />} etiqueta="Comentar (seleccione un tramo para anclarlo)" accion={() => alComentar?.()} deshabilitado={!alComentar} />
         {imagen ?? <Boton icono={<ImageOutlinedIcon fontSize="small" />} etiqueta="Las fotografías van en los proyectos de ley; un oficio lleva sus anexos como archivos" accion={() => {}} deshabilitado />}
+        {grafico && ed && <BotonGrafico editor={ed} soloIcono alAvisar={(tipo, texto) => alAviso?.(tipo, texto)} />}
         <Boton icono={<FormatQuoteIcon fontSize="small" />} etiqueta="Citar un documento o una norma (escriba @ o «Ley…»)" accion={puede((x) => x.chain().focus().insertContent('@').run())} deshabilitado={!hay} />
         {sep}
         <Desplegable icono={ICONO_ALINEACION[est?.alineacion ?? 'justify']} titulo="Alinear" items={alineaciones} deshabilitado={!hay} />

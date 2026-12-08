@@ -228,15 +228,43 @@ async def historial(doc_id: int) -> list[dict]:
         return historial_de(await svc_act.listar(sesion, f"doc:{int(doc_id)}"))
 
 
-async def descripciones(ids) -> dict[int, dict]:
-    from qillqasqa.modelos import Documento
+async def descripciones(ids, con_papelera: bool = False) -> dict[int, dict]:
+    """Lo que el anfitrión muestra de cada documento pedido, por su id.
+
+    `con_papelera` es SOLO PARA NOMBRAR lo que ya está vinculado (2026-12-07): un evento de la Agenda ligado a un
+    documento eliminado dibujaba «doc:386» en crudo, porque aquí no salía nada. Lo que devuelve entonces no es una
+    descripción entera —la papelera guarda lo justo para reconocerlo— sino lo necesario para leerlo, con `estado` en
+    «papelera» o «eliminado» según se pueda volver de él o no. Por omisión NO sale: lo eliminado no se cuela en una
+    lista ni en una cuenta por descuido, que es justo lo que la papelera evita."""
+    from qillqasqa.modelos import Documento, PapeleraDocumento
     from qillqasqa.db import SesionQillqasqa
 
     ids = {int(i) for i in ids or () if i}
     if not ids:
         return {}
     async with SesionQillqasqa() as sesion:
-        return {d.id: describir(d) for d in (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars()}
+        vivos = {d.id: describir(d)
+                 for d in (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars()}
+        if not con_papelera or len(vivos) == len(ids):
+            return vivos
+        filas = (await sesion.execute(
+            select(PapeleraDocumento).where(PapeleraDocumento.documento_id.in_(ids - set(vivos)),
+                                            PapeleraDocumento.restaurado_en.is_(None))
+            .order_by(PapeleraDocumento.id))).scalars().all()
+    return {**vivos, **{f.documento_id: _describir_de_papelera(f) for f in filas}}
+
+
+def _describir_de_papelera(f) -> dict:
+    """Lo que la papelera sabe de un documento eliminado, con los nombres de `describir`. Pura (no toca la base).
+
+    «papelera» y «eliminado» no se pueden decir igual: de la papelera se vuelve, y quien lea «en la papelera» irá a
+    buscarlo allí para restaurarlo. De lo descartado solo queda el nombre."""
+    from qillqasqa.servicios.papelera import solo_el_nombre
+
+    return {"id": f.documento_id, "tipo": f.tipo, "nombre_tipo": "", "serie": "", "numero": None, "origen": "",
+            "estado": "eliminado" if solo_el_nombre(f) else "papelera", "oculto": False,
+            "mostrado": f.etiqueta or "", "vigente": f.etiqueta or "", "corta": "", "asunto": f.asunto or "",
+            "destinatario": "", "institucion": "", "expediente": "", "encargado": ""}
 
 
 async def externos() -> list[dict]:

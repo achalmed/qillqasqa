@@ -14,9 +14,12 @@ Qillqasqa ya no lee las tablas de cuentas, personas ni instituciones: las pide p
   personas, la institución por su nombre, lo citable y las personas por su nombre; sin él, nada se reconoce (un
   documento es externo, no hay a quién citar ni con quién comparar); y los contactos con su organización y su lugar,
   para la matriz de seguimiento (sin ellos, la matriz no sabe a quién de cada organización se envió).
+- «redaccion.v1» (la aprovecha, 2026-12-07): de cada documento, si su aviso sigue en el grupo de Telegram, si lo tuvo
+  y se quitó, o si nunca salió (`copias_telegram`); sin ella, la bandeja no pinta esa marca (no dice «sin copia»).
 """
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 from tiqsi.modulo import Perezosa
@@ -24,6 +27,7 @@ from qillqasqa.servicios.personal import opcional
 
 identidad = Perezosa("identidad.v1")
 pegado = Perezosa("pegado.v1")
+log = logging.getLogger("qillqa.documentos")
 
 
 # --- las cuentas ------------------------------------------------------------------------------------------------
@@ -152,3 +156,38 @@ def obra(key: str) -> dict | None:
 def buscar_obras(q: str, limite: int) -> list[dict]:
     b = opcional("biblioteca.v1")
     return b.buscar_obras(q, limite) if b is not None else []
+
+
+# --- el chat: ¿el aviso de cada documento sigue en el grupo de Telegram? (2026-12-07) ----------------------------
+
+
+async def copias_telegram(entidades) -> dict[str, list[dict]] | None:
+    """{entidad: [copia]} de lo que el chat publicó en el grupo, en UNA sola lectura para toda la bandeja.
+
+    El 2026-12-07, en Telegram Desktop, la casilla de moderación «Delete all from …» borró TODOS los mensajes del bot
+    y nadie supo de qué documentos se había ido el aviso. Esto trae ese dato a la lista, como ya lo hace la Mesa de
+    Partes (`punku/puertos.py`). Cada copia: {mensaje_id, canal_id, tema, copia_id, enviado_en, quitado_en}.
+
+    `None` (no `{}`) cuando el chat no puede contestar: sin «redaccion.v1», sin esa operación todavía o si falla. La
+    lista lo distingue a propósito: `{}` significa «ninguno de estos salió al grupo», y `None`, «no se sabe», que se
+    pinta sin marca y sin hueco en la fila."""
+    claves = [str(e) for e in entidades or () if e]
+    if not claves:
+        return {}
+    try:
+        redaccion = opcional("redaccion.v1")
+    except Exception:  # noqa: BLE001 — sin anfitrión montado (una prueba, la ventana suelta): no se sabe, y ya
+        return None
+    if redaccion is None or not hasattr(redaccion, "copias_telegram"):
+        return None
+    try:
+        filas = await redaccion.copias_telegram(claves)
+    except Exception:  # noqa: BLE001 — la bandeja se abre igual, sin la marca
+        log.warning("El chat no respondió por las copias en el grupo de %s documentos.", len(claves), exc_info=True)
+        return None
+    salida: dict[str, list[dict]] = {c: [] for c in claves}
+    for fila in filas or ():
+        clave = str((fila or {}).get("entidad") or "")
+        if clave in salida:
+            salida[clave].append(dict(fila))
+    return salida
