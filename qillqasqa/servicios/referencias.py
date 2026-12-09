@@ -8,7 +8,9 @@ Tres piezas, todas sobre la tabla genérica `relaciones` (modelos.Relacion):
    tipo norma de los proyectos), documentos, proyectos de ley, semanas de representación,
    pedidos, personas, instituciones y obras de ZOTERO (servicios/zotero.py: la referencia
    y la cita las formatea Zotero; Calibre queda para los archivos). Los nodos `libro`
-   (calibre:N) de antes siguen valiendo, pero ya no se ofrecen. La puntuación es pura (`puntuar`, `interpretar`).
+   (calibre:N) de antes siguen valiendo, pero ya no se ofrecen. La puntuación es pura (`interpretar`, `medir`,
+   `puntuar`, `elegir_modo`, `por_parecido`); las formas en que puede estar escrito un término —su sigla, su nombre
+   entero, su sinónimo, su raíz— y el parecido entre dos palabras, en `servicios/busqueda.py` (2026-12-09).
 2. SINCRONIZAR al guardar: los nodos `referencia` del texto TipTap ({tipo, id, texto})
    se vuelven relaciones `fuente='editor'`; un nodo que desaparece borra la suya en el
    siguiente guardado; las manuales y las automáticas de otra fuente no se tocan
@@ -24,9 +26,14 @@ from __future__ import annotations
 
 import csv
 import re
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+
+# Lo que un término puede ser además de sí mismo (la sigla, el nombre entero, el sinónimo, la raíz) y el parecido
+# entre dos palabras viven en `busqueda.py`; `normalizar` se reexporta aquí, que es de donde todos la toman.
+from qillqasqa.servicios.busqueda import (  # noqa: F401 (`normalizar` y `formas_de` se reexportan)
+    RELLENO, UMBRAL_PARECIDO, empieza_palabra, formas_de, formas_que_decir, grupos_de, normalizar, parecido,
+)
 
 DATOS = Path(__file__).resolve().parent.parent / "catalogos"
 
@@ -87,18 +94,6 @@ def nodo_de(tipo: str, ident) -> str | None:
     if tipo not in ("norma",) and not ident.isdigit():
         return None
     return f"{pref}:{ident}"
-
-
-# --- texto comparable ---------------------------------------------------------------------
-
-
-def normalizar(texto: str) -> str:
-    """minúsculas, sin tildes ni signos; los números sin ceros a la izquierda («0095» → «95»)."""
-    t = unicodedata.normalize("NFKD", (texto or "").replace("º", "°")).encode("ascii", "ignore").decode().lower()
-    t = re.sub(r"[^a-z0-9]+", " ", t)
-    # «N°0095» y «SR02» se parten: letras y cifras pegadas son dos palabras.
-    t = re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", t)
-    return " ".join(str(int(p)) if p.isdigit() and len(p) < 12 else p for p in t.split())
 
 
 # --- normas -------------------------------------------------------------------------------
@@ -212,8 +207,8 @@ _DISPARADORES = (
     (re.compile(r"^(pedido|p)\b"), ("pedido",)),
     (re.compile(r"^(libro|obra|cita|articulo|zotero)\b"), ("zotero",)),
 )
-# Palabras del disparador que no deben exigirse en el resultado («Ley N° …»: el «n»).
-_RELLENO = {"n", "no", "nro", "numero", "de", "del", "la", "el", "los", "las"}
+# Palabras del disparador que no deben exigirse en el resultado («Ley N° …»: el «n»): las de `busqueda.RELLENO`.
+_RELLENO = RELLENO
 
 
 def interpretar(q: str) -> tuple[tuple[str, ...], list[str]]:
@@ -229,34 +224,97 @@ def interpretar(q: str) -> tuple[tuple[str, ...], list[str]]:
     return preferidos, palabras
 
 
-def puntuar(palabras: list[str], principal: str, secundario: str = "") -> int:
-    """0 si alguna palabra no está; si están todas, más puntos cuanto más «al principio» y
-    más exactas (un número completo vale más que un prefijo). Puro."""
-    if not palabras:
-        return 1
+def grupos_de_busqueda(palabras: list[str]) -> list[list[str]]:
+    """Lo que exige cada término buscado: sus formas equivalentes, de las que basta UNA (`busqueda.grupos_de`). Pura.
+    «minedu» → [['minedu', 'ministerio de educacion']]; «ministerio educacion» → un solo grupo, no dos exigencias."""
+    return grupos_de(palabras)
+
+
+def _puntos_de_forma(forma: str, a: str, b: str) -> int:
+    """Cuánto vale hallar UNA forma en el texto principal (`a`) o en el secundario (`b`); 0 si no está. Pura.
+
+    Se compara con el PRINCIPIO DE UNA PALABRA (2026-12-09, `busqueda.empieza_palabra`), nunca por fragmento: antes,
+    «mina» valía dentro de «determinación» y «agua» dentro de «paraguas», y esos son los resultados «que nada tienen
+    que ver» de los que se quejó Edison. La palabra entera vale más que el prefijo, y el nombre entero de una sigla
+    («ministerio de educacion») se busca tal cual, no palabra por palabra."""
+    if empieza_palabra(a, forma, entera=True):
+        return 30 if forma.isdigit() else 14
+    if empieza_palabra(a, forma):
+        return 10
+    if empieza_palabra(b, forma, entera=True):
+        return 8
+    if empieza_palabra(b, forma):
+        return 5
+    return 0
+
+
+def medir(grupos, principal: str, secundario: str = "") -> tuple[int, int]:
+    """(puntos, cuántos términos cumple) de un candidato. Pura.
+
+    De cada término basta UNA de sus formas (2026-12-09): la que escribió la persona vale todo y una equivalente suya
+    —la sigla, el nombre entero, el sinónimo, la raíz— vale dos tercios, para que ante dos candidatos gane el que dice
+    lo que se escribió. Más puntos cuanto más «al principio» y más exacto (un número completo vale más que un
+    prefijo). Quien exige TODOS los términos es `puntuar`; quien afloja mira `cumplidos`."""
+    if not grupos:
+        return 1, 0
     a = normalizar(principal)
     b = normalizar(secundario)
     tokens_a = a.split()
-    tokens_b = b.split()
     total = 0
-    for p in palabras:
-        if p in tokens_a:
-            total += 30 if p.isdigit() else 14
-        elif any(t.startswith(p) for t in tokens_a):
-            total += 10
-        elif p in tokens_b:
-            total += 8
-        elif any(t.startswith(p) for t in tokens_b):
-            total += 5
-        elif not p.isdigit() and len(p) >= 3 and (p in a or p in b):
-            # Dentro de una palabra («demarc» en «sindemarcacion»), solo para palabras: un
-            # número dentro de otro («9» en «39») no es coincidencia.
-            total += 2
-        else:
-            return 0
-    if tokens_a and tokens_a[0].startswith(palabras[0]):
+    cumplidos = 0
+    for grupo in grupos:
+        formas = formas_de(grupo)
+        suyo = 0
+        for i, forma in enumerate(formas):
+            puntos = _puntos_de_forma(forma, a, b)
+            suyo = max(suyo, puntos * 2 // 3 if i else puntos)
+        if suyo:
+            cumplidos += 1
+            total += suyo
+    if cumplidos and tokens_a and any(tokens_a[0].startswith(f) for f in formas_de(grupos[0])):
         total += 6
-    return total
+    return total, cumplidos
+
+
+def puntuar(grupos, principal: str, secundario: str = "") -> int:
+    """0 si algún término no está; si están todos, lo que vale el candidato (`medir`). Puro."""
+    puntos, cumplidos = medir(grupos, principal, secundario)
+    return puntos if cumplidos >= len(grupos) else 0
+
+
+def elegir_modo(candidatos: list[dict], exige: int) -> tuple[str, list[dict]]:
+    """Cuál de los tres intentos manda y qué queda de la lista (2026-12-09). Pura.
+
+    `exacta`: hay quien cumple los `exige` términos. `aproximada`: nadie los cumple todos, salen los que cumplen
+    alguno (ordenados después por cuántos). `parecida` con la lista vacía: nadie cumple nada, y queda intentar el
+    PARECIDO (`por_parecido`), que quien llama hace cuando ya reunió todos los candidatos que puede."""
+    if any(r["cumplidos"] >= exige for r in candidatos):
+        return "exacta", [r for r in candidatos if r["cumplidos"] >= exige]
+    flojos = [r for r in candidatos if r["cumplidos"]]
+    return ("aproximada", flojos) if flojos else ("parecida", [])
+
+
+def por_parecido(candidatos: list[dict], grupos) -> list[dict]:
+    """El TERCER intento (2026-12-09, Edison: se busca «Manrrique» y no sale nada): de todo lo que no cumplió ningún
+    término, lo que SE PARECE al menos a uno, con su puntaje rehecho según cuánto se parece. Puro.
+
+    Cada candidato trae su texto en `texto`, `etiqueta` y `detalle`; se comparan palabra por palabra
+    (`busqueda.parecido`). Un número mal escrito no se adivina: el parecido solo mira palabras."""
+    salida: list[dict] = []
+    for r in candidatos:
+        palabras = normalizar(f"{r['texto']} {r['etiqueta']} {r['detalle']}").split()
+        if not palabras:
+            continue
+        suma = 0.0
+        mejor = 0.0
+        for grupo in grupos:
+            cerca = max((parecido(f, palabras) for f in formas_de(grupo)), default=0.0)
+            suma += cerca
+            mejor = max(mejor, cerca)
+        if mejor >= UMBRAL_PARECIDO:
+            r["puntaje"] = int(suma * 20)
+            salida.append(r)
+    return salida
 
 
 PRIORIDAD_CONTEXTO = {
@@ -270,12 +328,14 @@ def ordenar_resultados(resultados: list[dict], preferidos: tuple[str, ...], cont
                        por_grupo: int = 6, tope: int = 30) -> list[dict]:
     """Orden de la lista del autocompletado. Puro.
 
-    Primero lo que pide lo escrito («Ley…» → normas); después, por puntaje, con una
+    Primero lo que pide lo escrito («Ley…» → normas); después, cuántos términos cumple
+    (2026-12-09: cuando ninguno los cumple todos, arriba el que más) y el puntaje, con una
     pequeña ventaja para lo que suele citarse en ese editor (`contexto`). Dentro de
     cada grupo, `por_grupo` como tope; los grupos quedan juntos, en el orden de su
     mejor resultado."""
     afines = PRIORIDAD_CONTEXTO.get(contexto, ())
-    clave = lambda r: (-(r["tipo"] in preferidos), -(r["puntaje"] + (8 if r["tipo"] in afines else 0)))  # noqa: E731
+    clave = lambda r: (-(r["tipo"] in preferidos), -r.get("cumplidos", 0),  # noqa: E731
+                       -(r["puntaje"] + (8 if r["tipo"] in afines else 0)))
     elegidos: list[dict] = []
     cuenta: dict[str, int] = {}
     for r in sorted(resultados, key=clave):

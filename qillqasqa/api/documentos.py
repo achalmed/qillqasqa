@@ -39,6 +39,7 @@ from qillqasqa.servicios import bitacora
 from qillqasqa.servicios import copias as svc_copias
 from qillqasqa.servicios import verificacion as svc_verif
 from qillqasqa.servicios import borradores, compilacion, eliminacion, envio, tramite, vigencia
+from qillqasqa.servicios import busqueda as bsq
 from qillqasqa.servicios import colab as svc_colab
 from qillqasqa.servicios import minimos
 from qillqasqa.servicios import personal as svc_personal
@@ -929,11 +930,17 @@ async def buscar_avanzado(
                         con_respuesta.add(lado)
 
     # Sin tildes ni mayúsculas en los dos lados (2026-11-13, Edison: «no encontraba los documentos de una
-    # persona»): «garcia» encuentra «García», «nahui» encuentra «Ñahui».
-    tokens = [t for t in _plano(q).split() if t]
+    # persona»): «garcia» encuentra «García», «nahui» encuentra «Ñahui». Y desde el 2026-12-09 cada término vale
+    # además por sus formas equivalentes —su sigla, su nombre entero, sus sinónimos, su raíz
+    # (`servicios/busqueda.py`)— y se compara con el PRINCIPIO de una palabra, no por fragmento.
+    terminos = [t for t in bsq.normalizar(q).split() if t]
+    # «de», «del», «la»… no estrechan nada y, sobre todo, partirían el nombre de una sigla: la clave de
+    # «ministerio de educacion» son sus palabras con peso. Se descartan mientras quede algo que buscar.
+    grupos = bsq.grupos_de([t for t in terminos if t not in bsq.RELLENO] or terminos)
     dest_kw = _plano(destinatario)
 
-    def coincide(d: Documento) -> bool:
+    def pasa_filtros(d: Documento) -> bool:
+        """Todo lo que no es el texto libre: tipo, estado, fechas, destinatario, firma y vínculo."""
         campos = d.campos or {}
         fecha = campos.get("fecha") or ""
         if tipo and d.tipo != tipo:
@@ -969,29 +976,68 @@ async def buscar_avanzado(
             return False
         if vinculo == "relacionado" and d.id not in con_relacion:
             return False
-        if tokens:
-            hay = " ".join(
-                [
-                    str(d.numero or ""),
-                    numero_mostrado(d),
-                    asunto_de(d.tipo, campos),
-                    campos.get("destinatario_nombre", ""),
-                    campos.get("destinatario_cargo", ""),
-                    campos.get("destinatario_institucion", ""),
-                    fecha,
-                    campos.get("lugar", ""),
-                    tipo_config(d.tipo)["nombre"],
-                    ETIQUETA_ESTADO.get(d.estado, d.estado),
-                    " ".join(_instituciones(d)),
-                    _texto_cuerpo(d.cuerpo),
-                ]
-            )
-            hay = _plano(hay)
-            if not all(tok in hay for tok in tokens):
-                return False
         return True
 
-    return await _enriquecer(sesion, [d for d in docs if coincide(d)], usuario)
+    candidatos = [d for d in docs if pasa_filtros(d)]
+    if not grupos:
+        return await _enriquecer(sesion, candidatos, usuario)
+
+    # LA CASCADA DE ÁMBITOS (2026-12-09), del más preciso al más amplio, y se para en el primero que da algo:
+    #   exacta      todos los términos en la FICHA (lo que alguien escribió para identificar el documento)
+    #   texto       todos, dejando que alguno lo diga solo el TEXTO del documento
+    #   aproximada  los que cada uno cumpla, con el que cumple más arriba
+    #   parecida    nada decía eso y esto se le parece («Manrrique» por «Manrique»)
+    # Es lo que más limpia el ruido: un documento que en su página 6 menciona «agua» no es un documento sobre el agua.
+    medidos: list[list] = []
+    for d in candidatos:
+        campos = d.campos or {}
+        fuerte, ficha = _fuerte_de(d, campos), _ficha_de(d, campos)
+        puntos, en_ficha, en_todo = bsq.medir_en_ambitos(grupos, fuerte, ficha, bsq.normalizar(_texto_cuerpo(d.cuerpo)))
+        medidos.append([d, puntos, en_ficha, en_todo, f"{fuerte} {ficha}"])
+    exige = len(grupos)
+    modo, elegidos = "exacta", [m for m in medidos if m[2] >= exige]
+    if not elegidos:
+        modo, elegidos = "texto", [m for m in medidos if m[3] >= exige]
+    if not elegidos:
+        modo, elegidos = "aproximada", [m for m in medidos if m[3]]
+    if not elegidos:
+        modo = "parecida"
+        for m in medidos:
+            mejor, suma = bsq.parecido_de_grupos(grupos, m[4])
+            if mejor >= bsq.UMBRAL_PARECIDO:
+                m[1] = int(suma * 10)
+                elegidos.append(m)
+    # Lo que más se acerca, primero; a igual puntaje, el que cumple más términos. El orden definitivo lo pone la
+    # bandeja, que ordena por «Lo más parecido a lo buscado» mientras hay algo escrito (web/src/ordenBandeja.ts).
+    elegidos.sort(key=lambda m: (-m[1], -m[3]))
+    filas = await _enriquecer(sesion, [m[0] for m in elegidos], usuario)
+    puntajes = {m[0].id: m[1] for m in elegidos}
+    tambien = bsq.formas_que_decir(grupos)
+    for fila in filas:
+        fila["modo"] = modo
+        fila["puntaje"] = puntajes.get(fila["id"], 0)
+        if tambien:
+            fila["tambien"] = tambien
+    return filas
+
+
+def _fuerte_de(d: Documento, campos: dict) -> str:
+    """Lo que IDENTIFICA a un documento, normalizado: su número, su asunto y a quién va (2026-12-09). Es el ámbito
+    donde una coincidencia vale de verdad, y por eso el que puntúa."""
+    return bsq.normalizar(" ".join([
+        str(d.numero or ""), numero_mostrado(d), asunto_de(d.tipo, campos),
+        campos.get("destinatario_nombre", ""), campos.get("destinatario_cargo", ""),
+        campos.get("destinatario_institucion", ""), " ".join(_instituciones(d)),
+    ]))
+
+
+def _ficha_de(d: Documento, campos: dict) -> str:
+    """El RESTO de lo que alguien escribió o revisó en la ficha, normalizado: su fecha, su lugar, su tipo y su
+    estado (2026-12-09). Lo fuerte no se repite aquí: `medir_en_ambitos` lo mira antes."""
+    return bsq.normalizar(" ".join([
+        str(campos.get("fecha") or ""), campos.get("lugar", ""),
+        tipo_config(d.tipo)["nombre"], ETIQUETA_ESTADO.get(d.estado, d.estado),
+    ]))
 
 
 async def _nuevo_borrador(sesion: AsyncSession, usuario: Usuario, cfg: dict, campos_extra: dict | None = None,

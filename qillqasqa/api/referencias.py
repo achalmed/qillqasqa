@@ -1,7 +1,9 @@
 """REFERENCIAS Y ASOCIACIONES AUTOMÁTICAS (2026-10-06).
 
 - `GET  /api/referencias/buscar?q=&contexto=` lo citable mientras se escribe (editor de
-  documentos, partes del proyecto de ley, textos del informe SR).
+  documentos, partes del proyecto de ley, textos del informe SR) y lo vinculable de una tarea o un evento de la
+  Agenda. Cada resultado dice además cómo se halló (`modo`: exacta, aproximada o parecida) y con qué otras formas se
+  buscó (`tambien`: «MINEDU» → «ministerio de educacion»); 2026-12-09, servicios/busqueda.py.
 - `GET  /api/referencias?origen=doc:12` las relaciones genéricas de algo.
 - `POST /api/referencias/texto` registra la cita insertada en un área de texto plano (los
   textos del informe SR); se depura sola al guardar la semana si el texto ya no aparece.

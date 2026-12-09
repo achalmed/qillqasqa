@@ -19,7 +19,7 @@ import Typography from '@mui/material/Typography'
 import CircularProgress from '@mui/material/CircularProgress'
 import type { ControlReferencias, EstadoConsulta } from '../extensiones/AutocompletarReferencias'
 import { api } from '@qillqa/tiqsi'
-import { EVENTO_REFERENCIAS, EVENTO_RELACIONES, agrupar, referenciasDe } from './qillqasqa/referencias'
+import { EVENTO_REFERENCIAS, EVENTO_RELACIONES, agrupar, notaDeBusqueda, referenciasDe, tonoDeBusqueda } from './qillqasqa/referencias'
 import type { DetalleReferencias, ResultadoReferencia } from './qillqasqa/referencias'
 
 const ANCHO = 400
@@ -70,6 +70,8 @@ export function ListaReferencias({
     lista.current?.querySelector(`[data-i="${indice}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [indice])
   const grupos = useMemo(() => agrupar(resultados), [resultados])
+  // Cómo le fue a lo buscado: si hubo que aflojar o buscar por parecido, se dice (2026-12-09).
+  const nota = notaDeBusqueda(resultados, estado.consulta)
   if (!resultados.length && !(cargando && estado.consulta.startsWith('@'))) return null
   const izquierda = Math.max(8, Math.min(estado.izquierda, window.innerWidth - ANCHO - 8))
   // Debajo de la línea; si no cabe, encima.
@@ -112,6 +114,9 @@ export function ListaReferencias({
           ))}
         </Box>
       ))}
+      {nota && (
+        <Typography sx={{ px: 1.5, pt: 0.5, fontSize: 11, color: tonoDeBusqueda(resultados) }}>{nota}</Typography>
+      )}
       <Typography sx={{ px: 1.5, pt: 0.5, fontSize: 11, color: 'text.disabled' }}>
         ↑↓ para moverse · Enter o Tab para elegir · Esc para cerrar
       </Typography>

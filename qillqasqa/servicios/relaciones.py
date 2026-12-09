@@ -20,6 +20,7 @@ from qillqasqa.servicios.personal import opcional
 from qillqasqa.modelos import Documento, PedidoSR, Proyecto, ProyectoFuente, Relacion, SemanaSR
 from tiqsi.puertos import Usuario
 from qillqasqa.servicios import referencias as ref
+from qillqasqa.servicios.busqueda import MINIMO_PARECIDO
 from qillqasqa.servicios.numeracion import numero_mostrado
 # Crear una relación es de la plataforma, dueña de la tabla («relaciones.v1»); se reexporta para quien la llama de aquí.
 from qillqasqa.servicios import relaciones_contrato
@@ -278,28 +279,47 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
                  usuario=None) -> list[dict]:
     """Lo citable que coincide con `q`, en grupos (normas, documentos, proyectos…). Cada
     resultado: {tipo, id, texto (lo que se inserta), etiqueta, detalle, grupo, puntaje,
-    nota (referencia de Zotero que va en nota al pie), url}. `contexto` ('documento', 'parte', 'informe') solo
-    cambia el orden de los grupos."""
+    nota (referencia de Zotero que va en nota al pie), url, modo, tambien}. `contexto`
+    ('documento', 'parte', 'informe') solo cambia el orden de los grupos.
+
+    Edison, 2026-12-09: «no encuentra lo que se está buscando; el usuario busca solo con
+    palabras clave, porque no se acuerda de muchos datos: busca con siglas, asunto, número
+    o nombre incompletos». Desde entonces cada término vale por sus FORMAS equivalentes
+    —su sigla, su nombre entero, su sinónimo, su raíz (`servicios/busqueda.py`)—, así que
+    «MINEDU» halla al Ministerio de Educación; y lo buscado se exige en TRES intentos, el
+    primero que deje algo: `exacta` (todos los términos), `aproximada` (los que cada uno
+    cumpla, el que más arriba) y `parecida` (algo que se le PAREZCA: «Manrrique» por
+    «Manrique»). Cada resultado dice en `modo` cuál de los tres lo halló y en `tambien` con
+    qué otras formas se buscó, para que la lista lo cuente en una línea."""
     preferidos, palabras = ref.interpretar(q)
     # Las palabras del disparador («ley», «oficio») ayudan a ordenar, no a filtrar: un
     # documento se llama «Oficio N° 0095…» y la norma «Ley N° 27795, Ley de…».
     resultados: list[dict] = []
 
-    def poner(tipo: str, ident, texto: str, etiqueta: str, detalle: str, puntos: int, **extra) -> None:
-        if puntos <= 0:
-            return
-        bono = 25 if tipo in preferidos else 0
-        # Coinciden también las palabras del disparador («Informe SR-02» → la semana cuyo
-        # texto dice «Informe … SR-02»): es lo que se quiso decir.
-        if filtrar != palabras and ref.puntuar(palabras, f"{texto} {etiqueta} {detalle}") > 0:
-            bono += 12
+    def poner(tipo: str, ident, texto: str, etiqueta: str, detalle: str, medida: tuple[int, int], **extra) -> None:
+        """Un candidato con lo que vale y cuántos términos cumple. El que no cumple ninguno se guarda igual, sin
+        bonificaciones: es la cantera del tercer intento y se descarta en cuanto otro cumpla algo."""
+        puntos, cumplidos = medida
+        if cumplidos or not grupos:
+            puntos += 25 if tipo in preferidos else 0
+            # Coinciden también las palabras del disparador («Informe SR-02» → la semana cuyo
+            # texto dice «Informe … SR-02»): es lo que se quiso decir.
+            if filtrar != palabras and ref.puntuar(con_disparador, f"{texto} {etiqueta} {detalle}") > 0:
+                puntos += 12
         resultados.append({"tipo": tipo, "id": str(ident), "texto": texto, "etiqueta": etiqueta, "detalle": detalle,
-                           "grupo": ref.GRUPO[tipo], "puntaje": puntos + bono, **extra})
+                           "grupo": ref.GRUPO[tipo], "puntaje": puntos, "cumplidos": cumplidos, **extra})
 
     filtrar = [p for p in palabras if p not in ("ley", "decreto", "supremo", "oficio", "informe", "pl", "proyecto", "pedido", "semana", "sr", "isr", "d", "s",
                                           "obra", "cita", "articulo", "zotero", "libro")]
     filtrar = filtrar or palabras
+    # Lo que exige cada término, con todas las formas en que puede estar escrito (2026-12-09).
+    grupos = ref.grupos_de_busqueda(filtrar)
+    con_disparador = ref.grupos_de_busqueda(palabras)
+    exige = len(grupos)
     solo = set(preferidos) if preferidos and filtrar != palabras else set()
+
+    def mide(principal: str, secundario: str = "") -> tuple[int, int]:
+        return ref.medir(grupos, principal, secundario)
 
     def quiere(tipo: str) -> bool:
         return not solo or tipo in solo
@@ -313,8 +333,8 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
                 normas[n["clave"]] = n
         for n in normas.values():
             texto = ref.texto_norma(n)
-            puntos = ref.puntuar(filtrar, f"{n['tipo']} {n['numero']} {n['titulo']}", n.get("fuente", ""))
-            poner("norma", n["clave"], texto, texto, n.get("fuente", ""), puntos, url=n.get("url", ""))
+            poner("norma", n["clave"], texto, texto, n.get("fuente", ""),
+                  mide(f"{n['tipo']} {n['numero']} {n['titulo']}", n.get("fuente", "")), url=n.get("url", ""))
 
     # Documentos (numerados o borradores), sin los ocultos salvo para el administrador.
     if quiere("documento"):
@@ -327,10 +347,10 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
                 continue
             numero = numero_mostrado(d) if d.numero is not None or d.origen != "qillqa" else f"{tipo_config(d.tipo)['nombre']} (borrador)"
             asunto = asunto_de(d.tipo, d.campos) or ""
-            puntos = ref.puntuar(filtrar, numero, asunto)
+            medida = mide(numero, asunto)
             if d.numero is None and d.origen == "qillqa":
-                puntos = puntos // 2  # un borrador sin número rara vez se cita
-            poner("documento", d.id, numero, numero, asunto[:160], puntos, estado=d.estado, doc_tipo=d.tipo)
+                medida = (medida[0] // 2, medida[1])  # un borrador sin número rara vez se cita
+            poner("documento", d.id, numero, numero, asunto[:160], medida, estado=d.estado, doc_tipo=d.tipo)
 
     # Documentos RECIBIDOS (bandeja de entrada, 2026-10-06): se ofrecen junto con los
     # documentos («Oficio 456» busca en los dos). Citarlos en la Referencia de un oficio lo
@@ -341,15 +361,14 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
         for e in await recibidos.citables(2000):
             cita = e["cita"]
             detalle = " · ".join(x for x in (e["remitente"], (e["asunto"] or "")[:120]) if x)
-            puntos = ref.puntuar(filtrar, f"{cita} {e['std_numero']}", f"{e['remitente']} {e['asunto']}")
-            poner("entrada", e["id"], cita, cita, detalle, puntos, estado=e["estado"])
+            poner("entrada", e["id"], cita, cita, detalle,
+                  mide(f"{cita} {e['std_numero']}", f"{e['remitente']} {e['asunto']}"), estado=e["estado"])
 
     if quiere("proyecto"):
         for p in (await sesion.execute(select(Proyecto).where(Proyecto.eliminado_en.is_(None)))).scalars().all():
-            puntos = ref.puntuar(filtrar, f"{p.codigo} {p.titulo}")
             # En el texto, el código (el título es largo y va en el detalle de la lista).
             texto = f"Proyecto de Ley {p.codigo}" if p.codigo else p.titulo
-            poner("proyecto", p.id, texto, p.codigo or "Proyecto", p.titulo[:160], puntos)
+            poner("proyecto", p.id, texto, p.codigo or "Proyecto", p.titulo[:160], mide(f"{p.codigo} {p.titulo}"))
 
     if quiere("semana") or quiere("pedido"):
         semanas = {s.id: s for s in (await sesion.execute(select(SemanaSR))).scalars().all()}
@@ -359,35 +378,49 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
             cuando = ref.periodo_texto(str(periodo.get("inicio") or ""), str(periodo.get("fin") or ""))
             tema = str(exp.get("tema") or s.carpeta.split("_", 2)[-1].replace("-", " "))
             texto = f"Informe de la Semana de Representación {s.codigo}" + (f" ({cuando})" if cuando else "")
-            puntos = ref.puntuar(filtrar, f"{s.codigo} ISR {s.numero} semana de representacion {cuando}", tema)
             if quiere("semana"):
-                poner("semana", s.id, texto, f"{s.codigo} · {cuando}".strip(" ·"), tema[:160], puntos)
+                poner("semana", s.id, texto, f"{s.codigo} · {cuando}".strip(" ·"), tema[:160],
+                      mide(f"{s.codigo} ISR {s.numero} semana de representacion {cuando}", tema))
         if quiere("pedido"):
             for pe in (await sesion.execute(select(PedidoSR))).scalars().all():
                 s = semanas.get(pe.semana_id)
                 pedido = str((pe.datos or {}).get("pedido") or "")
                 codigo_sr = s.codigo if s else ""
-                puntos = ref.puntuar(filtrar, f"{pe.codigo} {codigo_sr}", pedido)
-                poner("pedido", pe.id, f"pedido {pe.codigo} de la {codigo_sr}".strip(), f"{pe.codigo} · {codigo_sr}", pedido[:160], puntos)
+                poner("pedido", pe.id, f"pedido {pe.codigo} de la {codigo_sr}".strip(), f"{pe.codigo} · {codigo_sr}",
+                      pedido[:160], mide(f"{pe.codigo} {codigo_sr}", pedido))
 
-    # Directorio: se filtra en SQL por la palabra más larga (sin tildes) y se puntúa aquí.
-    larga = max(filtrar, key=len) if filtrar else ""
-    if len(larga) >= 3 and not solo:
+    # Directorio: lo filtra en SQL el anfitrión, por una palabra y sin tildes; aquí se puntúa. Se le pregunta por el
+    # término más largo y por sus formas equivalentes (2026-12-09), para que «MINEDU» traiga al Ministerio de
+    # Educación aunque esté registrado con su nombre entero.
+    puestos: set[tuple[str, int]] = set()
+
+    async def directorio(claves: list[str]) -> None:
         from types import SimpleNamespace
 
         from qillqasqa import puertos
 
         # El directorio es de la plataforma: por «directorio.v1» (Qillqasqa Q4c), con el mismo filtro.
-        hallado = await puertos.buscar(larga, 200)
-        insts = {i["id"]: SimpleNamespace(**i) for i in hallado["instituciones"]}
+        insts: dict[int, object] = {}
+        personas: dict[int, object] = {}
+        for clave in claves:
+            hallado = await puertos.buscar(clave, 200)
+            for i in hallado["instituciones"]:
+                insts.setdefault(i["id"], SimpleNamespace(**i))
+            for p in hallado["personas"]:
+                personas.setdefault(p["id"], SimpleNamespace(**p))
         for i in insts.values():
-            puntos = ref.puntuar(filtrar, f"{i.siglas or ''} {i.nombre}")
-            poner("institucion", i.id, i.nombre, i.siglas or i.nombre, i.nombre if i.siglas else (i.tipo or ""), puntos)
-        personas = [SimpleNamespace(**p) for p in hallado["personas"]]
-        faltan = {p.institucion_id for p in personas if p.institucion_id and p.institucion_id not in insts}
+            if ("institucion", i.id) in puestos:
+                continue
+            puestos.add(("institucion", i.id))
+            poner("institucion", i.id, i.nombre, i.siglas or i.nombre, i.nombre if i.siglas else (i.tipo or ""),
+                  mide(f"{i.siglas or ''} {i.nombre}"))
+        faltan = {p.institucion_id for p in personas.values() if p.institucion_id and p.institucion_id not in insts}
         if faltan:
             insts.update(await puertos.instituciones_por_id(faltan))
-        for p in personas:
+        for p in personas.values():
+            if ("persona", p.id) in puestos:
+                continue
+            puestos.add(("persona", p.id))
             inst = insts.get(p.institucion_id) if p.institucion_id else None
             # El cargo en la institución o, sin él, el de la organización con su sigla (Qillqa, 2026-10-27: dos cargos).
             org_cargo = getattr(p, "organizacion_cargo", "") or ""
@@ -396,7 +429,11 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
                 detalle = ", ".join(x for x in (p.cargo, inst.siglas or inst.nombre if inst else "") if x)
             else:
                 detalle = ", ".join(x for x in (org_cargo, org) if x)
-            poner("persona", p.id, p.nombre, p.nombre, detalle, ref.puntuar(filtrar, p.nombre, detalle))
+            poner("persona", p.id, p.nombre, p.nombre, detalle, mide(p.nombre, detalle))
+
+    mas_largo = max(grupos, key=lambda g: len(g[0])) if grupos else None
+    if mas_largo and not solo:
+        await directorio([f for f in ref.formas_de(mas_largo) if len(f) >= 3][:3])
 
     # Obras de Zotero: se inserta SU cita en el texto («(Cotler, 1978)») y su referencia va en
     # nota al pie, ambas formateadas por Zotero (servicios/zotero.py). Calibre ya no da citas.
@@ -404,12 +441,34 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
         for b in await _obras_zotero(" ".join(filtrar), por_grupo):
             autores = "; ".join(b.get("autores") or [])
             detalle = " · ".join(x for x in (autores, str(b.get("anio") or ""), b.get("citekey") and f"@{b['citekey']}") if x)
+            puntos, cumplidos = mide(b.get("titulo", ""), autores)
+            # Lo que Zotero halló ya coincide con lo buscado aunque su título no repita las palabras (busca también en
+            # el resumen y en las etiquetas): cuenta como cumplido, o caería al montón del parecido.
             poner("zotero", b.get("zotero_key"), b.get("cita_corta") or b.get("titulo", ""), b.get("titulo", ""),
-                  detalle, 5 + ref.puntuar(filtrar, b.get("titulo", ""), autores),
+                  detalle, (puntos + 5, cumplidos or exige),
                   nota=b.get("cita", ""), citekey=b.get("citekey", ""), calibre_id=b.get("calibre_id"),
                   formateado_por=b.get("formateado_por", ""))
 
-    return ref.ordenar_resultados(resultados, preferidos, contexto, por_grupo)
+    # Cuál de los tres intentos manda: el primero que deje algo (2026-12-09).
+    modo, elegidos = ref.elegir_modo(resultados, exige)
+    if modo == "parecida":
+        # Para parecerse hay que estar en la lista: al directorio se le piden los que EMPIEZAN como lo buscado
+        # («manr…»), porque su filtro es literal y «Manrrique» no trae a nadie.
+        if mas_largo and not solo:
+            await directorio([f[:4] for f in ref.formas_de(mas_largo) if len(f) >= MINIMO_PARECIDO][:2])
+        elegidos = ref.por_parecido(resultados, grupos)
+
+    elegidos = ref.ordenar_resultados(elegidos, preferidos, contexto, por_grupo)
+    # Con qué otras formas se buscó cada término («MINEDU» → «ministerio de educacion»): las que no escribió la
+    # persona y le dicen algo, no la raíz, que es un cabo de la suya («puelles» → «puell»). Van en cada resultado, que
+    # es lo único que este endpoint devuelve desde siempre.
+    tambien = ref.formas_que_decir(grupos)
+    for r in elegidos:
+        r.pop("cumplidos", None)
+        r["modo"] = modo
+        if tambien:
+            r["tambien"] = tambien
+    return elegidos
 
 
 # --- el informe SR de un oficio de presentación -------------------------------------------

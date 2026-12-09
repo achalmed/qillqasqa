@@ -111,6 +111,8 @@ import { FiltroEtiquetas, MarcasEtiquetas } from '../componentes/Etiquetas'
 import { autosDisponibles, pasaEtiquetas, type ElegidaFiltro, type EtiquetaAuto } from '../etiquetas'
 import { claveDia, conSeparadores, etiquetaDia, seccionBandeja, TITULO_SECCION } from '../diasBandeja'
 import { coincideBusqueda, DESDE_BANDEJA, guardarLista, ordenar } from '../ordenBandeja'
+import { avisaLaBusqueda, notaDeBusqueda } from '../ordenBandeja'
+import type { ModoBandeja, Orden } from '../ordenBandeja'
 import RestoreFromTrashOutlinedIcon from '@mui/icons-material/RestoreFromTrashOutlined'
 
 interface Recepcion {
@@ -123,6 +125,11 @@ const textoPiezas = (p: Set<Pieza>) =>
   [...p].map((k) => ({ pdf: 'PDF', firmado: 'firmados', cargos: 'cargos', expediente: 'expedientes' }[k])).join(' + ')
 
 interface ResumenDocumento {
+  /** Con cuál de los cuatro ámbitos halló el servidor esta fila, cuánto se acerca y con qué otras formas buscó
+   *  (2026-12-09): solo las trae la búsqueda avanzada. */
+  modo?: ModoBandeja
+  puntaje?: number
+  tambien?: string[]
   id: number
   tipo: string
   tipo_nombre: string
@@ -443,7 +450,7 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
  * `GET /api/documentos/mis-borradores`), sin las etapas ni las otras vistas, y con quién ve cada uno a la mano.
  */
 /** Los nombres del orden de la bandeja, para el botón y su menú. */
-const NOMBRE_ORDEN = { reciente: 'Fecha de cambio', numero: 'N.° de documento', tipo: 'Tipo de documento' } as const
+const NOMBRE_ORDEN = { relevancia: 'Lo más parecido a lo buscado', reciente: 'Fecha de cambio', numero: 'N.° de documento', tipo: 'Tipo de documento' } as const
 
 /** Las formas de ver la bandeja: valor, nombre, icono y qué muestra. */
 const VISTAS_BANDEJA = [
@@ -722,7 +729,20 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   const panelAvanzado = consulta.get('avanzada') === '1'
   const alternarPanelAvanzado = () => cambiarConsulta({ avanzada: panelAvanzado ? null : '1' })
 
-  const cambiarOrden = (v: 'reciente' | 'numero' | 'tipo') => {
+  // Mientras se busca, el orden es otro y no se recuerda: «Lo más parecido a lo buscado» (2026-12-09). Si se
+  // guardara, la bandeja en reposo quedaría ordenada por un puntaje que ya no existe.
+  const [ordenBuscando, setOrdenBuscando] = useState<Orden>('relevancia')
+  const hayTexto = filtro.trim() !== ''
+  const ordenVivo: Orden = hayTexto ? ordenBuscando : orden
+  useEffect(() => {
+    if (!hayTexto) setOrdenBuscando('relevancia')
+  }, [hayTexto])
+  const cambiarOrden = (v: Orden) => {
+    if (hayTexto) {
+      setOrdenBuscando(v)
+      return
+    }
+    if (v === 'relevancia') return   // sin nada escrito no hay a qué parecerse
     setOrden(v)
     guardarSS('orden2', v)
     localStorage.setItem('qillqa_orden2', v)
@@ -1114,8 +1134,8 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
       return coincideBusqueda(d, t, ETIQUETA_ESTADO[d.estado] ?? d.estado)
     })
     // Borradores primero, ocultos y archivados al final: ordenBandeja.ts (la ficha recorre el mismo orden).
-    return ordenar(filtrados, orden, ordenDir)
-  }, [busqueda, documentos, filtro, filtroEstado, filtroTipo, filtrosCol, orden, ordenDir, soloMios, filtroEtiquetas, area])
+    return ordenar(filtrados, ordenVivo, ordenDir)
+  }, [busqueda, documentos, filtro, filtroEstado, filtroTipo, filtrosCol, ordenVivo, ordenDir, soloMios, filtroEtiquetas, area])
   // Lo que se ve, en su orden, para el ‹ › de la ficha (sin esperar a cargar: una lista vacía no pisa la anterior).
   useEffect(() => {
     if (estado === 'ok') guardarLista(visibles.map((d) => d.id), sessionStorage)
@@ -1141,7 +1161,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
       return
     }
     setPagina(0)
-  }, [filtro, filtroEstado, filtroTipo, orden, ordenDir, busqueda])
+  }, [filtro, filtroEstado, filtroTipo, ordenVivo, ordenDir, busqueda])
 
   // Su lugar en la lista que se ve (1, 2, 3…): la columna «N.º» de «Mi área».
   const posicion = useMemo(() => new Map(visibles.map((d, i) => [d.id, i + 1])), [visibles])
@@ -2295,10 +2315,18 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
             {/* El plazo que apremia, en la misma fila (2026-10-26, Edison: «sutil, en las filas existentes»): «Venció hace
                 N días hábiles · Reiterar» o «Vence en N días hábiles», bajo el asunto, donde se lee. */}
             <AvisoPlazo plazo={doc.plazo} atendido={doc.atendido} alReiterar={esEquipo ? () => reiterarDoc(doc) : undefined} />
+            {/* La marca de Telegram ABRE la línea, en un hueco de ancho fijo (2026-12-08, Edison: «alinear
+                verticalmente»): iba detrás de las etiquetas y cada fila la ponía en otro sitio —según midiera «CD» o
+                «MINEDU»—, así que los aviones bailaban de fila en fila. Delante y con su ancho reservado, caen todos
+                en la misma vertical, se lean o no etiquetas en esa fila. */}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-              <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} />
-              {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07): punto, aro o rayita, y el detalle al pasar. */}
-              <MarcaCopiaTelegram copias={doc.copias_telegram} fecha={fechaDeCopia} />
+              {doc.copias_telegram !== undefined && (
+                <Box sx={{ width: 14, flex: '0 0 auto', display: 'flex', justifyContent: 'center' }}>
+                  {/* ¿Su aviso sigue en el grupo de Telegram? (2026-12-07): punto, aro o rayita, y el detalle al pasar. */}
+                  <MarcaCopiaTelegram copias={doc.copias_telegram} fecha={fechaDeCopia} />
+                </Box>
+              )}
+              <MarcasEtiquetas ids={doc.etiquetas} autos={enBandeja(doc.etiquetas_auto)} sx={{ mt: 0 }} />
             </Box>
           </TableCell>
         )}
@@ -2572,15 +2600,18 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         startIcon={<SwapVertIcon sx={{ transform: ordenDir === 'desc' ? 'scaleY(-1)' : 'none' }} />}
         endIcon={<ArrowDropDownIcon />}
         onClick={(e) => setMenuOrden(e.currentTarget)}
-        aria-label={`Ordenar: ${NOMBRE_ORDEN[orden]}, ${ordenDir === 'asc' ? 'ascendente' : 'descendente'}`}
+        aria-label={`Ordenar: ${NOMBRE_ORDEN[ordenVivo]}, ${ordenDir === 'asc' ? 'ascendente' : 'descendente'}`}
         sx={{ flexShrink: 0, whiteSpace: 'nowrap', justifyContent: 'flex-start' }}
       >
-        {NOMBRE_ORDEN[orden]}
+        {NOMBRE_ORDEN[ordenVivo]}
       </Button>
       <Menu anchorEl={menuOrden} open={menuOrden !== null} onClose={() => setMenuOrden(null)}>
-        {(Object.keys(NOMBRE_ORDEN) as (keyof typeof NOMBRE_ORDEN)[]).map((k) => (
-          <MenuItem key={k} selected={orden === k} onClick={() => { cambiarOrden(k); setMenuOrden(null) }}>{NOMBRE_ORDEN[k]}</MenuItem>
-        ))}
+        {(Object.keys(NOMBRE_ORDEN) as (keyof typeof NOMBRE_ORDEN)[])
+          // «Lo más parecido a lo buscado» solo se ofrece mientras hay algo escrito.
+          .filter((k) => k !== 'relevancia' || hayTexto)
+          .map((k) => (
+            <MenuItem key={k} selected={ordenVivo === k} onClick={() => { cambiarOrden(k); setMenuOrden(null) }}>{NOMBRE_ORDEN[k]}</MenuItem>
+          ))}
         <Divider />
         {(['desc', 'asc'] as const).map((d) => (
           <MenuItem key={d} selected={ordenDir === d} onClick={() => { if (ordenDir !== d) alternarDir(); setMenuOrden(null) }}>
@@ -3042,6 +3073,11 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
                 ? 'Buscando…'
                 : `Búsqueda avanzada: ${busqueda?.length ?? 0} resultado(s)`}
             </Typography>
+            {!buscando && notaDeBusqueda(busqueda ?? [], filtro) && (
+              <Typography variant="body2" color={avisaLaBusqueda(busqueda ?? []) ? 'warning.main' : 'text.secondary'}>
+                {notaDeBusqueda(busqueda ?? [], filtro)}
+              </Typography>
+            )}
             <Button size="small" onClick={limpiarBusqueda}>
               Limpiar
             </Button>

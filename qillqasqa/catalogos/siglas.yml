@@ -1,0 +1,137 @@
+# qillqasqa/catalogos/siglas.yml — las SIGLAS y las palabras equivalentes del buscador de referencias
+# (2026-12-09; `qillqasqa/servicios/busqueda.py`, lo que llena «Vinculada a» y el autocompletado de citas del editor).
+#
+# Edison, 2026-12-09: «no encuentra lo que se está buscando; el usuario busca solo con palabras clave, porque no se
+# acuerda de muchos datos: busca con siglas, asunto, número o nombre incompletos y no logra ubicar el documento». Una
+# institución está registrada como «Ministerio de Educación» y quien busca escribe «MINEDU»: sin esta tabla no se
+# encuentran nunca.
+#
+# Aquí, y solo aquí, se declara:
+#   - `siglas`: sigla → nombre completo. Buscar la sigla halla también el nombre, y buscar el nombre (sus palabras
+#     seguidas, en ese orden) halla también la sigla y cuenta como UNA exigencia, no como tres palabras sueltas.
+#   - `equivalencias`: grupos de palabras que al buscar valen lo mismo; cualquiera de ellas halla a las demás.
+# Todo en minúsculas, sin tildes y sin las palabras de relleno que el buscador descarta («de», «del», «la»), como deja
+# el texto `qillqasqa/servicios/busqueda.py::normalizar`.
+#
+# Nada de aquí es de la entidad: son entidades públicas del Estado peruano (CLAUDE.md, «Nada de la entidad»). Una sigla
+# nueva es una línea más en este archivo. Lo comprueba tests/test_referencias_busqueda.py.
+version: 1
+
+siglas:
+  # --- ministerios ----------------------------------------------------------------------------------------------
+  pcm: presidencia del consejo de ministros
+  minedu: ministerio de educacion
+  minsa: ministerio de salud
+  mef: ministerio de economia y finanzas
+  mtc: ministerio de transportes y comunicaciones
+  midis: ministerio de desarrollo e inclusion social
+  midagri: ministerio de desarrollo agrario y riego
+  minagri: ministerio de agricultura
+  minam: ministerio del ambiente
+  minem: ministerio de energia y minas
+  mincetur: ministerio de comercio exterior y turismo
+  mincul: ministerio de cultura
+  minjusdh: ministerio de justicia y derechos humanos
+  minjus: ministerio de justicia
+  mimp: ministerio de la mujer y poblaciones vulnerables
+  mtpe: ministerio de trabajo y promocion del empleo
+  mvcs: ministerio de vivienda construccion y saneamiento
+  produce: ministerio de la produccion
+  mininter: ministerio del interior
+  mindef: ministerio de defensa
+  rree: ministerio de relaciones exteriores
+
+  # --- organismos y entidades ----------------------------------------------------------------------------------
+  cgr: contraloria general de la republica
+  jne: jurado nacional de elecciones
+  onpe: oficina nacional de procesos electorales
+  reniec: registro nacional de identificacion y estado civil
+  sunat: superintendencia nacional de aduanas y de administracion tributaria
+  sunarp: superintendencia nacional de los registros publicos
+  sunedu: superintendencia nacional de educacion superior universitaria
+  sunass: superintendencia nacional de servicios de saneamiento
+  susalud: superintendencia nacional de salud
+  indecopi: instituto nacional de defensa de la competencia
+  indeci: instituto nacional de defensa civil
+  inei: instituto nacional de estadistica e informatica
+  oefa: organismo de evaluacion y fiscalizacion ambiental
+  osce: organismo supervisor de las contrataciones del estado
+  osiptel: organismo supervisor de inversion privada en telecomunicaciones
+  osinergmin: organismo supervisor de la inversion en energia y mineria
+  ana: autoridad nacional del agua
+  senasa: servicio nacional de sanidad agraria
+  senamhi: servicio nacional de meteorologia e hidrologia
+  sernanp: servicio nacional de areas naturales protegidas
+  servir: autoridad nacional del servicio civil
+  essalud: seguro social de salud
+  sis: seguro integral de salud
+  pnp: policia nacional del peru
+  mpu: ministerio publico
+  pj: poder judicial
+  tc: tribunal constitucional
+  jnj: junta nacional de justicia
+  cofopri: organismo de formalizacion de la propiedad informal
+  provias: proyecto especial de infraestructura de transporte
+  otass: organismo tecnico de la administracion de los servicios de saneamiento
+  agrorural: programa de desarrollo productivo agrario rural
+  pronied: programa nacional de infraestructura educativa
+  pronabec: programa nacional de becas y credito educativo
+  foncodes: fondo de cooperacion para el desarrollo social
+  qaliwarma: programa nacional de alimentacion escolar
+  cunamas: programa nacional cuna mas
+  devida: comision nacional para el desarrollo y vida sin drogas
+  ugel: unidad de gestion educativa local
+  dre: direccion regional de educacion
+  diresa: direccion regional de salud
+  dirandro: direccion antidrogas
+  gore: gobierno regional
+  mdp: municipalidad distrital
+  mpp: municipalidad provincial
+  unsch: universidad nacional de san cristobal de huamanga
+  unmsm: universidad nacional mayor de san marcos
+  uni: universidad nacional de ingenieria
+  unalm: universidad nacional agraria la molina
+
+  # --- lo que se redacta y se cita (público, nada del cliente) ---------------------------------------------------
+  pl: proyecto de ley
+  sr: semana de representacion
+  isr: informe de la semana de representacion
+  ds: decreto supremo
+  du: decreto de urgencia
+  dleg: decreto legislativo
+  rm: resolucion ministerial
+  rs: resolucion suprema
+  tuo: texto unico ordenado
+  tupa: texto unico de procedimientos administrativos
+  std: sistema de tramite documentario
+  mpv: mesa de partes virtual
+  pip: proyecto de inversion publica
+  cui: codigo unico de inversiones
+  pia: presupuesto institucional de apertura
+  pim: presupuesto institucional modificado
+  poi: plan operativo institucional
+  fut: formulario unico de tramite
+  ruc: registro unico de contribuyentes
+  dni: documento nacional de identidad
+  jass: junta administradora de servicios de saneamiento
+  apafa: asociacion de padres de familia
+  codisec: comite distrital de seguridad ciudadana
+  coresec: comite regional de seguridad ciudadana
+  aahh: asentamiento humano
+  cc: comunidad campesina
+  ong: organizacion no gubernamental
+
+# Palabras que al buscar valen lo mismo: escribir cualquiera halla a todas. Solo sinónimos de verdad, y ninguno que
+# esté DENTRO de otro (buscar «municipalidad» ya halla «municipalidades»): lo que sobra aquí ensucia toda la lista.
+equivalencias:
+  - [municipalidad, municipio, muni]
+  - [colegio, institucion educativa]
+  - [posta, centro de salud, puesto de salud]
+  - [carretera, trocha, camino vecinal]
+  - [pedido, solicitud]
+  - [queja, reclamo]
+  - [presupuesto, partida presupuestal]
+  - [agua potable, saneamiento]
+  - [dictamen, opinion]
+  # «mina» y «minería» no se alcanzan por prefijo (min-a / min-e) y el despacho las usa por igual.
+  - [mina, mineria, minero]

@@ -6,7 +6,13 @@
 // esa lista; abierta por un enlace directo, recorre la bandeja por omisión: sin filtros y con el orden de largo plazo.
 // Puro (sin React ni navegador, salvo el almacén que se le pase): lo prueba web/pruebas/ordenBandeja.test.ts.
 
-export type Orden = 'reciente' | 'numero' | 'tipo'
+/**
+ * «relevancia» (2026-12-09) es lo más parecido a lo buscado, con el puntaje que calculó el servidor
+ * (`GET /api/documentos/buscar-avanzado`). Es el orden de partida mientras hay algo escrito en el buscador y solo
+ * se ofrece entonces: con el orden de siempre —por número— la bandeja tiraba a la basura ese puntaje y volvía a
+ * poner arriba lo más nuevo, que es justo lo que Edison ve como «no encuentra lo que busco».
+ */
+export type Orden = 'reciente' | 'numero' | 'tipo' | 'relevancia'
 export type Direccion = 'asc' | 'desc'
 
 /** Lo que el orden mira de cada fila (ResumenDocumento lo trae). */
@@ -19,6 +25,8 @@ export interface Ordenable {
   actualizado_en: string
   estado: string
   oculto: boolean
+  /** Cuánto se acerca a lo buscado; solo lo traen las filas de la búsqueda avanzada. */
+  puntaje?: number
 }
 
 /** Ordena la bandeja. La dirección invierte el COMPARADOR, no la lista: así los borradores (sin número) van SIEMPRE
@@ -33,6 +41,9 @@ export function ordenar<T extends Ordenable>(filas: readonly T[], orden: Orden, 
   const porNumero = (a: T, b: T) =>
     signo * ((a.numero ?? 0) - (b.numero ?? 0)) || (b.fecha ?? '').localeCompare(a.fecha ?? '') || a.tipo.localeCompare(b.tipo)
   const comparadores: Record<Orden, (a: T, b: T) => number> = {
+    // La dirección no invierte la relevancia: lo que más se acerca va siempre primero. A igual puntaje, lo de
+    // siempre (los borradores arriba, después por número).
+    relevancia: (a, b) => (b.puntaje ?? 0) - (a.puntaje ?? 0) || sinNumero(a, b) || porNumero(a, b),
     // Por fecha de cambio, «Descendente» es del más reciente al más antiguo (2026-10-28: salía al revés).
     reciente: (a, b) => signo * a.actualizado_en.localeCompare(b.actualizado_en),
     numero: (a, b) => sinNumero(a, b) || porNumero(a, b),
@@ -132,3 +143,32 @@ export function citadosEn<T extends { numero: number | null; tipo_nombre: string
   }
   return [...vistos]
 }
+
+/**
+ * CÓMO LE FUE A LO BUSCADO en la bandeja (2026-12-09, Edison: salían «documentos que nada tienen que ver»). El
+ * servidor (`GET /api/documentos/buscar-avanzado`) dice en cada fila con cuál de los cuatro ámbitos halló —la ficha,
+ * el texto del documento, lo que cada uno cumpla o el parecido— y con qué otras formas buscó. Aquí solo se redacta.
+ */
+export type ModoBandeja = 'exacta' | 'texto' | 'aproximada' | 'parecida'
+
+/** Lo que una fila cuenta de la búsqueda; falta cuando no se buscó o el servidor es viejo. */
+export interface ConBusqueda {
+  modo?: ModoBandeja
+  tambien?: string[]
+}
+
+/** La línea que explica la lista, o '' si no hay nada que explicar (pura). Hallado en la ficha y sin formas
+ *  añadidas, la lista habla sola. */
+export function notaDeBusqueda(filas: readonly ConBusqueda[], consulta: string): string {
+  const f = filas[0]
+  if (!f?.modo) return ''
+  const mas = f.tambien?.length ? `También se buscó ${f.tambien.slice(0, 3).map((x) => `«${x}»`).join(', ')}.` : ''
+  if (f.modo === 'parecida') return `Nada decía «${consulta.trim()}»: esto se le parece.`
+  if (f.modo === 'aproximada') return `Ninguno tiene todo lo buscado: primero los que más se acercan. ${mas}`.trim()
+  if (f.modo === 'texto') return `Ninguna ficha lo dice: esto lo dice en el texto del documento. ${mas}`.trim()
+  return mas
+}
+
+/** ¿La nota avisa (hubo que aflojar) o solo cuenta un dato? Decide su color. Pura. */
+export const avisaLaBusqueda = (filas: readonly ConBusqueda[]): boolean =>
+  filas[0]?.modo === 'texto' || filas[0]?.modo === 'aproximada' || filas[0]?.modo === 'parecida'

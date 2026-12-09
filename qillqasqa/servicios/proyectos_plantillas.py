@@ -80,6 +80,9 @@ GRUPOS_PL = {
 # (flujo interno) o buena_practica; si falta, se deduce de la fuente
 # (servicios/proyectos.py::naturaleza_de). La interfaz no las mezcla.
 RCD = "Reglamento de la Cámara de Diputados"
+# Las dos normas de materia tributaria que el Taller comprueba desde el 2026-12-03; el verificador cita las
+# mismas (`yachay/tecnica.py`, naturalezas `constitucion` y `codigo_tributario`).
+CODIGO_TRIBUTARIO = "Código Tributario (TUO, D. S. 133-2013-EF), Norma VII del Título Preliminar"
 
 FASES_PL: list[dict] = [
     # --- DENTRO DEL DESPACHO -------------------------------------------
@@ -104,6 +107,13 @@ FASES_PL: list[dict] = [
             ("Evidencia que sustenta el problema", f"{RCD}, art. 106 b"),
             ("Antecedentes legislativos (proyectos y leyes previas)", f"{RCD}, art. 106 c"),
             ("Referencias a investigaciones o propuestas de terceros, sin omitirlas", f"{RCD}, art. 107"),
+            # 2026-12-03, pedido de Edison: toda norma, ley, libro o investigación que se lea deja su rastro en
+            # Ñawinchay por su procedimiento (glosa con su página impresa y su intención, volcada a la base de
+            # lectura con origen `nawinchay`), y de ahí salen las fichas. En el PL-2026-010 el paso 2 sustituyó el
+            # estudio y las fichas textuales por notas en markdown, y ese trabajo no quedó en ninguna parte
+            # (`../qillqa/docs/plataforma/propuesta-taller-de-produccion.md` §9.3): el rastro es lo que lo evita.
+            ("Cada norma, obra o investigación leída, glosada en Ñawinchay con su página y volcada a la base de lectura",
+             "flujo de la entidad", "despacho"),
         ],
         "depende_de": ["idea"],
     },
@@ -115,9 +125,25 @@ FASES_PL: list[dict] = [
             ("Problema público, evidencia, objetivos generales y específicos y exposición de motivos fundamentada", f"{RCD}, art. 106 b"),
             ("Sectores comprendidos", f"{RCD}, art. 106 d"),
             ("Cuadros y figuras con número, título y fuente (APA 7); las cifras, con su fuente primaria", "buena práctica (APA 7, caps. 7 y 8)", "buena_practica"),
+            # 2026-12-03, pedido de Edison: «si no hay data en datafw, no tenemos por qué citar». Una cifra se cita
+            # desde un paquete publicado de Data Studio (`estudio@vN#indicador`), que es el que la trae con su año,
+            # su unidad, su documento y su método; si el dato no está, se implementa allá antes de escribir, y no se
+            # toma de una nota de prensa ni de un cálculo suelto. El costo fiscal de un beneficio tributario sale
+            # de `gastos-tributarios-peru`.
+            ("Cada cifra citada desde un paquete publicado de Data Studio, no de una nota de prensa ni de un cálculo suelto",
+             "flujo de la entidad", "despacho"),
             ("Normas que se modifican o derogan, con precisión de artículos", f"{RCD}, art. 106 e"),
             ("Análisis costo-beneficio: actores, efectos monetarios y no monetarios, impacto económico, presupuestal y ambiental", f"{RCD}, art. 106 f"),
             ("Relación con la Agenda Legislativa y el Acuerdo Nacional", "buena práctica (MTL 2021, cap. X)"),
+            # 2026-12-03, leída la Norma VII antes del proyecto de derogatoria de exoneraciones. Son CINCO cosas
+            # concurrentes, y la propia norma las llama «condición esencial para la evaluación y aprobación de la
+            # propuesta legislativa». La ley que OTORGA una exoneración tiene que acreditarlas; la que la DEROGA se
+            # funda en el espejo: que no se cumplieron, que el costo fiscal no compró lo que prometía o que el plazo
+            # ya caducó. En los dos casos se escribe en esta fase, y en los dos la fuente es la misma.
+            ("Si es materia de exoneraciones, incentivos o beneficios tributarios: objetivo y alcances, efecto sobre la "
+             "legislación nacional, costo fiscal estimado con el ingreso alternativo, sustento de que es más eficaz y "
+             "eficiente que la opción de gasto público, y evaluación de que no genera competencia desigual",
+             CODIGO_TRIBUTARIO + ", inciso a (requisitos concurrentes)", "oficial"),
         ],
         "depende_de": ["investigacion"],
     },
@@ -145,6 +171,18 @@ FASES_PL: list[dict] = [
             ("Autoevaluación del primer pilar del Índice de Calidad Legislativa: problema público con evidencia, objetivos, "
              "análisis costo-beneficio, vínculo con políticas priorizadas y análisis del marco normativo",
              "Manual de Calidad Legislativa (Congreso, 1.ª ed., 2025), IV.4"),
+            # 2026-12-03, leído el art. 79 en su texto vigente (Ley 31988, la del Congreso bicameral): el informe se
+            # pide para la ley «referida a» beneficios o exoneraciones, sin distinguir entre concederlos y retirarlos,
+            # así que a una derogatoria le pesa igual que a la que los otorga. Y se pide ANTES de presentar: es
+            # condición de la aprobación, no un trámite de la comisión.
+            ("Si es materia de beneficios o exoneraciones tributarias: informe previo del Ministerio de Economía y "
+             "Finanzas, pedido antes de presentar; su aprobación necesita más de la mitad del número legal de miembros "
+             "de cada cámara", "Constitución, art. 79, tercer párrafo (modificado por la Ley 31988)"),
+            # El art. 74 cierra con que no surte efecto la norma tributaria dictada en violación suya: una vigencia mal
+            # puesta no es un defecto de forma, deja la ley sin efecto. El verificador del Taller lo comprueba sobre el
+            # texto (regla «vigencia_tributaria»); aquí consta como lo que es, una causal.
+            ("Si toca un tributo de periodicidad anual: la vigencia fijada al 1 de enero del año siguiente al de su "
+             "publicación", "Constitución, art. 74, últimos párrafos"),
         ],
         "depende_de": ["redaccion"],
     },
