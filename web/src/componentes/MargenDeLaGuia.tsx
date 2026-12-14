@@ -129,7 +129,7 @@ export default function MargenDeLaGuia({ pid, partes, clave, grupo, dep, alIrPar
           <Typography sx={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: 'text.disabled', flexShrink: 0 }}>
             El gasto
           </Typography>
-          <Typography sx={{ fontSize: 12.5, lineHeight: 1.4, color: 'text.secondary', minWidth: 0,
+          <Typography sx={{ fontSize: 13, lineHeight: 1.4, color: 'text.secondary', minWidth: 0,
             display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: { xs: 2, lg: 1 }, overflow: 'hidden' }}>
             {cortas.join(' · ')}
           </Typography>

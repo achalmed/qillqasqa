@@ -11,8 +11,19 @@
  * moderna, minimalista, sin perder la seriedad»): un resumen por etapa arriba
  * y dos vistas a elegir —tarjetas con el avance en un anillo, o el tablero
  * «Por etapa» del procedimiento—; la elección se recuerda en este equipo.
+ *
+ * 2026-12-13 (Edison, con paneles de ejemplo a la vista; en neutros): la lista tiene su título con una línea de contexto
+ * y cifras por tramo que filtran; el tablero muestra el camino entero (las etapas vacías, plegadas) y una tarjeta se
+ * arrastra a otra etapa, con «Deshacer» (`componentes/TableroProyectos.tsx`, `etapasProyecto.ts`). El color ya no
+ * distingue etapas: avance y anillos van en tinta, y solo lo aprobado lleva verde.
+ *
+ * 2026-12-13, el mosaico (Edison: «cada módulo de acuerdo a su realidad»): esto es un tablero de trámite. Arriba, la
+ * franja con el título, su contexto (cuántos, cuántas tareas abiertas, cuánto tengo a mi cargo) y, a la derecha, los
+ * tramos del camino como cifras que filtran y «Nuevo proyecto de ley». La única pieza en tinta es el proyecto que se
+ * movió último entre los que se ven: en el tablero, su tarjeta dentro de su columna; en la lista, la ficha que la
+ * encabeza. Los demás van en filas densas dentro de una ficha, cada una con su anillo, su etapa y la línea del camino.
  */
-import { useEffect, useState, type ReactNode, useCallback } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import Typography from '@mui/material/Typography'
 import Box from '@mui/material/Box'
@@ -24,50 +35,25 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogActions from '@mui/material/DialogActions'
 import TextField from '@mui/material/TextField'
 import LinearProgress from '@mui/material/LinearProgress'
-import CircularProgress from '@mui/material/CircularProgress'
 import Avatar from '@mui/material/Avatar'
 import Tooltip from '@mui/material/Tooltip'
-import ToggleButton from '@mui/material/ToggleButton'
-import ToggleButtonGroup from '@mui/material/ToggleButtonGroup'
-import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined'
-import ViewKanbanOutlinedIcon from '@mui/icons-material/ViewKanbanOutlined'
-import Chip from '@mui/material/Chip'
 import ButtonBase from '@mui/material/ButtonBase'
-import InputAdornment from '@mui/material/InputAdornment'
 import useMediaQuery from '@mui/material/useMediaQuery'
 import { useTheme } from '@mui/material/styles'
 import AddIcon from '@mui/icons-material/Add'
-import SearchIcon from '@mui/icons-material/Search'
 import ChecklistOutlinedIcon from '@mui/icons-material/ChecklistOutlined'
 import EditNoteOutlinedIcon from '@mui/icons-material/EditNoteOutlined'
 import { ETIQUETA_ESTADO_PROYECTO } from '../componentes/qillqasqa/publico'
-import { api, PALETA, Marco, BarraModulo, EstadoVacio, ElegirEntrada } from '@qillqa/tiqsi'
+import { api, PALETA, Marco, BarraModulo, ElegirEntrada, avisoBreve, entrada, rol,
+  Anillo, BotonRedondo, CifraEnLinea, FICHA, FranjaTitulo, TINTA, VacioFicha, filaVelo } from '@qillqa/tiqsi'
+import { Buscador, Segmentado } from '@qillqa/tiqsi/estilo'
+import TableroProyectos, { PuntoEtapa, type FilaTablero } from '../componentes/TableroProyectos'
+import { CAMINO, TRAMOS, tramoDe, type Tramo } from '../etapasProyecto'
 import { haceCuanto, iniciales } from '../componentes/qillqasqa/apoyo'
 import { registrarPegado, textoDeMensaje } from '../componentes/qillqasqa/pegar'
 import type { PegadoAplicado } from '../componentes/qillqasqa/pegar'
 import { PegarResultado } from '../componentes/qillqasqa/piezas'
 
-/** Color de cada etapa del procedimiento: lo propio de la entidad (arena de
- * atención mientras se elabora, tinta al presentarlo; 2026-10-19, rediseño sin
- * marca) y los tonos de apoyo de los estados del documento para lo que ya está
- * en el Congreso. Solo tiñe puntos, anillos y segmentos: nunca un relleno con texto. */
-const COLOR_ETAPA: Record<string, string> = {
-  idea: PALETA.apagado,
-  en_elaboracion: PALETA.aviso,
-  en_revision: PALETA.enRevision,
-  listo_para_presentar: PALETA.aprobado,
-  presentado: PALETA.primario,
-  en_comision: PALETA.firmado,
-  dictaminado: PALETA.firmado,
-  en_pleno: PALETA.firmado,
-  aprobado: PALETA.exito,
-  ley_publicada: PALETA.exito,
-  archivado: PALETA.archivado,
-  retirado: PALETA.archivado,
-}
-const colorEtapa = (e: string) => COLOR_ETAPA[e] ?? PALETA.apagado
-/** Orden del procedimiento (el de ETIQUETA_ESTADO_PROYECTO). */
-const ORDEN_ETAPAS = Object.keys(ETIQUETA_ESTADO_PROYECTO)
 const VISTA_GUARDADA = 'qillqa_proyectos_vista'
 
 interface Fila {
@@ -94,148 +80,210 @@ interface MiTarea {
   clave?: string
 }
 
-/** Lo que la persona tiene a su cargo: tareas y partes, cada una con su acceso directo. */
-function MisTareas() {
+interface Mias { tareas: MiTarea[]; partes: MiTarea[] }
+
+const hoyIso = () => new Date().toLocaleDateString('sv')
+
+/** Lo que la persona tiene a su cargo: tareas y partes, cada una con su acceso directo. Filas densas en su ficha. */
+function MisTareas({ mias }: { mias: Mias | null }) {
   const navegar = useNavigate()
-  const [mias, setMias] = useState<{ tareas: MiTarea[]; partes: MiTarea[] } | null>(null)
-  useEffect(() => {
-    api<{ tareas: MiTarea[]; partes: MiTarea[] }>('/api/proyectos/mis-tareas').then(setMias).catch(() => setMias({ tareas: [], partes: [] }))
-  }, [])
-  if (!mias) return <LinearProgress />
-  const hoy = new Date().toISOString().slice(0, 10)
+  if (!mias) return <LinearProgress sx={{ borderRadius: 2 }} />
+  const hoy = hoyIso()
   const grupos: [string, MiTarea[], boolean][] = [
     ['Tareas', mias.tareas, false],
     ['Partes del texto a su cargo', mias.partes, true],
   ]
   if (!mias.tareas.length && !mias.partes.length)
-    return <EstadoVacio titulo="No tiene nada pendiente" texto="Aquí verá las tareas y partes que le encarguen." />
+    return <Box sx={FICHA}><VacioFicha icono={<ChecklistOutlinedIcon />} titulo="No tiene nada pendiente" texto="Aquí verá las tareas y partes que le encarguen." /></Box>
   return (
     <>
-      {grupos.filter(([, l]) => l.length).map(([nombre, l, esParte]) => (
-        <Box key={nombre} sx={{ mb: 2.5 }}>
-          <Typography variant="subtitle2" component="h2" sx={{ mb: 1 }}>{nombre} ({l.length})</Typography>
-          <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2.5, bgcolor: 'background.paper', overflow: 'hidden' }}>
-            {l.map((t, i) => (
-              <ButtonBase
-                key={`${t.id ?? t.clave}-${t.proyecto_id}`}
-                onClick={() => navegar(`/proyectos/${t.proyecto_id}?ir=${encodeURIComponent(esParte ? `parte:${t.clave}` : `tarea:${t.id}`)}`)}
-                sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', textAlign: 'left', gap: 1.5, px: 2, py: 1.25, borderTop: i ? '1px solid' : 'none', borderColor: 'divider', '&:hover': { bgcolor: 'action.hover' } }}
-              >
-                {esParte ? <EditNoteOutlinedIcon sx={{ color: 'primary.main' }} /> : <ChecklistOutlinedIcon sx={{ color: 'primary.main' }} />}
-                <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Typography sx={{ fontSize: 14 }}>{t.titulo}</Typography>
-                  <Typography variant="caption" color="text.secondary">{t.proyecto} · {t.estado_texto}</Typography>
-                </Box>
-                {t.limite && (
-                  <Chip size="small" variant="outlined" color={t.limite < hoy ? 'error' : 'default'} label={`Hasta ${t.limite.slice(8, 10)}/${t.limite.slice(5, 7)}`} sx={{ height: 22, fontSize: 12 }} />
-                )}
-              </ButtonBase>
-            ))}
-          </Box>
+      {grupos.filter(([, l]) => l.length).map(([nombre, l, esParte], g) => (
+        <Box key={nombre} component="section" aria-label={nombre} sx={{ ...FICHA, overflow: 'hidden', mb: 2, ...entrada(g + 1) }}>
+          <Typography component="h2" sx={{ m: 0, px: { xs: 2, md: 2.5 }, pt: 1.75, pb: 1, fontSize: 14, fontWeight: 600 }}>
+            {nombre} <Box component="span" sx={{ color: 'text.secondary', fontWeight: 400, fontVariantNumeric: 'tabular-nums' }}>{l.length}</Box>
+          </Typography>
+          {l.map((t) => (
+            <ButtonBase
+              key={`${t.id ?? t.clave}-${t.proyecto_id}`}
+              data-mia
+              onClick={() => navegar(`/proyectos/${t.proyecto_id}?ir=${encodeURIComponent(esParte ? `parte:${t.clave}` : `tarea:${t.id}`)}`)}
+              sx={{ display: 'flex', width: '100%', justifyContent: 'flex-start', textAlign: 'left', gap: 1.5, px: { xs: 2, md: 2.5 }, py: 1.25, minHeight: 48, borderTop: '1px solid', borderColor: 'divider', ...filaVelo }}
+            >
+              <Box sx={{ color: 'text.secondary', display: 'flex' }}>{esParte ? <EditNoteOutlinedIcon /> : <ChecklistOutlinedIcon />}</Box>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography sx={{ fontSize: 14 }}>{t.titulo}</Typography>
+                <Typography variant="caption" color="text.secondary">{t.proyecto} · {t.estado_texto}</Typography>
+              </Box>
+              {t.limite && (
+                <Typography component="span" sx={{ fontSize: 12, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', fontWeight: t.limite < hoy ? 600 : 400, color: t.limite < hoy ? 'error.main' : 'text.secondary' }}>
+                  {t.limite < hoy ? 'Venció el' : 'Hasta'} {t.limite.slice(8, 10)}/{t.limite.slice(5, 7)}
+                </Typography>
+              )}
+            </ButtonBase>
+          ))}
         </Box>
       ))}
     </>
   )
 }
 
-/** Punto de color + nombre de la etapa: sobrio, sin cápsula de color lleno. */
+/** Punto + nombre de la etapa: sobrio, sin cápsula de color lleno. */
 function Etapa({ estado }: { estado: string }) {
   return (
     <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, fontSize: 12, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap' }}>
-      <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: colorEtapa(estado), flexShrink: 0 }} />
+      <PuntoEtapa estado={estado} tam={7} />
       {ETIQUETA_ESTADO_PROYECTO[estado] ?? estado}
     </Box>
   )
 }
 
-/** Avance del texto (partes aprobadas) en un anillo, con el porcentaje dentro. */
-function Anillo({ valor, color, tam = 54 }: { valor: number; color: string; tam?: number }) {
+/** El camino del proyecto en diez tramos finos: lo recorrido, la etapa de ahora (entera) y lo que falta (tenue). Hereda
+ *  el color del texto, así vale sobre papel y sobre tinta. Un proyecto archivado o retirado no dice aquí hasta dónde
+ *  llegó (la lista no lo trae): todos sus tramos quedan tenues y lo dice su etapa. */
+function Camino({ estado, sx }: { estado: string; sx?: object }) {
+  const i = (CAMINO as readonly string[]).indexOf(estado)
+  const nombre = ETIQUETA_ESTADO_PROYECTO[estado] ?? estado
+  const dice = i < 0 ? `${nombre}: fuera del camino` : `Etapa ${i + 1} de ${CAMINO.length}: ${nombre}`
   return (
-    <Box sx={{ position: 'relative', width: tam, height: tam, flexShrink: 0 }}>
-      <CircularProgress variant="determinate" value={100} size={tam} thickness={3.2} sx={{ color: 'divider', position: 'absolute' }} />
-      <CircularProgress variant="determinate" value={valor} size={tam} thickness={3.2} sx={{ color, position: 'absolute', '& circle': { strokeLinecap: 'round' } }} />
-      <Box sx={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: tam > 50 ? 13 : 11, fontWeight: 700, color: 'text.primary' }}>
-        {valor}%
-      </Box>
+    <Box role="img" aria-label={dice} title={dice} sx={{ display: 'flex', gap: '3px', alignItems: 'center', minWidth: 0, ...sx }}>
+      {CAMINO.map((c, k) => (
+        <Box key={c} component="span" sx={{ flex: 1, minWidth: 4, height: 4, borderRadius: 2, bgcolor: 'currentColor', opacity: i < 0 ? 0.14 : k < i ? 0.5 : k === i ? 1 : 0.14 }} />
+      ))}
     </Box>
   )
 }
 
-/** Fases del procedimiento como una fila de segmentos (hechas en color). */
-function Fases({ hechas, total, color }: { hechas: number; total: number; color: string }) {
+/** Fases del procedimiento como una fila de segmentos (las hechas, enteras). */
+function Fases({ hechas, total }: { hechas: number; total: number }) {
   if (!total) return null
   return (
     <Tooltip title={`Fases del procedimiento: ${hechas} de ${total} hechas`}>
-      <Box sx={{ display: 'flex', gap: '3px', flex: 1, minWidth: 60, maxWidth: 160 }}>
-        {Array.from({ length: total }, (_, i) => (
-          <Box key={i} sx={{ flex: 1, height: 4, borderRadius: 2, bgcolor: i < hechas ? color : 'divider', transition: 'background-color .3s' }} />
-        ))}
+      <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+        <Box sx={{ display: 'flex', gap: '3px', width: Math.min(96, total * 12) }}>
+          {Array.from({ length: total }, (_, i) => (
+            <Box key={i} sx={{ flex: 1, height: 4, borderRadius: 2, bgcolor: 'currentColor', opacity: i < hechas ? 0.75 : 0.16 }} />
+          ))}
+        </Box>
+        <Box component="span" sx={{ fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{hechas}/{total} fases</Box>
       </Box>
     </Tooltip>
   )
 }
 
-function Responsable({ nombre }: { nombre: string }) {
+function Responsable({ nombre, sobreTinta }: { nombre: string; sobreTinta?: boolean }) {
   if (!nombre) return null
   return (
     <Tooltip title={`Responsable: ${nombre}`}>
-      <Avatar sx={{ width: 24, height: 24, fontSize: 11, fontWeight: 700, bgcolor: PALETA.superficieMedia, color: PALETA.textoSecundario, border: '1px solid', borderColor: 'divider' }}>
+      <Avatar sx={{ width: 24, height: 24, fontSize: 11, fontWeight: 700, border: '1px solid',
+        ...(sobreTinta ? { bgcolor: 'background.paper', color: 'text.primary', borderColor: 'transparent' } : { bgcolor: PALETA.superficieMedia, color: PALETA.textoSecundario, borderColor: 'divider' }) }}>
         {iniciales(nombre)}
       </Avatar>
     </Tooltip>
   )
 }
 
-/** Tarjeta de un proyecto: código y etapa, el título con aire, el avance en
- * un anillo y, al pie, las fases, las tareas abiertas y quién lo lleva. */
-function TarjetaProyecto({ f, alAbrir, compacta = false }: { f: Fila; alAbrir: () => void; compacta?: boolean }) {
+/** Lo que una fila o la ficha en tinta dicen del avance de un proyecto. */
+function avanceDe(f: Fila) {
   const a = f.avance
   // El avance del TEXTO (2026-11-18, Edison: un proyecto con todas sus partes escritas decía «0 %»): escrita cuenta la
   // mitad y aprobada, entera, sobre las partes en uso (servicios/proyectos.py::avance). Sin el dato, como antes.
   const pct = a.texto ?? (a.partes_total ? Math.round((100 * a.partes_aprobadas) / a.partes_total) : 0)
-  const ayudaAvance = a.partes_en_uso !== undefined
+  const ayuda = a.partes_en_uso !== undefined
     ? `Texto: ${a.partes_escritas} de ${a.partes_en_uso} partes escritas y ${a.partes_listas} aprobadas (escrita cuenta la mitad; aprobada, entera)`
     : `Partes aprobadas ${a.partes_aprobadas} de ${a.partes_total}`
-  const color = colorEtapa(f.estado)
+  const partes = a.partes_en_uso !== undefined
+    ? `${a.partes_escritas}/${a.partes_en_uso} escritas · ${a.partes_listas} ${a.partes_listas === 1 ? 'aprobada' : 'aprobadas'}`
+    : `${a.partes_aprobadas}/${a.partes_total} partes`
+  return { pct, ayuda, partes }
+}
+
+const abrirCon = (alAbrir: () => void) => ({
+  role: 'button' as const, tabIndex: 0, onClick: alAbrir,
+  onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); alAbrir() } },
+})
+
+/** LA PIEZA EN TINTA de la lista: el proyecto que se movió último entre los que se ven. Código, etapa y título con aire;
+ *  el camino entero, el avance del texto en su anillo y el botón redondo de abrir. */
+function ProyectoEnTinta({ f, alAbrir }: { f: Fila; alAbrir: () => void }) {
+  const a = f.avance
+  const { pct, ayuda, partes } = avanceDe(f)
+  const i = (CAMINO as readonly string[]).indexOf(f.estado)
+  const tenue = { opacity: 0.72 }
   return (
-    <ButtonBase
-      onClick={alAbrir}
-      sx={{
-        display: 'flex', flexDirection: 'column', alignItems: 'stretch', width: '100%', textAlign: 'left',
-        p: compacta ? 1.5 : { xs: 1.75, sm: 2.25 }, gap: compacta ? 1 : 1.5,
-        border: '1px solid', borderColor: 'divider', borderRadius: 3, bgcolor: 'background.paper',
-        position: 'relative', overflow: 'hidden',
-        transition: 'transform .18s ease, box-shadow .18s ease, border-color .18s ease',
-        // 2026-10-19: sin filete de color a la izquierda; la etapa la dicen el punto (Etapa) y la columna del tablero.
-        '&:hover, &:focus-visible': { transform: 'translateY(-2px)', boxShadow: PALETA.sombra, borderColor: PALETA.bordeFuerte },
-      }}
-    >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: 13, letterSpacing: 0.3, color: 'primary.main' }}>{f.codigo}</Typography>
-        {!compacta && <Etapa estado={f.estado} />}
-        <Box sx={{ flex: 1 }} />
-        {f.numero_oficial && <Typography variant="caption" color="text.secondary" noWrap>N.º {f.numero_oficial}</Typography>}
-      </Box>
-      <Box sx={{ display: 'flex', gap: 1.75, alignItems: 'flex-start' }}>
-        <Typography
-          sx={{
-            flex: 1, fontSize: compacta ? 14 : { xs: 14, sm: 16 }, fontWeight: 600, lineHeight: 1.45, color: 'text.primary',
-            display: '-webkit-box', WebkitLineClamp: compacta ? 3 : 4, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-          }}
-        >
+    <Box component="article" data-proyecto={f.id} aria-label={`${f.codigo}: ${f.titulo}`} {...abrirCon(alAbrir)}
+      sx={{ ...TINTA, p: { xs: 2, md: 2.5, lg: 3 }, cursor: 'pointer', display: 'grid', gap: { xs: 1.5, md: 3 }, alignItems: 'center',
+        gridTemplateColumns: { xs: 'minmax(0, 1fr) auto', sm: 'minmax(0, 1fr) auto auto' },
+        '&:focus-visible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: 2 }, ...entrada(1) }}>
+      <Box sx={{ minWidth: 0, gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
+        <Typography component="p" sx={{ m: 0, fontSize: 12, fontWeight: 600, letterSpacing: '.06em', textTransform: 'uppercase', ...tenue }}>
+          Último movimiento{f.actualizado_en ? ` · ${haceCuanto(f.actualizado_en)}` : ''}
+        </Typography>
+        <Typography component="p" sx={{ m: 0, mt: 0.75, fontSize: 13, fontVariantNumeric: 'tabular-nums', display: 'flex', flexWrap: 'wrap', columnGap: 1 }}>
+          <Box component="span" sx={{ fontWeight: 600 }}>{f.codigo}</Box>
+          {f.numero_oficial && <Box component="span" sx={tenue}>N.º {f.numero_oficial}</Box>}
+          <Box component="span" sx={tenue}>{ETIQUETA_ESTADO_PROYECTO[f.estado] ?? f.estado}{i >= 0 ? ` · etapa ${i + 1} de ${CAMINO.length}` : ''}</Box>
+        </Typography>
+        <Typography component="h3" sx={{ m: 0, mt: 0.5, fontSize: { xs: 18, md: 22 }, fontWeight: 600, lineHeight: 1.3, letterSpacing: '-0.015em', overflowWrap: 'anywhere',
+          display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           {f.titulo}
         </Typography>
-        {!compacta && <Tooltip title={ayudaAvance}><Box><Anillo valor={pct} color={color} /></Box></Tooltip>}
+        <Camino estado={f.estado} sx={{ mt: 1.5, maxWidth: 420 }} />
+        <Box sx={{ mt: 1.25, display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 1.5, rowGap: 0.5, fontSize: 12 }}>
+          <Box component="span" sx={tenue}>{partes}</Box>
+          <Box sx={tenue}><Fases hechas={a.fases_hechas} total={a.fases_total} /></Box>
+          {a.tareas_abiertas > 0 && <Box component="span" sx={tenue}>{a.tareas_abiertas} {a.tareas_abiertas === 1 ? 'tarea abierta' : 'tareas abiertas'}</Box>}
+          <Responsable nombre={f.responsable} sobreTinta />
+        </Box>
       </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mt: 'auto', pt: compacta ? 0 : 0.5 }}>
-        <Fases hechas={a.fases_hechas} total={a.fases_total} color={color} />
-        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-          {compacta ? `${pct}% texto` : a.partes_en_uso !== undefined ? `${a.partes_escritas}/${a.partes_en_uso} escritas · ${a.partes_listas} ${a.partes_listas === 1 ? 'aprobada' : 'aprobadas'}` : `${a.partes_aprobadas}/${a.partes_total} partes`}
+      <Tooltip title={ayuda}><Box><Anillo parte={pct / 100} tamano={84} grosor={7} /></Box></Tooltip>
+      <Box onClick={(e) => e.stopPropagation()} sx={{ justifySelf: 'end', display: 'flex' }}>
+        <BotonRedondo titulo={`Abrir ${f.codigo}`} ruta={`/proyectos/${f.id}`} alPulsar={alAbrir} relleno sobreTinta tamano={44}>
+          <Box component="svg" viewBox="0 0 24 24" aria-hidden sx={{ width: 22, height: 22, fill: 'currentColor' }}><path d="M6 6v2h8.59L5 17.59 6.41 19 16 9.41V18h2V6z" /></Box>
+        </BotonRedondo>
+      </Box>
+    </Box>
+  )
+}
+
+/** Un proyecto en una fila densa: su anillo, código y título, su etapa con el camino, y al pie fases, tareas y quién. */
+function FilaProyecto({ f, alAbrir, orden = 0, primera }: { f: Fila; alAbrir: () => void; orden?: number; primera: boolean }) {
+  const a = f.avance
+  const { pct, ayuda, partes } = avanceDe(f)
+  const t = tramoDe(f.estado)
+  return (
+    <Box data-proyecto={f.id} data-ruta={`/proyectos/${f.id}`} aria-label={`${f.codigo}: ${f.titulo}`} {...abrirCon(alAbrir)}
+      sx={{ display: 'grid', alignItems: 'center', columnGap: { xs: 1.5, md: 2 }, rowGap: 0.75, px: { xs: 1.75, md: 2.5 }, py: 1.5, cursor: 'pointer',
+        borderTop: primera ? 'none' : '1px solid', borderColor: 'divider',
+        gridTemplateColumns: { xs: '44px minmax(0, 1fr)', md: '44px minmax(0, 1fr) 160px 216px' },
+        gridTemplateAreas: { xs: '"anillo principal" ". etapa" ". pie"', md: '"anillo principal etapa pie"' },
+        '&:focus-visible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: -2 }, ...filaVelo, ...entrada(orden) }}>
+      <Tooltip title={ayuda}>
+        <Box sx={{ gridArea: 'anillo', alignSelf: { xs: 'start', md: 'center' }, color: t === 'ley' ? PALETA.exito : t === 'cerrado' ? 'text.disabled' : 'text.primary' }}>
+          <Anillo parte={pct / 100} tamano={44} grosor={4} />
+        </Box>
+      </Tooltip>
+      <Box sx={{ gridArea: 'principal', minWidth: 0 }}>
+        <Typography component="p" sx={{ m: 0, fontSize: 12, lineHeight: 1.4, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', display: 'flex', flexWrap: 'wrap', columnGap: 1 }}>
+          <Box component="span" sx={{ fontWeight: 600 }}>{f.codigo}</Box>
+          {f.numero_oficial && <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>N.º {f.numero_oficial}</Box>}
+          {f.actualizado_en && <span>Último movimiento {haceCuanto(f.actualizado_en)}</span>}
         </Typography>
-        <Box sx={{ flex: 1 }} />
+        <Typography sx={{ mt: 0.25, fontSize: { xs: 14, md: 15 }, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+          {f.titulo}
+        </Typography>
+      </Box>
+      <Box sx={{ gridArea: 'etapa', minWidth: 0, display: 'grid', gap: 0.75, color: 'text.primary' }}>
+        <Etapa estado={f.estado} />
+        <Camino estado={f.estado} sx={{ maxWidth: { xs: 220, md: 'none' }, color: t === 'ley' ? PALETA.exito : 'inherit' }} />
+      </Box>
+      <Box sx={{ gridArea: 'pie', minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, columnGap: 1.25, rowGap: 0.5, fontSize: 12, color: 'text.secondary' }}>
+        <Box sx={{ flex: '1 1 auto', minWidth: 0, display: 'grid', gap: 0.5 }}>
+          <span>{partes}</span>
+          <Fases hechas={a.fases_hechas} total={a.fases_total} />
+        </Box>
         {a.tareas_abiertas > 0 && (
           <Tooltip title={`${a.tareas_abiertas} tarea(s) abiertas`}>
-            <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.4, fontSize: 12, fontWeight: 600, color: PALETA.aviso }}>
+            <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, fontWeight: 600 }}>
               <ChecklistOutlinedIcon sx={{ fontSize: 15 }} />
               {a.tareas_abiertas}
             </Box>
@@ -243,69 +291,15 @@ function TarjetaProyecto({ f, alAbrir, compacta = false }: { f: Fila; alAbrir: (
         )}
         <Responsable nombre={f.responsable} />
       </Box>
-      {!compacta && f.actualizado_en && (
-        <Typography variant="caption" sx={{ color: PALETA.textoTenue, mt: -0.75 }}>
-          Último movimiento {haceCuanto(f.actualizado_en)}
-        </Typography>
-      )}
-    </ButtonBase>
-  )
-}
-
-/** Resumen por etapa: cuántos hay en cada una; pulsar filtra. */
-function Resumen({ filas, estado, alElegir }: { filas: Fila[]; estado: string; alElegir: (e: string) => void }) {
-  const cuenta = ORDEN_ETAPAS.map((e) => [e, filas.filter((f) => f.estado === e).length] as const).filter(([, n]) => n)
-  const casilla = (clave: string, etiqueta: string, n: number, color: string | null, extra?: ReactNode) => {
-    const activa = estado === clave
-    return (
-      <ButtonBase
-        key={clave || 'todos'}
-        onClick={() => alElegir(clave)}
-        sx={{
-          flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0.25,
-          px: 2, py: 1.25, minWidth: 128, borderRadius: 2.5, border: '1px solid',
-          borderColor: activa ? 'primary.main' : 'divider', bgcolor: activa ? PALETA.guindaSuave : 'background.paper',
-          transition: 'border-color .15s, background-color .15s', '&:hover': { borderColor: 'primary.main' },
-        }}
-      >
-        <Typography sx={{ fontSize: 24, fontWeight: 700, lineHeight: 1.1, color: 'text.primary' }}>{n}</Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 13, color: 'text.secondary', fontWeight: 600 }}>
-          {color && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: color }} />}
-          {etiqueta}
-          {extra}
-        </Box>
-      </ButtonBase>
-    )
-  }
-  return (
-    <Box sx={{ display: 'flex', gap: 1, overflowX: 'auto', pb: 0.5, mb: 2, '&::-webkit-scrollbar': { display: 'none' } }}>
-      {casilla('', 'Proyectos', filas.length, null)}
-      {cuenta.map(([e, n]) => casilla(e, ETIQUETA_ESTADO_PROYECTO[e] ?? e, n, colorEtapa(e)))}
     </Box>
   )
 }
 
-/** Tablero «Por etapa»: una columna por etapa con proyectos, en el orden del
- * procedimiento; en el celular se desliza de lado. */
-function Tablero({ filas, alAbrir }: { filas: Fila[]; alAbrir: (id: number) => void }) {
-  const columnas = ORDEN_ETAPAS.map((e) => [e, filas.filter((f) => f.estado === e)] as const).filter(([, l]) => l.length)
-  return (
-    <Box sx={{ display: 'flex', gap: 1.5, overflowX: 'auto', pb: 1, alignItems: 'flex-start', scrollSnapType: 'x mandatory' }}>
-      {columnas.map(([e, l]) => (
-        <Box key={e} sx={{ flex: '0 0 300px', maxWidth: '86vw', scrollSnapAlign: 'start', bgcolor: PALETA.superficieTenue, border: '1px solid', borderColor: 'divider', borderRadius: 3, p: 1.25 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, pb: 1.25 }}>
-            <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: colorEtapa(e) }} />
-            <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{ETIQUETA_ESTADO_PROYECTO[e] ?? e}</Typography>
-            <Typography variant="caption" color="text.secondary">{l.length}</Typography>
-          </Box>
-          <Box sx={{ display: 'grid', gap: 1 }}>
-            {l.map((f) => <TarjetaProyecto key={f.id} f={f} compacta alAbrir={() => alAbrir(f.id)} />)}
-          </Box>
-        </Box>
-      ))}
-    </Box>
-  )
-}
+const aTablero = (f: Fila): FilaTablero => ({
+  id: f.id, codigo: f.codigo, titulo: f.titulo, estado: f.estado, numero_oficial: f.numero_oficial, responsable: f.responsable, actualizado_en: f.actualizado_en,
+  texto: f.avance.texto ?? (f.avance.partes_total ? Math.round((100 * f.avance.partes_aprobadas) / f.avance.partes_total) : 0),
+  tareasAbiertas: f.avance.tareas_abiertas,
+})
 
 export default function Proyectos() {
   const navegar = useNavigate()
@@ -317,7 +311,7 @@ export default function Proyectos() {
   const [titulo, setTitulo] = useState('')
   const [error, setError] = useState('')
   const [texto, setTexto] = useState('')
-  const [estado, setEstado] = useState('')
+  const [tramo, setTramo] = useState<Tramo | ''>('')
   const [modo, setModo] = useState<'tarjetas' | 'etapas'>(() => {
     try {
       return localStorage.getItem(VISTA_GUARDADA) === 'etapas' ? 'etapas' : 'tarjetas'
@@ -350,7 +344,12 @@ export default function Proyectos() {
   const [pendiente, setPendiente] = useState<{ datos: Record<string, string>; aplicado: PegadoAplicado } | null>(null)
   const [creando, setCreando] = useState(false)
   const pidePegar = Number(consulta.get('pegar') ?? '') || 0
-  const cargar = useCallback(() => api<Fila[]>('/api/proyectos').then(setFilas).catch(() => setFilas([])), [])
+  // Lo que la persona tiene a su cargo (tareas y partes): la cifra de la franja y, con `?ver=mias`, su lista.
+  const [mias, setMias] = useState<Mias | null>(null)
+  const cargar = useCallback(() => {
+    api<Mias>('/api/proyectos/mis-tareas').then(setMias).catch(() => setMias({ tareas: [], partes: [] }))
+    return api<Fila[]>('/api/proyectos').then(setFilas).catch(() => setFilas([]))
+  }, [])
   useEffect(() => { void cargar() }, [cargar])
   useEffect(() => {
     if (!pidePegar) return
@@ -414,25 +413,94 @@ export default function Proyectos() {
   }
 
   const visibles = (filas ?? []).filter(
-    (f) => (!estado || f.estado === estado) && (!texto.trim() || `${f.codigo} ${f.titulo} ${f.numero_oficial} ${f.responsable}`.toLowerCase().includes(texto.trim().toLowerCase())),
+    (f) => (!tramo || tramoDe(f.estado) === tramo) && (!texto.trim() || `${f.codigo} ${f.titulo} ${f.numero_oficial} ${f.responsable}`.toLowerCase().includes(texto.trim().toLowerCase())),
   )
+
+  // La pieza en tinta: el que se movió último entre los que se ven (los que siguen en trámite, antes que los cerrados).
+  const destacado = [...visibles].sort((a, b) =>
+    Number(tramoDe(a.estado) === 'cerrado') - Number(tramoDe(b.estado) === 'cerrado') || (b.actualizado_en ?? '').localeCompare(a.actualizado_en ?? ''))[0]
+  const todos = filas ?? []
+  const tareasAbiertas = todos.reduce((n, f) => n + (f.avance.tareas_abiertas || 0), 0)
+  const aMiCargo = mias ? mias.tareas.length + mias.partes.length : 0
+  const vencidas = mias ? mias.tareas.filter((t) => t.limite && t.limite < hoyIso()).length : 0
+  const verMias = (v: boolean) => {
+    const c = new URLSearchParams(consulta)
+    if (v) c.set('ver', 'mias')
+    else c.delete('ver')
+    setConsulta(c)
+  }
+  const botonNuevo = (
+    <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => setAnclaNuevo(e.currentTarget)} sx={{ borderRadius: 999, flexShrink: 0, whiteSpace: 'nowrap' }}>
+      Nuevo proyecto de ley
+    </Button>
+  )
+
+  // Mover un proyecto de etapa desde el tablero: se ve al instante, se guarda con el mismo PATCH del selector «Estado»
+  // de la ficha y se puede deshacer. Si el servidor no lo acepta, la tarjeta vuelve a su columna.
+  const ponerEstado = (id: number, e: string) =>
+    setFilas((l) => l && l.map((x) => (x.id === id ? { ...x, estado: e, actualizado_en: new Date().toISOString() } : x)))
+  const mover = async (f: FilaTablero, destino: string, deshaciendo = false) => {
+    const antes = f.estado
+    ponerEstado(f.id, destino)
+    try {
+      await api(`/api/proyectos/${f.id}`, { method: 'PATCH', body: JSON.stringify({ estado: destino }) })
+      const nombre = ETIQUETA_ESTADO_PROYECTO[destino] ?? destino
+      if (deshaciendo) avisoBreve(`${f.codigo} volvió a «${nombre}»`)
+      else avisoBreve(`${f.codigo} pasó a «${nombre}»`, { etiqueta: 'Deshacer', alHacer: () => void mover({ ...f, estado: destino }, antes, true) })
+    } catch (e) {
+      ponerEstado(f.id, antes)
+      avisoBreve(`No se pudo mover ${f.codigo}: ${e instanceof Error ? e.message : 'sin conexión'}`)
+    }
+  }
 
   return (
     <Marco modulo="proyectos" fondo={PALETA.fondo}>
-      <Container maxWidth="lg" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 } }}>
+      <Container maxWidth={vista !== 'mias' && modo === 'etapas' ? false : 'lg'} sx={{ py: { xs: 2, sm: 3 }, px: { xs: 1.5, sm: 3 } }}>
         {vista === 'mias' ? (
-          <MisTareas />
+          <>
+            <FranjaTitulo rotulo="Proyectos de ley" titulo="A mi cargo" sx={{ mb: 2 }}
+              contexto={[
+                { n: mias?.tareas.length ?? 0, texto: 'tareas', uno: 'tarea' },
+                { n: mias?.partes.length ?? 0, texto: 'partes del texto', uno: 'parte del texto' },
+                { n: vencidas, texto: 'vencidas', uno: 'vencida', alerta: true },
+              ]}
+              vacio={mias ? 'Nada pendiente' : ' '}>
+              <Button onClick={() => verMias(false)} sx={{ borderRadius: 999 }}>Todos los proyectos</Button>
+            </FranjaTitulo>
+            <MisTareas mias={mias} />
+          </>
         ) : (
           <>
-            {/* 2026-10-06: sin texto introductorio; la acción principal en su sitio común (BarraModulo). */}
-            <BarraModulo
-              alActualizar={cargar}
-              principal={
-                <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => setAnclaNuevo(e.currentTarget)}>
-                  Nuevo proyecto de ley
-                </Button>
-              }
-            />
+            {/* La franja: el título, su contexto con cifras reales y, a la derecha, los tramos del camino (cada uno
+                filtra; tocarlo otra vez lo quita) y la acción principal (2026-12-13, el mosaico). */}
+            <FranjaTitulo titulo="Proyectos de ley" sx={{ mb: { xs: 1.5, md: 2 } }}
+              contexto={[
+                { n: todos.length, texto: 'proyectos', uno: 'proyecto', siempre: filas !== null && todos.length > 0, alPulsar: tramo || texto ? () => { setTramo(''); setTexto('') } : undefined },
+                { n: tareasAbiertas, texto: 'tareas abiertas', uno: 'tarea abierta' },
+                { n: aMiCargo, texto: 'a mi cargo', alPulsar: () => verMias(true) },
+              ]}
+              vacio={filas === null ? ' ' : 'Aún no hay ninguno'}>
+              {todos.length > 0 && (
+                <Box role="group" aria-label="Proyectos por tramo" sx={{ display: 'flex', minWidth: 0, maxWidth: '100%', overflowX: 'auto', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, mx: { xs: -1.25, md: 0 } }}>
+                  {TRAMOS.map((t) => {
+                    const n = todos.filter((f) => tramoDe(f.estado) === t.v).length
+                    if (!n && tramo !== t.v) return null
+                    return <CifraEnLinea key={t.v} n={n} rotulo={t.t} activa={tramo === t.v} alPulsar={() => setTramo(tramo === t.v ? '' : t.v)} titulo={`${t.ayuda} Toque para ver solo estos.`} />
+                  })}
+                </Box>
+              )}
+              {botonNuevo}
+            </FranjaTitulo>
+            {/* Debajo, más ligera: el buscador, la vista y «Actualizar». */}
+            <BarraModulo alActualizar={cargar}>
+              {todos.length > 3 && (
+                <Buscador valor={texto} alCambiar={setTexto} placeholder="Buscar por título, código o número" sx={{ display: 'flex', flex: '1 1 240px', maxWidth: 520 }} />
+              )}
+              {todos.length > 0 && (
+                <Segmentado etiqueta="Vista" valor={modo} alElegir={cambiarModo}
+                  opciones={[{ v: 'tarjetas', t: 'Lista', titulo: 'Una fila por proyecto, con su avance y su etapa' }, { v: 'etapas', t: 'Tablero', titulo: 'Una columna por etapa del camino' }]} />
+              )}
+            </BarraModulo>
             <ElegirEntrada
               ancla={anclaNuevo}
               alCerrar={() => setAnclaNuevo(null)}
@@ -441,42 +509,28 @@ export default function Proyectos() {
               alManual={() => { setModoNuevo('manual'); abrirNuevo(true) }}
               alPrompt={() => { setModoNuevo('prompt'); setTextoPegar(''); abrirNuevo(true) }}
             />
-            {filas && filas.length > 0 && <Resumen filas={filas} estado={estado} alElegir={setEstado} />}
-            {filas && filas.length > 0 && (
-              <Box sx={{ display: 'flex', gap: 1, mb: 2, flexWrap: 'wrap', alignItems: 'center' }}>
-                {filas.length > 3 && (
-                  <TextField
-                    placeholder="Buscar por título, código o número"
-                    value={texto}
-                    onChange={(e) => setTexto(e.target.value)}
-                    sx={{ flex: 1, minWidth: 220, bgcolor: 'background.paper' }}
-                    InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }}
-                  />
-                )}
-                <Box sx={{ flex: filas.length > 3 ? 'none' : 1 }} />
-                <ToggleButtonGroup size="small" exclusive value={modo} onChange={(_, m) => cambiarModo(m)} aria-label="Vista" sx={{ bgcolor: 'background.paper' }}>
-                  <ToggleButton value="tarjetas" sx={{ gap: 0.75, textTransform: 'none', px: 1.5 }}>
-                    <GridViewOutlinedIcon fontSize="small" /> Tarjetas
-                  </ToggleButton>
-                  <ToggleButton value="etapas" sx={{ gap: 0.75, textTransform: 'none', px: 1.5 }}>
-                    <ViewKanbanOutlinedIcon fontSize="small" /> Por etapa
-                  </ToggleButton>
-                </ToggleButtonGroup>
-              </Box>
-            )}
             {filas === null ? (
-              <LinearProgress />
+              <LinearProgress sx={{ borderRadius: 2 }} />
             ) : filas.length === 0 ? (
-              <EstadoVacio titulo="Todavía no hay proyectos" texto="Cree el primero con «Nuevo proyecto de ley»." />
-            ) : modo === 'etapas' ? (
-              <Tablero filas={visibles} alAbrir={(id) => navegar(`/proyectos/${id}`)} />
-            ) : (
-              <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fill, minmax(330px, 1fr))' } }}>
-                {visibles.map((f) => <TarjetaProyecto key={f.id} f={f} alAbrir={() => navegar(`/proyectos/${f.id}`)} />)}
+              <Box sx={FICHA}><VacioFicha icono={<EditNoteOutlinedIcon />} titulo="Todavía no hay proyectos" texto="Cree el primero con «Nuevo proyecto de ley»." /></Box>
+            ) : visibles.length === 0 ? (
+              <Box sx={FICHA}>
+                <VacioFicha icono={<EditNoteOutlinedIcon />} titulo={`Ningún proyecto coincide con ${texto.trim() ? 'la búsqueda' : 'este filtro'}`}
+                  accion={<Button onClick={() => { setTramo(''); setTexto('') }} sx={{ borderRadius: 999 }}>Ver todos</Button>} />
               </Box>
-            )}
-            {filas && filas.length > 0 && visibles.length === 0 && (
-              <Typography variant="body2" color="text.secondary">Ningún proyecto coincide con la búsqueda.</Typography>
+            ) : modo === 'etapas' ? (
+              <TableroProyectos filas={visibles.map(aTablero)} destacado={destacado?.id} soloLectura={rol() === 'invitado'} alAbrir={(f) => navegar(`/proyectos/${f.id}`)} alMover={(f, d) => void mover(f, d)} />
+            ) : (
+              <Box role="list" aria-label="Proyectos de ley" sx={{ display: 'grid', gap: { xs: 1.5, md: 2 } }}>
+                {destacado && <Box role="listitem"><ProyectoEnTinta f={destacado} alAbrir={() => navegar(`/proyectos/${destacado.id}`)} /></Box>}
+                {visibles.length > 1 && (
+                  <Box sx={{ ...FICHA, overflow: 'hidden', ...entrada(2) }}>
+                    {visibles.filter((f) => f.id !== destacado?.id).map((f, i) => (
+                      <Box role="listitem" key={f.id}><FilaProyecto f={f} orden={i + 2} primera={i === 0} alAbrir={() => navegar(`/proyectos/${f.id}`)} /></Box>
+                    ))}
+                  </Box>
+                )}
+              </Box>
             )}
           </>
         )}
@@ -521,7 +575,7 @@ export default function Proyectos() {
             FormHelperTextProps={{ sx: repetido && !error ? { color: 'warning.main' } : undefined }}
           />
           {repetido && (
-            <Button size="small" onClick={() => navegar(`/proyectos/${repetido.id}`)}>Abrir {repetido.codigo}</Button>
+            <Button size="small" data-ruta={`/proyectos/${repetido.id}`} onClick={() => navegar(`/proyectos/${repetido.id}`)}>Abrir {repetido.codigo}</Button>
           )}
         </DialogContent>
         )}

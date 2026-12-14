@@ -33,6 +33,7 @@
 %%             (correo, celular): el papel que la hoja tuvo hasta ese dia.
 %%    blanco   sin membrete, sin pie y sin marca de agua; solo el folio.
 %%    memoria  el de la ayuda memoria: cabecera corrida y pie del despacho.
+%%    apaisado la hoja HORIZONTAL, para matrices y cuadros anchos.
 %%  Un valor desconocido cae en camara.
 \setmeta{papel}{camara}
 \newcommand{\hoja@papel@camara}{\usarmembrete{camara}\usarpiecongreso}
@@ -69,6 +70,43 @@
   \pagestyle{hojamemoria}%
   \IfFontExistsTF{EB Garamond}{\setmainfont{EB Garamond}[Ligatures=TeX]\normalfont}{}%
   \let\hojaencabezado\hoja@encabezado@memoria}
+%% --- apaisado: la hoja HORIZONTAL (2026-12-10) -------------------------
+%%  Para la matriz de la Semana de Representacion, que se armaba como LaTeX
+%%  suelto porque la hoja no tenia como ponerse horizontal (solo giraba cada
+%%  cuadro, con su salto de pagina y el membrete de costado). Toda la hoja en
+%%  A4 horizontal, con margenes de 1.5 cm; la cabecera corrida y el pie del
+%%  despacho son los de la ayuda memoria, y sus titulos tambien. La letra es
+%%  la de los datos (Inter): una matriz se lee como un cuadro, no como prosa.
+%%  El giro del papel va ANTES de empezar el documento (\hoja@antes@apaisado):
+%%  geometry cierra el tamano del papel al empezar y \newgeometry ya no lo
+%%  cambia. Un cuadro que pida pagina horizontal (entorno landscape, que pone
+%%  el serializador) aqui no gira nada: la hoja ya lo es.
+\newcommand{\hoja@antes@apaisado}{%
+  \geometry{a4paper, landscape, includehead, top=1.1cm, headheight=0.75cm, headsep=0.7cm,
+    left=1.5cm, right=1.5cm, bottom=1.9cm, footskip=1.0cm}%
+  % Inter no trae cursiva entre las fuentes del marco: se inclina la redonda, que en un cuadro basta para distinguir.
+  \setmainfont{Inter-Regular.ttf}[BoldFont=Inter-Bold.ttf,
+    ItalicFont=Inter-Regular.ttf, ItalicFeatures={FakeSlant=0.16},
+    BoldItalicFont=Inter-Bold.ttf, BoldItalicFeatures={FakeSlant=0.16},
+    Ligatures=TeX, RawFeature={+tnum}]%
+  \renewcommand{\normalsize}{\@setfontsize\normalsize{9.5}{12.5}}%
+  % Los cuadros «datos» piden \fuentegrafico (sin cursiva): aqui es la letra de la hoja, que si la tiene.
+  \def\fuentegrafico{\rmfamily}}
+\newcommand{\hoja@papel@apaisado}{%
+  \sinmarcaagua
+  \setlength{\headwidth}{\textwidth}%
+  \pagestyle{hojamemoria}%
+  \normalsize
+  \ifdefined\landscape\renewenvironment{landscape}{}{}\fi
+  % Las celdas de los cuadros, en bandera: justificar una columna angosta abre huecos entre las palabras. Va en lo
+  % que LaTeX ejecuta al abrir cada celda p{}; \tabularnewline devuelve a «\\» su oficio de cerrar la fila, que
+  % \raggedright le quita.
+  \g@addto@macro\@arrayparboxrestore{\raggedright\let\\\tabularnewline}%
+  \let\hojaencabezado\hoja@encabezado@memoria}
+\AddToHook{begindocument/before}{%
+  \ifcsname hoja@antes@\csname despacho@meta@papel\endcsname\endcsname
+    \csname hoja@antes@\csname despacho@meta@papel\endcsname\endcsname
+  \fi}
 \AtBeginDocument{%
   \ifcsname hoja@papel@\csname despacho@meta@papel\endcsname\endcsname
     \csname hoja@papel@\csname despacho@meta@papel\endcsname\endcsname

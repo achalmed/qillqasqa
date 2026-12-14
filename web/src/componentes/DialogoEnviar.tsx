@@ -16,6 +16,15 @@
  * número de WhatsApp se copia aparte, quien envía elige con qué forma de su nombre firma, y lo que cambia en el
  * formulario (saludo, presentación, coordinación, agradecimiento, despedida, firma) se recuerda en el servidor para
  * los documentos siguientes; «Restablecer» vuelve a la plantilla.
+ *
+ * 2026-12-11 (Edison: «ya he enviado por correo, ¿en qué momento va a cambiar eso para subir el cargo?»): lo enviado
+ * por cuenta propia (el correo de uno, su WhatsApp, en persona) se declara en la primera pantalla, sin armar ningún
+ * mensaje: por dónde fue, «Marcar enviado» y, si ya lo hay, «Subir el cargo». Con eso el paso avanza a «Subir cargo».
+ *
+ * 2026-12-11 (Edison: «enviar un documento por sus diferentes canales y registrar la constancia de recepción de cada
+ * uno; no siempre por todos»): cada vía dice en qué va con ese destinatario (enviado, con constancia) y ninguna cierra
+ * a las demás: lo enviado por correo puede salir también por WhatsApp y por mesa de partes, cada una con su constancia
+ * (`canalesEntrega.ts`). «¿Ya lo envió por su cuenta?» se marca por vía, no una sola vez.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Alert from '@mui/material/Alert'
@@ -44,13 +53,15 @@ import LocalPrintshopOutlinedIcon from '@mui/icons-material/LocalPrintshopOutlin
 import MailOutlineIcon from '@mui/icons-material/MailOutline'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
+import { mostrarRelacionado } from '../viasDestinatario'
 import { PALETA, api, descargarArchivo, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { copiarTexto } from './qillqasqa/pegar'
 import { copiarTextoConFormato } from './qillqasqa/apoyo'
-import { RECORDABLES, difiereDeFabrica, numeroParaCopiar } from '../mensajeEnvio'
+import { RECORDABLES, difiereDeFabrica, enlaceCorreo, numeroParaCopiar } from '../mensajeEnvio'
 import { DialogoMesaDePartes, PegarResultado, hayMesaDePartes } from './qillqasqa/piezas'
 import DialogoCargo, { type DatosCargo, type Medio } from './DialogoCargo'
 import { EVENTO_ADJUNTOS } from './Adjuntos'
+import { canalesDe, estadoDeCanal, type CargoDeCanal } from '../canalesEntrega'
 
 type Via = 'mesa_partes' | 'whatsapp' | 'correo' | 'presencial'
 type Estado = 'pendiente' | 'enviado' | 'confirmado'
@@ -69,6 +80,9 @@ interface Destino {
   correos: Contacto[]
   mesa_partes: boolean
   canal: string
+  institucion_ficha?: { id: number; nombre: string; siglas: string } | null
+  /** La vía que ya se usó con este destinatario en un documento anterior, y si por ella respondió (2026-12-13). */
+  previa?: { via: Via; respondida: boolean; numero: string; fecha: string; usadas: Partial<Record<Via, number>> } | null
 }
 interface Plantilla {
   clave: string
@@ -137,11 +151,15 @@ const ESTADO_TEXTO: Record<Estado, string> = {
 const hora = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('es-PE', { timeZone: 'America/Lima', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''
 
-/** La vía que conviene primero: la que el Directorio dice para la institución; si no dice, la que tiene dato. */
+/** La vía que conviene primero (2026-12-13, Edison: «la recomendada debe ser la que ya se usó anteriormente y fue
+ *  respondida, a menos que manualmente lo cambie»): la que el Directorio fija a mano para la institución; si no fija
+ *  ninguna, la que ya dio respuesta con este destinatario; después, la mesa virtual y la que tiene dato. */
 function viaSugerida(d: Destino | undefined): Via | '' {
   if (!d) return ''
-  if (d.canal === 'virtual' || (!d.canal && d.mesa_partes)) return 'mesa_partes'
+  if (d.canal === 'virtual') return 'mesa_partes'
   if (d.canal === 'whatsapp' || d.canal === 'correo' || d.canal === 'presencial') return d.canal
+  if (d.previa?.respondida) return d.previa.via
+  if (d.mesa_partes) return 'mesa_partes'
   if (d.whatsapp.length) return 'whatsapp'
   if (d.correos.length) return 'correo'
   return ''
@@ -194,6 +212,11 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
   const [mesa, setMesa] = useState(false)
   const [pegar, setPegar] = useState(false)
   const [captura, setCaptura] = useState<File | null>(null)
+  // Los cargos ya subidos (con su medio), para decir en cada vía si tiene su constancia.
+  const [cargos, setCargos] = useState<(CargoDeCanal & { categoria: string })[]>([])
+  // Por dónde se envió lo que ya salió por cuenta propia (la primera pantalla, 2026-12-11).
+  // La vía de la que se está marcando el envío o subiendo el cargo desde su tarjeta.
+  const [yaVia, setYaVia] = useState<Via>('correo')
   const pdfListo = useRef<File | null>(null)
   const puedeCompartir = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
@@ -221,7 +244,37 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
     return () => { vivo = false }
   }, [documentoId])
 
+  useEffect(() => {
+    setCargos([])
+    if (documentoId == null) return
+    let vivo = true
+    const leer = () => {
+      api<(CargoDeCanal & { categoria: string })[]>(`/api/documentos/${documentoId}/adjuntos`)
+        .then((l) => { if (vivo) setCargos((l || []).filter((a) => a.categoria === 'recepcion' || a.categoria === 'recepcion_copia')) })
+        .catch(() => {})
+    }
+    leer()
+    window.addEventListener(EVENTO_ADJUNTOS, leer)
+    return () => { vivo = false; window.removeEventListener(EVENTO_ADJUNTOS, leer) }
+  }, [documentoId])
+
   const destino = prep?.destinos.find((d) => d.clave === clave) ?? prep?.destinos[0]
+  // El Directorio del panel de al lado sigue al destinatario ELEGIDO (2026-12-13, Edison: «puse el botón Enviar pero el
+  // Directorio no cambió»): a su ficha si el servidor la reconoció (aunque el documento no guarde su número), o a la de
+  // su entidad. Con varios destinatarios, cada uno trae la suya al elegirlo.
+  const fichaDestino = destino?.personas.length === 1 ? `/directorio?contacto=${destino.personas[0].id}`
+    : destino?.institucion_ficha ? `/directorio?pestana=instituciones&ver=${destino.institucion_ficha.id}` : null
+  useEffect(() => { mostrarRelacionado(fichaDestino) }, [fichaDestino])
+  // Los canales por los que ya salió hacia ESE destino: sus cargos (los del único destinatario, cualquiera) y sus envíos.
+  const canales = useMemo(() => {
+    if (!prep || !destino) return []
+    const copia = destino.rol === 'copia'
+    const unico = !copia && prep.destinos.filter((d) => d.rol !== 'copia').length <= 1
+    return canalesDe(
+      cargos.filter((c) => c.categoria === (copia ? 'recepcion_copia' : 'recepcion') && (unico || c.etiqueta === destino.clave)),
+      prep.envios.filter((e) => e.clave === destino.clave),
+    )
+  }, [prep, destino, cargos])
   const plantilla = prep?.plantillas.find((p) => p.clave === finalidad)
   const opciones: Contacto[] = via === 'whatsapp' ? destino?.whatsapp ?? [] : via === 'correo' ? destino?.correos ?? [] : []
   const destinoContacto = contacto === OTRO ? otro.trim() : contacto
@@ -356,6 +409,24 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
     }
   }
 
+  // Lo que ya se envió por cuenta propia: se declara enviado por esa vía, sin mensaje que copiar ni abrir.
+  const marcarYaEnviado = async (yaVia: Via) => {
+    if (!prep || !destino) return
+    setYaVia(yaVia)
+    setOcupado('ya')
+    try {
+      const r = await api<Respuesta>(`/api/documentos/${prep.documento.id}/envios`, {
+        method: 'POST',
+        body: JSON.stringify({ via: yaVia, destino: destino.clave, finalidad, valores, firma, contacto: '', estado: 'enviado' }),
+      })
+      aplicarRespuesta(r, 'Marcado enviado. Cuando tenga el cargo, súbalo.')
+    } catch (e) {
+      setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudo marcar enviado.' })
+    } finally {
+      setOcupado('')
+    }
+  }
+
   const declarar = async (estado: Estado | 'anulado', texto: string) => {
     if (!prep) return
     if (!registrado) {
@@ -410,7 +481,7 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
 
   const abrirCorreo = () => {
     if (!vista) return
-    window.location.href = `mailto:${encodeURIComponent(destinoContacto)}?subject=${encodeURIComponent(vista.asunto_correo)}&body=${encodeURIComponent(vista.texto)}`
+    window.location.href = enlaceCorreo(destinoContacto, vista.asunto_correo, vista.texto)
     void registrar('', '')
   }
 
@@ -454,7 +525,8 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
   }
 
   // La captura (o el cargo firmado en físico) se sube como cargo con su medio: es opcional.
-  const elegirCaptura = () => {
+  const elegirCaptura = (de?: Via) => {
+    if (de) setYaVia(de)
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = '.pdf,.jpg,.jpeg,.png'
@@ -487,20 +559,69 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
 
   // --- piezas de la pantalla -----------------------------------------------------------------------------------
 
-  const tarjetaVia = (v: Via, titulo: string, detalle: string, icono: JSX.Element, sugerida: boolean, deshabilitada = false) => (
-    <ButtonBase key={v} onClick={() => elegirVia(v)} disabled={deshabilitada} focusRipple
-      sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-start', gap: 1.5, p: 1.5, borderRadius: 2.5, textAlign: 'left', width: '100%',
-        border: '1px solid', borderColor: sugerida ? 'text.primary' : 'divider', opacity: deshabilitada ? 0.5 : 1,
+  /** Lo que se TIENE para una vía con el destinatario elegido (2026-12-13, Edison: «saber rápidamente si cuenta con ese
+   *  medio»): el dato del Directorio (el número, el correo, la mesa virtual) o que falta. En físico no depende de un dato. */
+  const datoDeVia = (v: Via): { hay: boolean; texto: string } | null => {
+    if (!destino) return null
+    if (v === 'mesa_partes') return destino.mesa_partes ? { hay: true, texto: 'Mesa virtual' } : { hay: false, texto: 'Sin mesa virtual' }
+    if (v === 'whatsapp') return destino.whatsapp.length ? { hay: true, texto: destino.whatsapp[0].numero ?? 'Con celular' } : { hay: false, texto: 'Sin celular' }
+    if (v === 'correo') return destino.correos.length ? { hay: true, texto: destino.correos[0].correo ?? 'Con correo' } : { hay: false, texto: 'Sin correo' }
+    return null
+  }
+  const tarjetaVia = (v: Via, titulo: string, detalle: string, icono: JSX.Element, sugerida: boolean, deshabilitada = false) => {
+    const dato = datoDeVia(v)
+    const antes = destino?.previa?.usadas?.[v] ?? 0
+    // Por qué se sugiere: lo fijó el Directorio o por ella ya respondió.
+    const motivo = !sugerida ? '' : destino?.canal ? 'sugerida · la del Directorio'
+      : destino?.previa?.respondida && destino.previa.via === v ? `sugerida · por aquí respondió${destino.previa.numero ? ` (${destino.previa.numero})` : ''}` : 'sugerida'
+    // En qué va esta vía con el destinatario elegido; vacía si aún no se usó.
+    const usada = estadoDeCanal(canales.find((c) => c.medio === v))
+    // Lo ya hecho por esta vía con este destinatario: de ahí salen sus dos acciones (2026-12-13, Edison: «estas dos
+    // opciones deben estar dentro de cada medio o canal de envío, no afuera»).
+    const marcado = prep?.envios.some((e) => e.clave === (destino?.clave ?? '') && e.via === v && e.estado !== 'pendiente') ?? false
+    const conCargo = canales.some((c) => c.medio === v && c.cargos.length > 0)
+    return (
+    <Box key={v} sx={{ borderRadius: 2.5, border: '1px solid', borderColor: sugerida ? 'text.primary' : 'divider', overflow: 'hidden' }}>
+    <ButtonBase onClick={() => elegirVia(v)} disabled={deshabilitada} focusRipple
+      sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-start', gap: 1.5, p: 1.5, pb: 1, textAlign: 'left', width: '100%',
+        opacity: deshabilitada ? 0.5 : 1,
         '&:hover': { bgcolor: PALETA.superficieTenue } }}>
       <Box sx={{ color: 'text.secondary', mt: 0.25 }}>{icono}</Box>
       <Box sx={{ minWidth: 0 }}>
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-          {titulo}{sugerida && <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>sugerida</Typography>}
+          {titulo}{sugerida && <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>{motivo}</Typography>}
         </Typography>
-        <Typography variant="caption" color="text.secondary">{detalle}</Typography>
+        <Typography variant="caption" color={usada ? 'text.primary' : 'text.secondary'} sx={{ display: 'block' }}>{usada || detalle}</Typography>
       </Box>
+      {/* A la derecha, en una línea tenue: el dato que hay (punto verde) o que falta (punto hueco), y si ya se usó antes. */}
+      {(dato || antes > 0) && (
+        <Box sx={{ ml: 'auto', pl: 1, flexShrink: 0, maxWidth: '46%', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.25, textAlign: 'right' }}>
+          {dato && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, minWidth: 0, maxWidth: '100%' }}>
+              <Box aria-hidden sx={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, bgcolor: dato.hay ? PALETA.exito : 'transparent', boxShadow: dato.hay ? 'none' : `inset 0 0 0 1.5px ${PALETA.textoTenue}` }} />
+              <Typography variant="caption" noWrap sx={{ color: dato.hay ? 'text.primary' : 'text.secondary', minWidth: 0 }}>{dato.texto}</Typography>
+            </Box>
+          )}
+          {antes > 0 && <Typography variant="caption" color="text.secondary" noWrap>{antes === 1 ? 'usada 1 vez antes' : `usada ${antes} veces antes`}</Typography>}
+        </Box>
+      )}
     </ButtonBase>
-  )
+      {/* Si ya salió por su cuenta: se marca aquí y aquí se sube su cargo. La mesa de partes no se declara: la prueba su cargo. */}
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, pl: 6.5, pr: 1, pb: 0.75, flexWrap: 'wrap' }}>
+        {v !== 'mesa_partes' && !marcado && !conCargo && (
+          <Button size="small" color="inherit" disabled={!!ocupado || !destino} onClick={() => void marcarYaEnviado(v)}
+            sx={{ color: 'text.secondary', fontWeight: 500, minHeight: 28, px: 1 }}>
+            {ocupado === 'ya' && yaVia === v ? 'Marcando…' : 'Ya lo envié'}
+          </Button>
+        )}
+        <Button size="small" color="inherit" startIcon={<UploadFileIcon sx={{ fontSize: '16px !important' }} />} disabled={!!ocupado} onClick={() => elegirCaptura(v)}
+          sx={{ color: marcado && !conCargo ? 'text.primary' : 'text.secondary', fontWeight: marcado && !conCargo ? 600 : 500, minHeight: 28, px: 1 }}>
+          {conCargo ? 'Subir otra constancia' : 'Subir el cargo'}
+        </Button>
+      </Box>
+    </Box>
+    )
+  }
 
   // Con un destino, solo se dice a quién va; con varios (destinatarios y copias, 2026-11-12), cambiarlo es una acción
   // explícita que rehace el mensaje.
@@ -543,7 +664,7 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
         </Button>
       )}
       {registrado?.estado === 'confirmado' && (
-        <Button size="small" variant="outlined" startIcon={<UploadFileIcon />} disabled={!!ocupado} onClick={elegirCaptura}>
+        <Button size="small" variant="outlined" startIcon={<UploadFileIcon />} disabled={!!ocupado} onClick={() => elegirCaptura()}>
           {via === 'presencial' ? 'Subir el cargo firmado' : 'Subir la captura (opcional)'}
         </Button>
       )}
@@ -682,6 +803,10 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
   const sugerida = viaSugerida(destino)
   const eleccion = prep && (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+      {prep.destinos.length > 1 && selectorDestino}
+      {canales.length > 0 && (
+        <Typography variant="caption" color="text.secondary">Puede salir por más de una vía: cada una guarda su envío y su constancia.</Typography>
+      )}
       {tarjetaVia('mesa_partes', 'Mesa de partes', hayMesaDePartes() ? 'La mesa virtual de la entidad; queda enviado con el cargo.' : 'No disponible aquí.',
         <AccountBalanceOutlinedIcon />, sugerida === 'mesa_partes', !hayMesaDePartes())}
       {tarjetaVia('whatsapp', 'WhatsApp', destino?.whatsapp.length ? 'Mensaje listo para enviar, con el PDF.' : 'Mensaje listo; sin celular en el Directorio.',
@@ -732,7 +857,7 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
         </DialogContent>
       </Dialog>
       {documentoId != null && (
-        <DialogoMesaDePartes documentoId={mesa ? documentoId : null} alCerrar={() => { setMesa(false); alCerrar() }} />
+        <DialogoMesaDePartes documentoId={mesa ? documentoId : null} alCerrar={() => { setMesa(false); alCerrar() }} alVolver={() => setMesa(false)} />
       )}
       <Dialog open={pegar} onClose={() => setPegar(false)} fullWidth maxWidth="md" fullScreen={angosta} scroll="paper">
         <DialogTitle>Pegar la respuesta de la IA</DialogTitle>
@@ -767,7 +892,7 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
           destinatarios={prep.destinos.filter((d) => d.rol !== 'copia').length > 1 ? prep.destinos.filter((d) => d.rol !== 'copia').map((d) => d.clave) : []}
           destinatario={destino?.rol === 'copia' || prep.destinos.filter((d) => d.rol !== 'copia').length > 1 ? destino?.clave ?? '' : ''}
           copia={destino?.rol === 'copia'}
-          medioInicial={(via === 'presencial' ? 'presencial' : via ?? 'whatsapp') as Medio}
+          medioInicial={(via ?? yaVia) as Medio}
           subiendo={ocupado === 'captura'} alSubir={(d) => void subirCaptura(d)} alCancelar={() => setCaptura(null)} />
       )}
       <Snackbar open={aviso !== null} autoHideDuration={6000} onClose={() => setAviso(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>

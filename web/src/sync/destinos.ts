@@ -137,7 +137,7 @@ export async function elegirCarpeta(
 }
 
 const VACIO: ResumenSync = {
-  bajados: 0, actualizados: 0, alDia: 0, errores: 0, bytes: 0, retirados: 0, carpetas: 0, revisado: false,
+  bajados: 0, actualizados: 0, alDia: 0, errores: 0, bytes: 0, retirados: 0, carpetas: 0, revisado: false, fallos: [],
 }
 
 /** Las dos vueltas de una misma sincronización, en un solo resumen. Pura. */
@@ -146,11 +146,12 @@ function unir(a: ResumenSync, b: ResumenSync): ResumenSync {
     bajados: a.bajados + b.bajados,
     actualizados: a.actualizados + b.actualizados,
     alDia: b.alDia,   // el estado final de la carpeta, no la suma de las dos vueltas
-    errores: a.errores + b.errores,
+    errores: b.errores,   // la segunda vuelta reintenta lo que falló en la primera: lo que cuenta es cómo quedó
     bytes: a.bytes + b.bytes,
     retirados: a.retirados + b.retirados,
     carpetas: a.carpetas + b.carpetas,
     revisado: a.revisado || b.revisado,
+    fallos: b.fallos,
   }
 }
 
@@ -211,8 +212,11 @@ export async function sincronizarEn(
 
   // 3) Si entró algún firmado, su FIRM-… oficial ya existe en el servidor: una segunda vuelta lo trae en
   //    esta misma sincronización, sin esperar a la siguiente.
-  if (firmados.some((f) => f.estado === 'incorporado')) {
-    alPaso?.('Trayendo los firmados que se acaban de incorporar…')
+  //    También si solo se APARTÓ alguno (2026-12-11, el oficio 0279): una carpeta con el nombre anterior no se
+  //    aparta mientras guarde un «…[R].pdf», y esa limpieza corre en el paso 1, antes de mirar los firmados. Sin
+  //    esta vuelta, la carpeta vieja se quedaba junto a la nueva hasta que otro documento cambiara.
+  if (firmados.some((f) => f.estado === 'incorporado' || f.apartado)) {
+    alPaso?.(firmados.some((f) => f.estado === 'incorporado') ? 'Trayendo los firmados que se acaban de incorporar…' : 'Ordenando la carpeta…')
     const m2 = await obtenerManifiesto()
     resumen = unir(resumen, await sincronizar(dir, m2.archivos, alProgresar, { sello: m2.sello, recordar }))
   }
@@ -228,6 +232,6 @@ export async function sincronizarEn(
 /** «3 nuevos, 1 actualizado», para el aviso al terminar. */
 export function textoResumen(r: ResumenSync): string {
   const partes = [`${r.bajados} nuevo${r.bajados === 1 ? '' : 's'}`, `${r.actualizados} actualizado${r.actualizados === 1 ? '' : 's'}`]
-  if (r.errores) partes.push(`${r.errores} con error`)
+  if (r.errores) partes.push(`${r.errores} sin copiar`)
   return partes.join(', ')
 }

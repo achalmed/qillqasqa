@@ -42,6 +42,7 @@ import WhatsAppIcon from '@mui/icons-material/WhatsApp'
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline'
 import { PALETA, api, subirArchivo } from '@qillqa/tiqsi'
 import { pdfEnLinea } from '@qillqa/tiqsi/estilo'
+import { VisorIncrustado, hayVisorIncrustado } from './qillqasqa/piezas'
 
 export type Medio = 'mesa_partes' | 'correo' | 'whatsapp' | 'presencial'
 
@@ -120,10 +121,15 @@ export default function DialogoCargo({ documentoId, archivo, destinatarios, dest
     setEleccion(inicial(respaldo))
     setSugerido('')
     let vivo = true
-    api<{ destinos: Opcion[] }>(`/api/documentos/${documentoId}/destinos`)
+    api<{ destinos: (Opcion & { devuelve_cargo?: boolean })[] }>(`/api/documentos/${documentoId}/destinos`)
       .then((r) => {
-        if (!vivo || !r.destinos.length) return
-        const lista = r.destinos.map((d) => ({ clave: d.clave, rol: d.rol }))
+        if (!vivo) return
+        // Quien no devuelve cargo (el Oficial Mayor, la Mesa Directiva) no se ofrece (2026-12-11); la copia de la fila
+        // que abrió la ventana, siempre.
+        const lista = r.destinos
+          .filter((d) => d.devuelve_cargo !== false || (copia && d.rol === 'copia' && d.clave === destinatario))
+          .map((d) => ({ clave: d.clave, rol: d.rol }))
+        if (!lista.length) return
         setOpciones(lista)
         setEleccion((e) => (lista.some((o) => llave(o) === e) ? e : inicial(lista)))
       })
@@ -193,7 +199,11 @@ export default function DialogoCargo({ documentoId, archivo, destinatarios, dest
   }
 
   const ayudaLeida = (si: boolean, sino: string) => (leyendo ? 'Leyendo el cargo…' : si ? 'Leído del sello del cargo; compruébelo.' : sino)
-  const vista = imagen ? (
+  // En la computadora, el visor de una sola barra (2026-12-11): buscar, hoja, zoom y girar sobre el PDF o la foto, sin la
+  // barra propia del lector del navegador. Sin anfitrión, lo de antes.
+  const vista = conVista && hayVisorIncrustado() ? (
+    <VisorIncrustado url={url} nombre={archivo.name} sx={{ borderRadius: 2 }} />
+  ) : imagen ? (
     <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', p: 1, bgcolor: PALETA.superficieMedia, borderRadius: 2 }}>
       <Box component="img" src={url} alt={archivo.name} sx={{ maxWidth: '100%', height: 'auto' }} />
     </Box>

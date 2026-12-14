@@ -28,6 +28,8 @@ export interface DocRapido {
   id: number
   estado: string
   numero_completo: string
+  /** El número oficial (null en un borrador): por él, o por el «#id», salta el visor (`buscarSalto`). */
+  numero?: number | null
   asunto: string
   tipo_nombre?: string
   destinatario?: string
@@ -252,3 +254,26 @@ export function laminaTras(gesto: Gesto, archivos: readonly { clave: string }[],
 /** Cuántas veces se ha mostrado la guía de gestos; tras TRES, ya no (se recuerda por aparato). */
 export const VECES_GUIA = 3
 export const CLAVE_GUIA = 'qillqa_visor_guia'
+
+/**
+ * A qué documento SALTA el visor con lo que se escribe en su cuadrito (2026-12-11, Edison: «un cuadrito para poner
+ * el número de documento y salte de frente ahí, y el número de borrador también»). «#600» es el identificador de un
+ * borrador; un número a secas, el número oficial, primero entre los del mismo tipo que el que se está viendo (hay un
+ * Oficio 12 y una Carta 12) y, si ninguno lo lleva, el identificador. `null`: no está en la lista que se recorre.
+ */
+export function buscarSalto<T extends DocRapido>(texto: string, docs: readonly T[], actual?: T | null): T | null {
+  const limpio = texto.trim()
+  const n = Number(limpio.replace(/^#\s*/, '').replace(/^0+(?=\d)/, ''))
+  if (!/^#?\s*\d+$/.test(limpio) || !Number.isInteger(n)) return null
+  const porId = docs.find((d) => d.id === n) ?? null
+  if (limpio.startsWith('#')) return porId
+  const conNumero = docs.filter((d) => d.numero === n)
+  return conNumero.find((d) => actual && d.tipo_nombre === actual.tipo_nombre) ?? conNumero[0] ?? porId
+}
+
+/**
+ * Cuál es el documento que se está viendo, junto al «3/367» del visor (2026-12-11, Edison: «aquí debería mostrar el
+ * número de documento o de borrador también»): «N.° 283» si ya tiene número y «#624» si es un borrador. Es lo mismo
+ * que se escribe en el cuadrito para saltar a él.
+ */
+export const senaDocumento = (d: Pick<DocRapido, 'id' | 'numero'>): string => (d.numero != null ? `N.° ${d.numero}` : `#${d.id}`)

@@ -18,13 +18,18 @@
  *     como su navegador no muestra PDF dentro de la página, con «Abrir PDF»;
  *   - `?ver=territorio`: las provincias recorridas y los pedidos de todas las
  *     semanas juntos.
+ *
+ * 2026-12-13, el mosaico (Edison: «cada módulo de acuerdo a su realidad»): aquí cada semana es una ficha con su avance.
+ * Arriba, la franja con el título y su contexto (semanas, actividades, provincias, pedidos; la que está en curso) y, a
+ * la derecha, los informes por estado como cifras que filtran y «Nueva semana». La única pieza en tinta es la semana en
+ * curso (o, si ninguna lo está, la más reciente de las que se ven), con su código, tema, fechas, el avance de su informe
+ * en un anillo y el botón redondo de abrir; las demás son fichas claras que pasan a tinta al acercar el cursor.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import Typography from '@mui/material/Typography'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
-import Chip from '@mui/material/Chip'
 import Alert from '@mui/material/Alert'
 import TextField from '@mui/material/TextField'
 import InputAdornment from '@mui/material/InputAdornment'
@@ -37,9 +42,6 @@ import { useTheme } from '@mui/material/styles'
 import SearchIcon from '@mui/icons-material/Search'
 import CloseIcon from '@mui/icons-material/Close'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
-import AssignmentOutlinedIcon from '@mui/icons-material/AssignmentOutlined'
-import DateRangeOutlinedIcon from '@mui/icons-material/DateRangeOutlined'
-import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined'
 import EditNoteOutlinedIcon from '@mui/icons-material/EditNoteOutlined'
 import AddIcon from '@mui/icons-material/Add'
 import DownloadingOutlinedIcon from '@mui/icons-material/DownloadingOutlined'
@@ -50,7 +52,10 @@ import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined'
 import { archivosSemana } from '../componentes/semana/modelo'
 import DialogoExportarMd from '../componentes/semana/DialogoExportarMd'
 import MenuItem from '@mui/material/MenuItem'
-import { PALETA, api, confirmar, Marco, VisorPdf, EstadoVacio, ElegirEntrada } from '@qillqa/tiqsi'
+import { PALETA, api, confirmar, Marco, VisorPdf, ElegirEntrada, ANCHO_RIEL, AsaLista, RielLista, usePanelRecogido, Cuenta, entrada,
+  Anillo, BotonRedondo, CifraEnLinea, FICHA, FICHA_MENOR, FranjaTitulo, TINTA, VacioFicha, aTinta, filaVelo } from '@qillqa/tiqsi'
+import CheckIcon from '@mui/icons-material/Check'
+import { avanceDeLista } from '../componentes/semana/avance'
 import { esAdmin } from '../componentes/qillqasqa/apoyo'
 import { mensajePegado, textoDeMensaje } from '../componentes/qillqasqa/pegar'
 import Link from '@mui/material/Link'
@@ -76,6 +81,10 @@ interface Semana {
   /** registrados → derivados → respondidos → cerrados (lo que traiga el expediente). */
   pedidos_estado: Partial<Record<EtapaPedido, number>>
   pdfs: Pdf[]
+  /** Solo en las semanas del sistema (`GET /api/semanas`): con ellos se calcula el anillo de avance. */
+  actividades?: number
+  estado_informe?: string
+  documento_id?: number | null
 }
 type EtapaPedido = 'registrados' | 'derivados' | 'respondidos' | 'cerrados'
 /** Una semana registrada, tal como la da `GET /api/semanas` (de la base; auditoría SR-08). */
@@ -93,10 +102,14 @@ interface SemanaRegistrada {
   pedidos: number
   pedidos_estado?: Partial<Record<EtapaPedido, number>>
   pdfs: Pdf[]
+  actividades?: number
+  estado_informe?: string
+  documento_id?: number | null
 }
 const desdeLaBase = (s: SemanaRegistrada): Semana => ({
   carpeta: s.carpeta, id: s.codigo, informe: s.informe, tema: s.tema, inicio: s.inicio, fin: s.fin, estado: s.estado,
   provincias: s.provincias, distritos: s.distritos ?? [], pedidos: s.pedidos || null, pedidos_estado: s.pedidos_estado ?? {}, pdfs: s.pdfs,
+  actividades: s.actividades ?? 0, estado_informe: s.estado_informe ?? '', documento_id: s.documento_id ?? null,
 })
 const ETAPAS: EtapaPedido[] = ['registrados', 'derivados', 'respondidos', 'cerrados']
 interface Elegido {
@@ -123,33 +136,34 @@ const dias = (s: Semana) => {
   return a && b ? Math.round((b.getTime() - a.getTime()) / 86400000) + 1 : 0
 }
 const estadoInforme = (s: Semana) => s.pdfs[0]?.estado ?? 'sin informe'
-const COLOR_ESTADO: Record<string, 'success' | 'info' | 'default' | 'warning'> = {
-  aprobado: 'success',
-  'en revisión': 'info',
-  borrador: 'default',
-  'sin informe': 'warning',
-}
+/** El color solo dice algo: lo aprobado, en verde; lo que no tiene informe, en ámbar. Lo demás, sin punto de color. */
+const PUNTO_ESTADO: Record<string, string> = { aprobado: 'success.main', 'sin informe': 'warning.main' }
 const FILTROS = ['todos', 'aprobado', 'en revisión', 'borrador', 'sin informe'] as const
+/** Cómo se lee cada estado junto a su cifra, en la franja. */
+const ROTULO_FILTRO: Record<(typeof FILTROS)[number], [string, string]> = {
+  todos: ['semanas', 'semana'], aprobado: ['informes aprobados', 'informe aprobado'], 'en revisión': ['en revisión', 'en revisión'],
+  borrador: ['en borrador', 'en borrador'], 'sin informe': ['sin informe', 'sin informe'],
+}
 /** El tema como se escribe: solo la primera letra en mayúscula («Educación superior»). */
 const conMayuscula = (t: string) => (t ? t[0].toUpperCase() + t.slice(1) : t)
 const tituloDe = (s: Semana, p: Pdf) => `${s.informe} v${p.version}${p.una_columna ? ' · una columna' : ''} — ${conMayuscula(s.tema)}`
+const hoyIso = () => new Date().toLocaleDateString('sv')
+const enCurso = (s: Semana, hoy = hoyIso()) => Boolean(s.inicio && s.fin && s.inicio <= hoy && hoy <= s.fin)
 
-function Cifra({ icono, valor, texto }: { icono: React.ReactNode; valor: React.ReactNode; texto: string }) {
-  return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, p: { xs: 1.25, sm: 1.5 }, borderRadius: 2, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', minWidth: 0 }}>
-      <Box sx={{ color: 'primary.main', display: 'grid', placeItems: 'center', '& svg': { fontSize: 22 } }}>{icono}</Box>
-      <Box sx={{ minWidth: 0 }}>
-        <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 20 }, lineHeight: 1.15 }}>{valor}</Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.3 }}>{texto}</Typography>
-      </Box>
-    </Box>
-  )
-}
+const FLECHA = <Box component="svg" viewBox="0 0 24 24" aria-hidden sx={{ width: 20, height: 20, fill: 'currentColor' }}><path d="M6 6v2h8.59L5 17.59 6.41 19 16 9.41V18h2V6z" /></Box>
 
-/** Una semana: periodo, tema, recorrido, pedidos y las dos formas de leer su informe. */
-function TarjetaSemana({ s, reciente, elegido, alLeer, registro, alAbrir, alImportar }: {
+/**
+ * Una semana, como ficha: su código y periodo, el tema, por dónde pasó, en qué va su informe y, si la semana está en el
+ * sistema, el anillo de su avance. Tocar la ficha lee el informe; el botón redondo abre la semana para trabajarla.
+ * `tinta`: la pieza que manda en la pantalla (la semana en curso o la más reciente), más grande y con su rótulo.
+ */
+function TarjetaSemana({ s, rotulo, tinta, elegido, alLeer, registro, alAbrir, alImportar, orden = 0 }: {
   s: Semana
-  reciente: boolean
+  /** Su lugar en la lista: las tarjetas entran una tras otra. */
+  orden?: number
+  /** «En curso», «La más reciente»: lo que la distingue, sobre su código. */
+  rotulo?: string
+  tinta?: boolean
   elegido: string | undefined
   alLeer: (p: Pdf) => void
   /** Id de la semana en el sistema; sin él, la semana solo existe en sus YAML. */
@@ -163,65 +177,77 @@ function TarjetaSemana({ s, reciente, elegido, alLeer, registro, alAbrir, alImpo
   const leer = (celular ? una ?? dos : dos ?? una)
   const activa = s.pdfs.some((p) => p.nombre === elegido)
   const est = estadoInforme(s)
+  // El anillo: cuánto del informe está hecho con lo que la lista sabe (periodo, actividades, borrador, aprobado, registrado).
+  const avance = registro ? avanceDeLista(s) : null
   // Lugares en una sola fila (2026-10-08): en el celular caben dos, en la computadora cuatro.
   const visibles = s.provincias.slice(0, celular ? 2 : 4)
+  const nota = tinta ? { color: 'inherit', opacity: 0.72 } : { color: 'text.secondary' }
   return (
     <Box
+      component="article" data-semana={s.carpeta} aria-label={`${s.id}: ${conMayuscula(s.tema)}`} aria-current={activa ? 'true' : undefined}
+      // 2026-10-08 (Edison): toda la tarjeta se lee con un clic; ya no hay botón «Leer».
+      role={leer ? 'button' : undefined}
+      tabIndex={leer ? 0 : undefined}
+      title={leer ? `Leer el informe de ${s.id}` : undefined}
+      onClick={() => leer && alLeer(leer)}
+      onKeyDown={(e) => { if (leer && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); alLeer(leer) } }}
       sx={{
-        borderRadius: 2.5, border: '1px solid', bgcolor: 'background.paper', overflow: 'hidden',
-        borderColor: activa ? 'primary.main' : 'divider', boxShadow: activa ? `0 0 0 1px ${PALETA.primario}59` : 'none',
+        ...(tinta ? TINTA : { ...FICHA_MENOR, ...(leer ? aTinta : {}) }),
+        display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', columnGap: 1.5, alignItems: 'stretch',
+        p: tinta ? { xs: 2, md: 2.5 } : 1.75, cursor: leer ? 'pointer' : 'default',
+        // La que se está leyendo a la derecha lleva un anillo (el mismo del filtro puesto).
+        outline: activa ? '2px solid' : 'none', outlineColor: 'text.primary', outlineOffset: 2,
+        '&:focus-visible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: 2 },
+        ...entrada(orden),
       }}
     >
-      {/* 2026-10-08 (Edison): toda la tarjeta se lee con un clic; ya no hay botón «Leer». */}
-      <Box
-        role={leer ? 'button' : undefined}
-        tabIndex={leer ? 0 : undefined}
-        onClick={() => leer && alLeer(leer)}
-        onKeyDown={(e) => { if (leer && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); alLeer(leer) } }}
-        sx={{ display: 'flex', alignItems: 'stretch', justifyContent: 'flex-start', textAlign: 'left', width: '100%', gap: 1.5, p: 1.75, cursor: leer ? 'pointer' : 'default', '&:hover': leer ? { bgcolor: PALETA.velo } : undefined }}
-      >
-        {/* El número de la semana, como una ficha de calendario. */}
-        <Box sx={{ minWidth: 64, px: 1, flexShrink: 0, borderRadius: 1.5, bgcolor: PALETA.primarioSuave, color: 'primary.main', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', py: 0.75 }}>
-          <Typography sx={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.6 }}>SEMANA</Typography>
-          <Typography sx={{ fontSize: 20, fontWeight: 700, lineHeight: 1.1 }}>{s.id.replace(/^SR-0?/, '')}</Typography>
-          {dias(s) > 0 && <Typography sx={{ fontSize: 11, opacity: 0.8 }}>{dias(s)} días</Typography>}
-        </Box>
-        <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>{periodo(s)}</Typography>
-            {reciente && <Chip size="small" label="Más reciente" color="primary" sx={{ height: 19, fontSize: 11 }} />}
+      <Box sx={{ minWidth: 0 }}>
+        {rotulo && <Typography component="p" className="ficha-nota" sx={{ m: 0, mb: 0.75, fontSize: 12, fontWeight: 600, letterSpacing: '.06em', textTransform: 'uppercase', ...nota }}>{rotulo}</Typography>}
+        <Typography component="p" sx={{ m: 0, fontSize: 12, lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', display: 'flex', flexWrap: 'wrap', columnGap: 1 }}>
+          <Box component="span" sx={{ fontWeight: 600 }}>{s.id}</Box>
+          <Box component="span" className="ficha-nota" sx={nota}>{[periodo(s), dias(s) > 0 ? `${dias(s)} días` : ''].filter(Boolean).join(' · ')}</Box>
+        </Typography>
+        <Typography component="h3" sx={{ m: 0, mt: 0.5, fontWeight: 600, fontSize: tinta ? { xs: 20, md: 22 } : 16, lineHeight: 1.3, letterSpacing: tinta ? '-0.015em' : 0, overflowWrap: 'anywhere' }}>{conMayuscula(s.tema)}</Typography>
+        {s.provincias.length > 0 && (
+          <Box className="ficha-nota" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.75, minWidth: 0, ...nota }}>
+            <PlaceOutlinedIcon sx={{ fontSize: 16, flexShrink: 0 }} />
+            <Typography variant="caption" sx={{ minWidth: 0, lineHeight: 1.3, color: 'inherit' }}>
+              {visibles.join(', ')}{s.provincias.length > visibles.length ? ` y ${s.provincias.length - visibles.length} más` : ''}
+            </Typography>
           </Box>
-          <Typography sx={{ fontWeight: 600, fontSize: 16, lineHeight: 1.3, mt: 0.25 }}>{conMayuscula(s.tema)}</Typography>
-          {s.provincias.length > 0 && (
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.75, minWidth: 0 }}>
-              <PlaceOutlinedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
-              <Typography variant="caption" color="text.secondary" sx={{ minWidth: 0, lineHeight: 1.3 }}>
-                {visibles.join(', ')}{s.provincias.length > visibles.length ? ` y ${s.provincias.length - visibles.length} más` : ''}
-              </Typography>
-            </Box>
-          )}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.75, flexWrap: 'wrap' }}>
-            <Chip size="small" label={est} color={COLOR_ESTADO[est] ?? 'default'} variant={est === 'aprobado' ? 'filled' : 'outlined'} sx={{ height: 21, fontSize: 12, textTransform: 'capitalize' }} />
-            {s.pdfs[0] && <Typography variant="caption" color="text.secondary">{s.informe} v{s.pdfs[0].version}</Typography>}
-            {(s.distritos?.length ?? 0) > 0 && <Typography variant="caption" color="text.secondary">· {s.distritos.length} distritos</Typography>}
-            {s.pedidos ? <Typography variant="caption" color="text.secondary">· {s.pedidos} pedidos</Typography> : null}
-          </Box>
-        </Box>
-      </Box>
-      {/* Leer (clic en la tarjeta) abre la versión de una columna en el celular y la de dos en la
-          computadora; «Abrir» lleva a editar el informe. Delineado y compacto (2026-10-12): en una
-          lista, un botón relleno por tarjeta pesaba demasiado. */}
-      <Box sx={{ display: 'flex', gap: 1, px: 1.75, pb: 1.5 }}>
-        {registro || !alImportar ? (
-          <Button size="small" variant="outlined" startIcon={<EditNoteOutlinedIcon />} disabled={!registro}
-            onClick={() => registro && alAbrir(registro)}>
-            Abrir
-          </Button>
-        ) : (
-          <Button size="small" variant="outlined" startIcon={<DownloadingOutlinedIcon />} onClick={alImportar}>
-            Traer al sistema
-          </Button>
         )}
+        <Typography component="p" sx={{ m: 0, mt: 0.75, fontSize: 12, lineHeight: 1.5, display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.75 }}>
+          <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.625, fontWeight: 600, textTransform: 'capitalize' }}>
+            {PUNTO_ESTADO[est] && <Box component="span" aria-hidden sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: PUNTO_ESTADO[est] }} />}
+            {est}
+          </Box>
+          <Box component="span" className="ficha-nota" sx={nota}>
+            {[s.pdfs[0] ? `${s.informe} v${s.pdfs[0].version}` : '', (s.distritos?.length ?? 0) > 0 ? `${s.distritos.length} distritos` : '', s.pedidos ? `${s.pedidos} pedidos` : '',
+              s.actividades ? `${s.actividades} ${s.actividades === 1 ? 'actividad' : 'actividades'}` : ''].filter(Boolean).map((x) => `· ${x}`).join(' ')}
+          </Box>
+        </Typography>
+        {tinta && avance && <Typography component="p" sx={{ m: 0, mt: 1.25, fontSize: 12, lineHeight: 1.4, ...nota }}>{avance.ayuda}</Typography>}
+      </Box>
+      {/* El clic en el botón no es un clic en la ficha (que lee el informe). */}
+      <Box onClick={(e) => e.stopPropagation()} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', justifyContent: 'space-between', gap: 1 }}>
+        {avance ? (
+          <Box title={avance.ayuda} role="img" aria-label={avance.ayuda}>
+            <Anillo parte={avance.hechos / avance.total} tamano={tinta ? 72 : 40} grosor={tinta ? 6 : 4}>
+              {avance.hechos === avance.total
+                ? <CheckIcon sx={{ fontSize: tinta ? 24 : 16 }} />
+                : <Box component="span" sx={{ fontSize: tinta ? 15 : 11, fontWeight: 700, lineHeight: 1 }}>{avance.hechos}/{avance.total}</Box>}
+            </Anillo>
+          </Box>
+        ) : <span />}
+        {/* «Abrir» lleva a trabajar la semana (antes un botón delineado por tarjeta; 2026-12-13: redondo, con su título). */}
+        {registro ? (
+          <BotonRedondo titulo={`Abrir ${s.id}`} ruta={`/informes/${registro}`} relleno={tinta} sobreTinta={tinta} tamano={tinta ? 44 : 36}
+            alPulsar={() => alAbrir(registro)} sx={{ '& svg': { fontSize: 20 } }}>
+            {tinta ? FLECHA : <EditNoteOutlinedIcon />}
+          </BotonRedondo>
+        ) : alImportar ? (
+          <BotonRedondo titulo={`Traer ${s.id} al sistema`} alPulsar={alImportar} tamano={36} sx={{ '& svg': { fontSize: 20 } }}><DownloadingOutlinedIcon /></BotonRedondo>
+        ) : null}
       </Box>
     </Box>
   )
@@ -239,13 +265,13 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
   const conPedidos = semanas.filter((s) => s.pedidos)
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2, alignItems: 'start' }}>
-      <Box sx={{ borderRadius: 2.5, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', p: 2 }}>
-        <Typography sx={{ fontWeight: 600, fontSize: 16 }}>Provincias recorridas</Typography>
+      <Box component="section" aria-label="Provincias recorridas" sx={{ ...FICHA, p: { xs: 2, md: 2.5 }, ...entrada(1) }}>
+        <Typography component="h2" sx={{ m: 0, fontWeight: 600, fontSize: 16 }}>Provincias recorridas</Typography>
         <Typography variant="caption" color="text.secondary">Toque una semana para ver su informe.</Typography>
         {provincias.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Las semanas aún no registran provincias.</Typography>}
         {provincias.map(([p, ss]) => (
-          <Box key={p} sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1, borderTop: '1px solid', borderColor: 'divider', mt: 1, flexWrap: 'wrap' }}>
-            <PlaceOutlinedIcon sx={{ fontSize: 18, color: 'primary.main' }} />
+          <Box key={p} data-provincia sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1, px: 1, mx: -1, borderTop: '1px solid', borderColor: 'divider', mt: 1, flexWrap: 'wrap', ...filaVelo }}>
+            <PlaceOutlinedIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
             <Typography sx={{ fontWeight: 600, fontSize: 14, flex: 1, minWidth: 120 }}>{p}</Typography>
             <Typography variant="caption" color="text.secondary">{ss.length} {ss.length === 1 ? 'semana' : 'semanas'}</Typography>
             <Typography variant="caption" component="div" sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
@@ -254,9 +280,9 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
           </Box>
         ))}
       </Box>
-      <Box sx={{ borderRadius: 2.5, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', p: 2 }}>
+      <Box component="section" aria-label="Pedidos de la población" sx={{ ...FICHA, p: { xs: 2, md: 2.5 }, ...entrada(2) }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography sx={{ fontWeight: 600, fontSize: 16, flex: 1 }}>Pedidos de la población</Typography>
+          <Typography component="h2" sx={{ m: 0, fontWeight: 600, fontSize: 16, flex: 1 }}>Pedidos de la población</Typography>
           {conPedidos.length > 0 && (
             <Button
               size="small"
@@ -264,7 +290,7 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
               startIcon={<FileDownloadOutlinedIcon />}
               onClick={() => setExportar(true)}
               title="Pedidos de todas las semanas (.md): elija qué datos, fechas e instituciones"
-              sx={{ textTransform: 'none' }}
+              sx={{ textTransform: 'none', borderRadius: 999 }}
             >
               Descargar .md
             </Button>
@@ -278,8 +304,8 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
             {ETAPAS.map((e) => {
               const n = semanas.reduce((t, s) => t + (s.pedidos_estado?.[e] ?? 0), 0)
               return (
-                <Box key={e} sx={{ textAlign: 'center', py: 0.75, borderRadius: 1.5, bgcolor: PALETA.superficieTenue }}>
-                  <Typography sx={{ fontWeight: 700, fontSize: 16 }}>{n}</Typography>
+                <Box key={e} sx={{ textAlign: 'center', py: 1, borderRadius: '14px', bgcolor: PALETA.superficieTenue }}>
+                  <Typography sx={{ fontWeight: 600, fontSize: 20, lineHeight: 1.2, letterSpacing: '-0.02em', fontVariantNumeric: 'tabular-nums' }}><Cuenta n={n} /></Typography>
                   <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>{e}</Typography>
                 </Box>
               )
@@ -288,13 +314,15 @@ function Territorio({ semanas, alVerSemana, registro }: { semanas: Semana[]; alV
         )}
         {conPedidos.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Las semanas aún no registran pedidos.</Typography>}
         {conPedidos.map((s) => (
-          <ButtonBase key={s.carpeta} onClick={() => alVerSemana(s)} sx={{ display: 'block', width: '100%', textAlign: 'left', mt: 1.25, borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
+          <ButtonBase key={s.carpeta} onClick={() => alVerSemana(s)} sx={{ display: 'block', width: 'calc(100% + 16px)', textAlign: 'left', mt: 0.75, mx: -1, px: 1, py: 0.75, borderRadius: '12px', ...filaVelo }}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
               <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{s.id}</Typography>
               <Typography sx={{ fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' }}>{conMayuscula(s.tema)}</Typography>
               <Typography sx={{ fontSize: 13, fontWeight: 700 }}>{s.pedidos}</Typography>
             </Box>
-            <LinearProgress variant="determinate" value={(100 * (s.pedidos ?? 0)) / maxPedidos} sx={{ height: 8, borderRadius: 4, mt: 0.5, bgcolor: PALETA.superficieMedia }} />
+            <Box sx={{ height: 4, borderRadius: 2, mt: 0.75, mb: 0.25, bgcolor: 'rgba(127, 127, 127, .25)', overflow: 'hidden' }}>
+              <Box sx={{ height: '100%', borderRadius: 2, bgcolor: 'text.primary', width: `${(100 * (s.pedidos ?? 0)) / maxPedidos}%` }} />
+            </Box>
             {Object.keys(s.pedidos_estado ?? {}).length > 0 && (
               <Typography variant="caption" color="text.secondary">
                 {ETAPAS.filter((e) => e in s.pedidos_estado).map((e) => `${s.pedidos_estado[e]} ${e}`).join(' · ')}
@@ -413,6 +441,8 @@ function DialogoPegarNuevaSemana({ abierto, alCerrar, alLeido }: { abierto: bool
 export default function InformesSR() {
   const tema = useTheme()
   const ancha = useMediaQuery(tema.breakpoints.up('md'))
+  // La lista de semanas se recoge para dejarle el ancho al informe (2026-12-13).
+  const [listaRecogida, alternarLista] = usePanelRecogido('semana_lista')
   const [consulta, setConsulta] = useSearchParams()
   const vista = consulta.get('ver') === 'territorio' ? 'territorio' : 'semanas'
   const [semanas, setSemanas] = useState<Semana[] | null>(null)
@@ -507,9 +537,19 @@ export default function InformesSR() {
   const todas = semanas ?? []
   const provincias = new Set(todas.flatMap((s) => s.provincias)).size
   const pedidos = todas.reduce((n, s) => n + (s.pedidos ?? 0), 0)
-  const aprobados = todas.filter((s) => estadoInforme(s) === 'aprobado').length
   const reciente = todas[0]?.carpeta
+  const actividades = todas.reduce((n, s) => n + (s.actividades ?? 0), 0)
   const cuenta = (f: (typeof FILTROS)[number]) => (f === 'todos' ? todas.length : todas.filter((s) => estadoInforme(s) === f).length)
+  // La pieza en tinta: la semana en curso; si ninguna lo está (o el filtro la deja fuera), la primera de las que se ven.
+  const hoy = hoyIso()
+  const semanaEnCurso = todas.find((s) => enCurso(s, hoy))
+  const destacada = lista.find((s) => enCurso(s, hoy)) ?? lista[0]
+  const rotuloDestacada = !destacada ? undefined : enCurso(destacada, hoy) ? 'En curso' : destacada.carpeta === reciente ? 'La más reciente' : undefined
+  const irA = (v: 'semanas' | 'territorio') => setConsulta(v === 'territorio' ? { ver: 'territorio' } : {})
+  const filtrar = (f: (typeof FILTROS)[number]) => {
+    setFiltro(filtro === f ? 'todos' : f)
+    if (vista === 'territorio') irA('semanas')
+  }
 
   const rutaPdf = elegido ? `/api/informes-sr/${encodeURIComponent(elegido.carpeta)}/${encodeURIComponent(elegido.nombre)}` : ''
   const visor = (alto: string) => (
@@ -527,20 +567,34 @@ export default function InformesSR() {
     <Marco modulo="representacion" fondo={PALETA.fondo}>
       <Box sx={{ px: { xs: 1.5, sm: 2.5 }, py: { xs: 1.5, sm: 2.5 }, maxWidth: 1600, width: '100%', mx: 'auto' }}>
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-        {semanas === null && !error && <LinearProgress />}
 
-        {/* Resumen de todas las semanas. */}
-        {semanas && semanas.length > 0 && (
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 1, mb: 2 }}>
-            <Cifra icono={<DateRangeOutlinedIcon />} valor={todas.length} texto={todas.length === 1 ? 'semana' : 'semanas'} />
-            <Cifra icono={<PlaceOutlinedIcon />} valor={provincias} texto="provincias recorridas" />
-            <Cifra icono={<AssignmentOutlinedIcon />} valor={pedidos} texto="pedidos registrados" />
-            <Cifra icono={<TaskAltOutlinedIcon />} valor={`${aprobados}/${todas.length}`} texto="informes aprobados" />
-          </Box>
-        )}
+        {/* La franja: el título, su contexto con cifras reales y, a la derecha, los informes por estado (cada cifra
+            filtra la lista; tocarla otra vez la quita) y la acción principal (2026-12-13, el mosaico). */}
+        <FranjaTitulo titulo={vista === 'territorio' ? 'Territorio recorrido' : 'Semana de representación'} rotulo={vista === 'territorio' ? 'Semana de representación' : undefined}
+          sx={{ mb: { xs: 1.5, md: 2.5 } }}
+          nota={semanaEnCurso ? <>En curso: <Box component="span" sx={{ fontWeight: 600, color: 'text.primary' }}>{semanaEnCurso.id}</Box></> : undefined}
+          contexto={[
+            { n: todas.length, texto: 'semanas', uno: 'semana', siempre: todas.length > 0, alPulsar: vista === 'territorio' || filtro !== 'todos' || texto ? () => { setFiltro('todos'); setTexto(''); if (vista === 'territorio') irA('semanas') } : undefined },
+            { n: actividades, texto: 'actividades', uno: 'actividad' },
+            { n: provincias, texto: 'provincias recorridas', uno: 'provincia recorrida', alPulsar: vista === 'territorio' ? undefined : () => irA('territorio') },
+            { n: pedidos, texto: 'pedidos registrados', uno: 'pedido registrado', alPulsar: vista === 'territorio' ? undefined : () => irA('territorio') },
+          ]}
+          vacio={semanas === null ? ' ' : 'Aún no hay semanas'}>
+          {todas.length > 0 && (
+            <Box role="group" aria-label="Informes por estado" sx={{ display: 'flex', minWidth: 0, maxWidth: '100%', overflowX: 'auto', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, mx: { xs: -1.25, md: 0 } }}>
+              {FILTROS.filter((f) => f !== 'todos' && (cuenta(f) > 0 || filtro === f)).map((f) => (
+                <CifraEnLinea key={f} n={cuenta(f)} rotulo={ROTULO_FILTRO[f][cuenta(f) === 1 ? 1 : 0]} activa={vista === 'semanas' && filtro === f} alPulsar={() => filtrar(f)}
+                  titulo={`Semanas con el informe ${f === 'sin informe' ? 'sin generar' : f}. Toque para ver solo estas.`} />
+              ))}
+            </Box>
+          )}
+          <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => setAnclaNueva(e.currentTarget)} sx={{ borderRadius: 999, flexShrink: 0, whiteSpace: 'nowrap' }}>
+            Nueva semana
+          </Button>
+        </FranjaTitulo>
+        {semanas === null && !error && <LinearProgress sx={{ borderRadius: 2 }} />}
         {semanas?.length === 0 && (
-          <EstadoVacio titulo="Aún no hay semanas de representación" texto="Cree la primera con «Nueva semana»."
-            accion={<Button variant="contained" startIcon={<AddIcon />} onClick={(e) => setAnclaNueva(e.currentTarget)}>Nueva semana</Button>} />
+          <Box sx={FICHA}><VacioFicha icono={<PlaceOutlinedIcon />} titulo="Aún no hay semanas de representación" texto="Cree la primera con «Nueva semana»." /></Box>
         )}
 
         {semanas && semanas.length > 0 && vista === 'territorio' && (
@@ -556,54 +610,51 @@ export default function InformesSR() {
         )}
 
         {semanas && semanas.length > 0 && vista === 'semanas' && (
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(340px, 440px) minmax(0, 1fr)' }, gap: 2.5, alignItems: 'start' }}>
-            <Box sx={{ minWidth: 0 }}>
-              {/* 2026-10-12, uniformidad: la acción principal como en los demás módulos (compacta, a la izquierda). */}
-              <Button variant="contained" startIcon={<AddIcon />} onClick={(e) => setAnclaNueva(e.currentTarget)} sx={{ mb: 1.5 }}>
-                Nueva semana
-              </Button>
+          <Box sx={{ display: 'grid', gridTemplateColumns: ancha && listaRecogida ? `${ANCHO_RIEL}px minmax(0, 1fr)` : { xs: '1fr', md: 'minmax(340px, 440px) minmax(0, 1fr)' }, gap: ancha && listaRecogida ? 1 : 2.5, alignItems: 'start' }}>
+            {ancha && listaRecogida && <RielLista rotulo="Mostrar la lista de semanas" alPulsar={alternarLista} arriba="calc(var(--marco-alto, 0px) + 16px)" />}
+            <Box sx={{ minWidth: 0, display: ancha && listaRecogida ? 'none' : 'block' }}>
+              {ancha && <AsaLista rotulo="Ocultar la lista de semanas" alPulsar={alternarLista} hueco={20} arriba="calc(var(--marco-alto, 0px) + 16px)" />}
               <TextField
                 fullWidth
                 placeholder="Buscar tema, provincia, distrito…"
                 value={texto}
                 onChange={(e) => setTexto(e.target.value)}
-                sx={{ mb: 1, bgcolor: 'background.paper' }}
+                size="small"
+                inputProps={{ 'aria-label': 'Buscar tema, provincia, distrito' }}
+                sx={{ mb: 1.5 }}
                 InputProps={{
+                  sx: { borderRadius: 999, bgcolor: 'background.paper', pl: 1.5 },
                   startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
                   endAdornment: texto ? <IconButton size="small" onClick={() => setTexto('')} aria-label="Limpiar"><CloseIcon fontSize="small" /></IconButton> : undefined,
                 }}
               />
-              <Box sx={{ display: 'flex', gap: 0.75, mb: 1.5, overflowX: 'auto', pb: 0.25, '&::-webkit-scrollbar': { display: 'none' } }}>
-                {FILTROS.filter((f) => f === 'todos' || cuenta(f) > 0).map((f) => (
-                  <Chip
-                    key={f}
-                    label={`${f === 'todos' ? 'Todas' : f[0].toUpperCase() + f.slice(1)} · ${cuenta(f)}`}
-                    color={filtro === f ? 'primary' : 'default'}
-                    variant={filtro === f ? 'filled' : 'outlined'}
-                    onClick={() => setFiltro(f)}
-                    sx={{ flexShrink: 0, bgcolor: filtro === f ? undefined : 'background.paper' }}
-                  />
-                ))}
-              </Box>
-              {lista.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>Ninguna semana coincide con la búsqueda.</Typography>}
-              <Box sx={{ display: 'grid', gap: 1.25 }}>
-                {lista.map((s) => (
-                  <TarjetaSemana
-                    key={s.carpeta}
-                    s={s}
-                    reciente={s.carpeta === reciente}
-                    elegido={elegido?.nombre}
-                    alLeer={(p) => ver(s, p)}
-                    registro={registro[s.carpeta]}
-                    alAbrir={(id) => navegar(`/informes/${id}`)}
-                    alImportar={esAdmin() && sinImportar.includes(s.carpeta) ? () => importar(s.carpeta) : undefined}
-                  />
+              {lista.length === 0 && (
+                <Box sx={FICHA_MENOR}>
+                  <VacioFicha icono={<SearchIcon />} titulo={`Ninguna semana coincide con ${texto.trim() ? 'la búsqueda' : 'este filtro'}`} sx={{ py: { xs: 3, md: 4 } }}
+                    accion={<Button onClick={() => { setFiltro('todos'); setTexto('') }} sx={{ borderRadius: 999 }}>Ver todas</Button>} />
+                </Box>
+              )}
+              <Box role="list" aria-label="Semanas de representación" sx={{ display: 'grid', gap: 1.5, p: '3px', m: '-3px' }}>
+                {lista.map((s, i) => (
+                  <Box role="listitem" key={s.carpeta} sx={{ minWidth: 0 }}>
+                    <TarjetaSemana
+                      orden={i + 1}
+                      s={s}
+                      tinta={s.carpeta === destacada?.carpeta}
+                      rotulo={s.carpeta === destacada?.carpeta ? rotuloDestacada : s.carpeta === reciente ? 'La más reciente' : undefined}
+                      elegido={elegido?.nombre}
+                      alLeer={(p) => ver(s, p)}
+                      registro={registro[s.carpeta]}
+                      alAbrir={(id) => navegar(`/informes/${id}`)}
+                      alImportar={esAdmin() && sinImportar.includes(s.carpeta) ? () => importar(s.carpeta) : undefined}
+                    />
+                  </Box>
                 ))}
               </Box>
             </Box>
             {ancha && (
               <Box sx={{ minWidth: 0, position: 'sticky', top: 'calc(var(--marco-alto, 0px) + 12px)' }}>
-                <Typography variant="subtitle2" sx={{ mb: 1 }} noWrap>{elegido?.titulo ?? 'Informe'}</Typography>
+                <Typography variant="subtitle2" sx={{ mb: 1, px: 0.5 }} noWrap>{elegido?.titulo ?? 'Informe'}</Typography>
                 {visor('calc(100vh - 190px)')}
               </Box>
             )}

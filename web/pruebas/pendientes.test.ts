@@ -72,3 +72,39 @@ test('la revisión a fondo toca a los siete días, y siempre si nunca se hizo', 
   assert.equal(vencioLaRevision(hace(DIAS_REVISION - 0.1), ahora), false)
   assert.equal(vencioLaRevision(hace(DIAS_REVISION), ahora), true)
 })
+
+// --- Lo que la persona tiene que saber al terminar (2026-12-11) ---
+import { avisoDeProblemas, firmadosPorSaber, motivoDeFallo } from '../src/sync/pendientes.ts'
+
+test('un archivo abierto en otro programa se dice con esas palabras', () => {
+  const abierto = Object.assign(new Error('x'), { name: 'NoModificationAllowedError' })
+  assert.match(motivoDeFallo(abierto), /abierto en otro programa/)
+  assert.match(motivoDeFallo(Object.assign(new Error('x'), { name: 'NotFoundError' })), /USB/)
+  assert.match(motivoDeFallo(new TypeError('Failed to fetch')), /conexión/)
+  assert.equal(motivoDeFallo(new Error('No se pudo descargar (500).')), 'No se pudo descargar (500).')
+  assert.equal(motivoDeFallo(null), 'no se pudo copiar')
+})
+
+const R = 'Oficios/OM-0019-20261212-reunion/OM-0019-2026-2027_Reunion[R].pdf'
+
+test('de los firmados, solo piden atención los que no entraron o no se pudieron quitar', () => {
+  const vistos = [
+    { ruta: 'a[R].pdf', estado: 'incorporado', apartado: true },
+    { ruta: 'b[R].pdf', estado: 'ya_estaba', apartado: true },
+    { ruta: R, estado: 'anterior', apartado: true, motivos: ['Se firmó una versión anterior del documento.'] },
+    { ruta: 'c[R].pdf', estado: 'incorporado', apartado: false },
+    { ruta: 'd[R].pdf', estado: 'pendiente' },
+  ]
+  assert.deepEqual(firmadosPorSaber(vistos).map((f) => f.ruta), [R, 'c[R].pdf', 'd[R].pdf'])
+})
+
+test('el aviso corto nombra el archivo y dice qué hacer', () => {
+  assert.equal(avisoDeProblemas([], [{ ruta: 'a[R].pdf', estado: 'incorporado', apartado: true }]), '')
+  const texto = avisoDeProblemas(
+    [{ ruta: 'Oficios/OM-0019-20261212-reunion/OM-0019-2026-2027_Reunion.pdf', motivo: 'está abierto en otro programa: ciérrelo y sincronice de nuevo' }],
+    [{ ruta: R, estado: 'anterior', apartado: true, motivos: ['Se firmó una versión anterior del documento.'] }],
+  )
+  assert.match(texto, /No se pudo copiar «OM-0019-2026-2027_Reunion\.pdf» \(está abierto/)
+  assert.match(texto, /«OM-0019-2026-2027_Reunion\[R\]\.pdf» no entró: Se firmó una versión anterior/)
+  assert.match(avisoDeProblemas([], [{ ruta: R, estado: 'incorporado', apartado: false }]), /sigue en la carpeta/)
+})

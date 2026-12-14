@@ -293,7 +293,7 @@ async def cargos_de_copias(
     y la pestaña «Cargos» del visor."""
     doc = await _doc(documento_id, sesion)
     cargos = (await svc.por_categoria(sesion, [doc.id])).get(doc.id, {}).get("copias", [])
-    texto = str((doc.campos or {}).get("con_copia") or "")
+    texto = svc_copias.del_documento(doc.campos)   # sin c.c., ninguna copia espera cargo; los ya subidos, en `sueltos`
     copias = svc_copias.estado_cargos(texto, cargos)
     return {"copias": copias, "sueltos": svc_copias.cargos_sueltos(texto, cargos),
             "pendientes": sum(1 for c in copias if c["pendiente"])}

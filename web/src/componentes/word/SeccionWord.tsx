@@ -9,6 +9,8 @@
  * del formulario, y se recarga lo vigente); sin servidor, se encola (`sinconexion.encolar`). Solo se
  * edita un borrador sin número y sin firma en curso: lo numerado se ve y se tramita en el formulario.
  */
+import { rotuloQuienLoVe } from '../../quienLoVe'
+import { miId } from '../../sesion.ts'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EditorContent, type Editor } from '@tiptap/react'
@@ -72,6 +74,7 @@ interface DocumentoWord {
   borrador?: { campos?: Record<string, string>; cuerpo?: object } | null
   /** Solo lo ven su autor y su responsable (2026-10-29). */
   privado?: boolean
+  privado_con?: number[]
   /** Sus etiquetas, ids del catálogo (2026-10-29). */
   etiquetas?: number[]
   /** Las automáticas, con `apagada` si este documento las apagó. */
@@ -454,7 +457,7 @@ const SeccionWord = forwardRef<ManejadorSeccion, {
         <Button size="small" color="inherit" startIcon={<OpenInNewIcon fontSize="small" />} onClick={(e) => { e.stopPropagation(); void irAlFormulario() }} sx={{ color: 'text.secondary' }}>Formulario</Button>
       </Tooltip>
       {doc?.privado
-        ? <Tooltip title="Solo usted lo ve; se cambia en el formulario o en «Mi área de trabajo»"><Chip size="small" variant="outlined" label="Solo usted" sx={{ height: 20, fontSize: 11 }} /></Tooltip>
+        ? <Tooltip title="Quién lo ve se cambia en el formulario o en «Mi área de trabajo»"><Chip size="small" variant="outlined" label={rotuloQuienLoVe(doc, miId())} sx={{ height: 20, fontSize: 11 }} /></Tooltip>
         : enVivo && <Chip size="small" label="En vivo" sx={{ height: 20, fontSize: 11, fontWeight: 600, color: PALETA.exito, bgcolor: `${PALETA.exito}1A` }} />}
       <Tooltip title="Quitar del espacio (el documento sigue en la bandeja)">
         <IconButton size="small" aria-label="Quitar del espacio" onClick={(e) => { e.stopPropagation(); alQuitar(id) }}><CloseIcon fontSize="small" /></IconButton>

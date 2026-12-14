@@ -100,6 +100,18 @@ def numero_de(doc: Documento) -> str:
     return f"{tipo_config(doc.tipo).get('nombre') or 'Documento'} (borrador)"
 
 
+def _avisar_a_las_hojas(doc: Documento) -> None:
+    """Las hojas que citan este documento arman su PDF de nuevo con el número (servicios/hojas.py, 2026-12-11). Va en
+    segundo plano y espera a que la transacción cierre; numerar nunca depende de ello."""
+    try:
+        from qillqasqa.servicios import hojas
+
+        if doc.id is not None:
+            hojas.avisar_numerado(doc.id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def asignar_siguiente(sesion: AsyncSession, doc: Documento) -> int:
     """Toma el siguiente número de la serie del documento (transaccional) y deja en el documento el número impreso."""
     resultado = await sesion.execute(
@@ -109,6 +121,7 @@ async def asignar_siguiente(sesion: AsyncSession, doc: Documento) -> int:
     numero = resultado.scalar_one()
     doc.numero = numero
     _congelar(doc)
+    _avisar_a_las_hojas(doc)
     return numero
 
 
@@ -179,6 +192,7 @@ async def asignar_declarado(sesion: AsyncSession, doc: Documento, numero: int) -
     await sesion.execute(_SQL_FIJAR, {**parametros, "numero": numero, "ultimo": ultimo})
     doc.numero = numero
     _congelar(doc)
+    _avisar_a_las_hojas(doc)
 
 
 _SQL_RECONCILIAR = text(

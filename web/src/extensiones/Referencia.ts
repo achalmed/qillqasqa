@@ -10,6 +10,10 @@
 //
 // Está en esquema.ts: el servidor de edición simultánea debe conocer el nodo o lo
 // descartaría al pasar de Yjs a JSON.
+//
+// `enviado` (2026-12-13, la matriz de Hojas: «los oficios enviados, que se marquen con verde o un check»): lo pone el
+// SERVIDOR al abrir la hoja en la cita de un documento que ya salió (servicios/hojas_citas.py) y aquí solo se pinta, en
+// verde y con su visto. Nadie lo escribe: si viaja de vuelta al guardar, el servidor lo recalcula al abrir.
 import { Node, mergeAttributes } from '@tiptap/core'
 
 const NOMBRE_TIPO: Record<string, string> = {
@@ -38,7 +42,7 @@ export const Referencia = Node.create({
       parseHTML: (el: HTMLElement) => el.getAttribute(`data-${nombre}`) ?? '',
       renderHTML: (attrs: Record<string, unknown>) => ({ [`data-${nombre}`]: String(attrs[nombre] ?? '') }),
     })
-    return { tipo: attr('tipo'), id: attr('id'), texto: attr('texto'), nota: attr('nota') }
+    return { tipo: attr('tipo'), id: attr('id'), texto: attr('texto'), nota: attr('nota'), enviado: attr('enviado') }
   },
 
   parseHTML() {
@@ -47,12 +51,18 @@ export const Referencia = Node.create({
 
   renderHTML({ node, HTMLAttributes }) {
     const tipo = String(node.attrs.tipo ?? '')
+    const enviado = tipo === 'documento' && String(node.attrs.enviado ?? '').trim() !== ''
+    // La cita de una sola palabra («OF-0284», «#586») no se parte: el navegador corta en el guion y en una celda
+    // angosta dejaba «OF-» arriba y el número abajo. La larga sí tiene espacios y se acomoda a su renglón.
+    const corta = !/\s/.test(String(node.attrs.texto ?? '').trim())
     return [
       'span',
       mergeAttributes(HTMLAttributes, {
         'data-referencia': '',
-        class: `referencia referencia-${tipo}`,
-        title: `Cita enlazada (${(NOMBRE_TIPO[tipo] ?? 'referencia').toLowerCase()}): queda relacionada al guardar`,
+        class: `referencia referencia-${tipo}${corta ? ' referencia-corta' : ''}${enviado ? ' referencia-enviada' : ''}`,
+        title: enviado
+          ? 'Documento enviado'
+          : `Cita enlazada (${(NOMBRE_TIPO[tipo] ?? 'referencia').toLowerCase()}): queda relacionada al guardar`,
       }),
       String(node.attrs.texto ?? ''),
     ]

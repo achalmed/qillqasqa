@@ -16,7 +16,9 @@ test('el día sigue al orden', () => {
   const numerado = { numero: 5, fecha: '2026-10-20', actualizado_en: '2026-10-27T15:00:00Z' }
   const borrador = { numero: null, fecha: '2026-10-20', actualizado_en: '2026-10-25T15:00:00Z' }
   assert.equal(claveDia(numerado, 'numero'), '2026-10-20')
-  assert.equal(claveDia(borrador, 'numero'), '2026-10-25')
+  // Los borradores del orden por número van por su «#id»: sin días (2026-12-11).
+  assert.equal(claveDia(borrador, 'numero'), '')
+  assert.equal(claveDia(borrador, 'reciente'), '2026-10-25')
   assert.equal(claveDia(numerado, 'tipo'), '')
 })
 
@@ -26,7 +28,7 @@ test('un separador donde cambia el día', () => {
   assert.equal(conSeparadores(['a'], () => '').length, 1)
 })
 
-test('los borradores y los numerados, cada uno con sus días (2026-11-17)', () => {
+test('los borradores en su tramo, sin días, y los numerados con los suyos (2026-11-17, 2026-12-11)', () => {
   const docs = [
     { id: 'b1', numero: null, fecha: null, actualizado_en: '2026-11-17T15:00:00Z' },
     { id: 'b2', numero: null, fecha: null, actualizado_en: '2026-11-16T15:00:00Z' },
@@ -34,7 +36,7 @@ test('los borradores y los numerados, cada uno con sus días (2026-11-17)', () =
   ]
   const filas = conSeparadores(docs, (d) => claveDia(d, 'numero'), (d) => seccionBandeja(d, 'numero'))
   assert.deepEqual(filas.map((x) => (x.tipo === 'fila' ? x.fila.id : x.tipo === 'seccion' ? `${x.clave}:${x.n}` : x.clave)), [
-    'sin-numero:2', '2026-11-17', 'b1', '2026-11-16', 'b2', 'numerados:1', '2026-11-16', 'n1',
+    'sin-numero:2', 'b1', 'b2', 'numerados:1', '2026-11-16', 'n1',
   ])
   assert.equal(conSeparadores(docs, () => '', (d) => seccionBandeja(d, 'tipo')).length, 3)
 })

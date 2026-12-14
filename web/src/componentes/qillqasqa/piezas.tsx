@@ -111,7 +111,7 @@ export function EquipoEnLinea(props: { documentoId?: number; lugar?: { proyecto_
 export const hayMesaDePartes = (): boolean => hayPieza('mesa.Dialogo')
 
 /** Enviar un documento por la mesa de partes virtual de su institución (con la extensión del navegador). */
-export function DialogoMesaDePartes(props: { documentoId: number | null; alCerrar: () => void }) {
+export function DialogoMesaDePartes(props: { documentoId: number | null; alCerrar: () => void; alVolver?: () => void }) {
   return <Pieza pieza="mesa.Dialogo" {...props} />
 }
 
@@ -132,6 +132,26 @@ export function VisorAvanzado(props: {
   claveInicial?: string
 }) {
   return <Pieza pieza="visor.Avanzado" {...props} />
+}
+
+/** ¿Está el visor de dentro de la ficha? Lo da el anfitrión; sola, la vista previa es el lector del navegador. */
+export const hayVisorIncrustado = (): boolean => hayPieza('visor.Incrustado')
+
+/** El mismo visor (pdf.js) DENTRO de la ficha, con una sola barra: buscar, hojas, zoom, girar, los botones del módulo
+ *  (`acciones`), imprimir, descargar y ampliar. `clave` dice qué archivo es: mientras no cambie, una `url` nueva es el
+ *  mismo archivo vuelto a armar y conserva la hoja y el zoom. */
+export function VisorIncrustado(props: {
+  url: string
+  nombre: string
+  clave?: string
+  alDescargar?: () => void
+  acciones?: ReactNode
+  /** Lo último de la barra: cerrar u ocultar el panel que lo contiene. */
+  final?: ReactNode
+  alAmpliar?: () => void
+  sx?: object
+}) {
+  return <Pieza pieza="visor.Incrustado" {...props} />
 }
 
 /** Elegir fotos de la Mediateca. */

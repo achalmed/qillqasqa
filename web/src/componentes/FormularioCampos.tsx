@@ -12,6 +12,7 @@ import AddIcon from '@mui/icons-material/Add'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import BookmarkAddOutlinedIcon from '@mui/icons-material/BookmarkAddOutlined'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
+import VerticalSplitOutlinedIcon from '@mui/icons-material/VerticalSplitOutlined'
 import PublishedWithChangesIcon from '@mui/icons-material/PublishedWithChanges'
 import AttachFileIcon from '@mui/icons-material/AttachFile'
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined'
@@ -48,7 +49,7 @@ import CampoTratamiento from './CampoTratamiento'
 import Autocomplete from '@mui/material/Autocomplete'
 import type { Eleccion, RefDir } from './qillqasqa/apoyo'
 import {
-  cambiosAlElegirInstitucion, cambiosDeVinculo, cargoDeCopia, SIN_VINCULO, viaPorDefecto, vias, vinculoDeEleccion, vinculoGuardado,
+  cambiosAlElegirInstitucion, cambiosDeVinculo, cargoDeCopia, mostrarRelacionado, SIN_VINCULO, viaPorDefecto, vias, vinculoDeEleccion, vinculoGuardado,
   type Como, type PersonaDirectorio, type Por, type Via, type Vinculo,
 } from '../viasDestinatario'
 import { ZonaBloqueadaActiva } from './ZonaBloqueada'
@@ -281,6 +282,14 @@ function BotonesDirectorio({
             </IconButton>
           </Tooltip>
         )}
+        {/* Su ficha en el Directorio, al lado (2026-12-13): en la vista dividida va al panel del Directorio; si no hay,
+            se abre uno. */}
+        <Tooltip title="Ver su ficha en el Directorio, al lado">
+          <IconButton size="small" aria-label="Ver en el Directorio, al lado"
+            onClick={() => mostrarRelacionado(ref.tipo === 'persona' ? `/directorio?contacto=${ref.datos.id}` : `/directorio?pestana=instituciones&ver=${ref.datos.id}`, true)}>
+            <VerticalSplitOutlinedIcon fontSize="small" sx={{ opacity: 0.7 }} />
+          </IconButton>
+        </Tooltip>
         <Tooltip title="Tomado del directorio. Editar sus datos (cargo, institución…)">
           <IconButton size="small" onClick={alEditar} aria-label="Editar en el directorio">
             <EditOutlinedIcon fontSize="small" sx={{ opacity: 0.7 }} />

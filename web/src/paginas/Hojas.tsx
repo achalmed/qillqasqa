@@ -32,14 +32,17 @@ import EditNoteOutlinedIcon from '@mui/icons-material/EditNoteOutlined'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined'
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
+import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import PrintOutlinedIcon from '@mui/icons-material/PrintOutlined'
 import SaveIcon from '@mui/icons-material/Save'
 import EspacioWord from '../componentes/word/EspacioWord'
-import SeccionHoja, { type HojaDatos, type ManejadorHoja, type PapelHoja } from '../componentes/word/SeccionHoja'
+import VistaPdfHoja from '../componentes/word/VistaPdfHoja'
+import SeccionHoja, { esApaisado, type HojaDatos, type ManejadorHoja, type PapelHoja } from '../componentes/word/SeccionHoja'
 import type { NotaResumen, SeccionResumen } from '../componentes/word/PanelEstructura'
 import type { ControlReferencias } from '../extensiones/AutocompletarReferencias'
 import { SEPARADOR, type ItemMenu } from '../componentes/word/menus'
-import { ListaCatalogo, api } from '@qillqa/tiqsi'
+import { ListaCatalogo, api, BotonRecoger, PestanaPanel, VacioFicha } from '@qillqa/tiqsi'
+import NotasAdhesivas from '@qillqa/tiqsi/adhesivas'
 import { apiPdf, descargarPdf } from '../componentes/qillqasqa/apoyo'
 
 type Aviso = { tipo: 'success' | 'info' | 'warning' | 'error'; texto: string }
@@ -148,6 +151,27 @@ export default function Hojas() {
   }, [])
   const alEditor = useCallback((e: Editor | null, c?: ControlReferencias) => { if (c) control.current = c; setEditor(e) }, [])
 
+  // La vista PDF a la derecha (2026-12-11, VistaPdfHoja.tsx): puesta de entrada; se recuerda si se oculta.
+  // Tres vistas (2026-12-13, Edison: «poder ocultar, para uno solo que me convenga»): la hoja y el PDF, solo la hoja o
+  // solo el PDF. Con solo el PDF la hoja sigue montada (se guarda igual), sin pintarse.
+  const [vista, setVista] = useState<'ambos' | 'hoja' | 'pdf'>(() => {
+    try { const v = localStorage.getItem('qillqa_hojas_pdf'); return v === 'no' ? 'hoja' : v === 'solo' ? 'pdf' : 'ambos' } catch { return 'ambos' }
+  })
+  const ponerVista = (v: 'ambos' | 'hoja' | 'pdf') => {
+    setVista(v)
+    try { localStorage.setItem('qillqa_hojas_pdf', v === 'hoja' ? 'no' : v === 'pdf' ? 'solo' : 'si') } catch { /* sin almacenamiento */ }
+  }
+  const vistaPdf = vista !== 'hoja'
+  const alternarVistaPdf = () => ponerVista(vistaPdf ? 'hoja' : 'ambos')
+  const alternarSoloPdf = () => ponerVista(vista === 'pdf' ? 'ambos' : 'pdf')
+  // Su ancho, del de la ventana: lo que queda junto a la hoja, sin pasar de lo que el PDF aprovecha.
+  const [anchoPdf, setAnchoPdf] = useState(() => Math.min(720, Math.max(380, Math.round(window.innerWidth * 0.34))))
+  useEffect(() => {
+    const f = () => setAnchoPdf(Math.min(720, Math.max(380, Math.round(window.innerWidth * 0.34))))
+    window.addEventListener('resize', f)
+    return () => window.removeEventListener('resize', f)
+  }, [])
+
   const imprimir = () => {
     if (!hoja) return
     void (async () => {
@@ -209,6 +233,8 @@ export default function Hojas() {
     { texto: 'Nueva hoja…', icono: <AddIcon fontSize="small" />, accion: () => void nueva() },
     { texto: 'Guardar', icono: <SaveIcon fontSize="small" />, deshabilitado: !hoja || !sucios[hoja.id], accion: () => void manejador.current?.guardar() },
     SEPARADOR,
+    { texto: 'Vista PDF a la derecha', icono: <PictureAsPdfOutlinedIcon fontSize="small" />, activo: vistaPdf, accion: alternarVistaPdf },
+    { texto: 'Solo el PDF (ocultar la hoja)', activo: vista === 'pdf', accion: alternarSoloPdf },
     { texto: 'Ver o imprimir el PDF', icono: <PrintOutlinedIcon fontSize="small" />, deshabilitado: !hoja, accion: imprimir },
     ...(formatos && hoja ? [{
       texto: 'Papel del PDF', icono: <DescriptionOutlinedIcon fontSize="small" />, deshabilitado: !hoja.editable,
@@ -225,17 +251,35 @@ export default function Hojas() {
   }))
 
   if (error) return <Box sx={{ p: 4 }}><Alert severity="error">{error}</Alert></Box>
-  if (!lista) return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}><CircularProgress /></Box>
+  // Cargando y sin hojas, con la presencia del mosaico (2026-12-13): el ícono en su ficha, una línea y una acción.
+  if (!lista) return <VacioFicha icono={<CircularProgress size={24} color="inherit" />} titulo="Abriendo sus hojas…" sx={{ mt: 4 }} />
   return (
     <EspacioWord
       modulo="hojas"
       titulo="Hojas"
       volver="/"
       archivo={archivo}
+      // Las notas adhesivas de la hoja abierta (2026-12-13): un icono con su número en la barra; las guarda el anfitrión.
+      acciones={hoja && hoja.id === activoId ? <NotasAdhesivas key={hoja.id} entidad={`hoja:${hoja.id}`} variante="icono" rotulo={hoja.nombre} /> : undefined}
       grafico
       insertar={formatos ? [{ texto: `Firma (${formatos.firma.nombre})`, icono: <DrawOutlinedIcon fontSize="small" />, deshabilitado: !editor || !hoja?.editable,
         accion: () => { editor?.chain().focus().insertContent(formatos.firma.bloque).run() } }] : []}
       alImprimir={hoja ? imprimir : undefined}
+      panelDerecho={vistaPdf && hoja && hoja.id === activoId
+        ? <VistaPdfHoja key={hoja.id} hojaId={hoja.id} nombre={hoja.nombre} alDia={hoja.pdf_al_dia} huella={`${hoja.version}|${hoja.papel ?? ''}|${hoja.imprimir_titulo ? 1 : 0}`} sucio={Boolean(sucios[hoja.id])} />
+        : undefined}
+      soloDerecho={vista === 'pdf'}
+      // Las mismas flechas de la ficha del documento, sobre el borde entre la hoja y el PDF (2026-12-13, Edison: «aquí no
+      // habías implementado»): cada una oculta el lado hacia el que apunta; con solo el PDF, la pestaña que devuelve la hoja.
+      divisorDerecho={vista === 'pdf'
+        ? <PestanaPanel flotante={false} lado="izquierda" rotulo="Mostrar la hoja" alPulsar={alternarSoloPdf} />
+        : <>
+            <BotonRecoger lado="izquierda" rotulo="Ocultar la hoja: solo el PDF" alPulsar={alternarSoloPdf} />
+            <BotonRecoger lado="derecha" rotulo="Ocultar la vista PDF" alPulsar={alternarVistaPdf} />
+          </>}
+      alMostrarDerecho={hoja && hoja.id === activoId ? alternarVistaPdf : undefined}
+      rotuloDerecho="Mostrar la vista PDF"
+      anchoDerecho={anchoPdf}
       icono={<EditNoteOutlinedIcon sx={{ fontSize: { xs: 28, md: 36 } }} />}
       editorActivo={editor}
       controlActivo={control.current}
@@ -249,24 +293,19 @@ export default function Hojas() {
       textoNuevo="Nueva hoja"
       menuSeccion={(s) => { const h = lista.find((x) => x.id === s.id); return h ? menuDe(h) : [] }}
       alAncho={setAnchoHoja}
+      anchoPagina={esApaisado(formatos?.papeles, hoja?.papel) ? 1123 : 794}
       alAviso={(tipo, texto) => avisar(tipo, texto)}
       vacio={(
-        <Box sx={{ p: 4, textAlign: 'center', maxWidth: 520, mx: 'auto' }}>
-          <EditNoteOutlinedIcon sx={{ fontSize: 48, color: 'text.secondary' }} />
-          <Typography variant="h6" sx={{ mt: 1 }}>Escriba lo que necesite</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-            Un texto sustitutorio, una oralización, una ayuda memoria o lo que haga falta, sin formularios ni trámite. Sale
-            en PDF con el papel de la Cámara, o el que elija.
-          </Typography>
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => void nueva()}>Nueva hoja</Button>
-        </Box>
+        <VacioFicha icono={<EditNoteOutlinedIcon />} titulo="Escriba lo que necesite" sx={{ maxWidth: 520, mx: 'auto' }}
+          texto="Un texto sustitutorio, una oralización, una ayuda memoria o lo que haga falta, sin formularios ni trámite. Sale en PDF con el papel de la Cámara, o el que elija."
+          accion={<Button variant="contained" startIcon={<AddIcon />} onClick={() => void nueva()}>Nueva hoja</Button>} />
       )}
     >
       {hoja && hoja.id === activoId && (
         <SeccionHoja key={hoja.id} ref={manejador} hoja={hoja} anchoHoja={anchoHoja} alEditor={alEditor} alCambio={alCambio} alRecargar={cargarHoja} alAviso={avisar} papeles={formatos?.papeles} />
       )}
       {lista.length > 0 && activoId != null && (!hoja || hoja.id !== activoId) && (
-        <Box sx={{ display: 'flex', justifyContent: 'center', mt: 8 }}><CircularProgress /></Box>
+        <VacioFicha icono={<CircularProgress size={24} color="inherit" />} titulo="Abriendo la hoja…" sx={{ mt: 4 }} />
       )}
       <Dialog open={eligiendo} onClose={() => setEligiendo(false)} maxWidth="sm" fullWidth>
         <DialogTitle>Nueva hoja</DialogTitle>

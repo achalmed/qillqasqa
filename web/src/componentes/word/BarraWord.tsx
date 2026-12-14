@@ -325,6 +325,43 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
     return () => ro.disconnect()
   }, [])
   const compacta = angosta || anchoPildora < 1330
+  // Ni compacta cabe en un panel angosto (2026-12-13, Edison, con Hojas en un cuarto de la vista dividida: «no me deja
+  // acceder a herramientas»). La píldora se desliza de lado, pero sin barra a la vista nadie lo sabía: ahora una flecha
+  // en cada borde donde queda algo fuera, y la rueda del ratón la corre a lo ancho.
+  const [fuera, setFuera] = useState({ izquierda: false, derecha: false })
+  useEffect(() => {
+    const el = pildora.current
+    if (!el) return
+    const ver = () => {
+      const izquierda = el.scrollLeft > 2
+      const derecha = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+      setFuera((f) => (f.izquierda === izquierda && f.derecha === derecha ? f : { izquierda, derecha }))
+    }
+    ver()
+    const rueda = (e: WheelEvent) => {
+      if (e.deltaX !== 0 || e.shiftKey || e.ctrlKey || el.scrollWidth <= el.clientWidth) return
+      const tope = e.deltaY < 0 ? el.scrollLeft <= 0 : el.scrollLeft + el.clientWidth >= el.scrollWidth - 1
+      if (tope) return
+      e.preventDefault()
+      el.scrollLeft += e.deltaY
+    }
+    el.addEventListener('scroll', ver, { passive: true })
+    el.addEventListener('wheel', rueda, { passive: false })
+    // Lo de dentro cambia de ancho sin que la píldora cambie (un botón que aparece, un rótulo que se quita).
+    const ro = new ResizeObserver(ver)
+    ro.observe(el)
+    for (const hijo of Array.from(el.children)) ro.observe(hijo)
+    return () => { el.removeEventListener('scroll', ver); el.removeEventListener('wheel', rueda); ro.disconnect() }
+  }, [compacta, ocultas])
+  const correrPildora = (sentido: 1 | -1) => pildora.current?.scrollBy({ left: sentido * Math.max(120, pildora.current.clientWidth * 0.7), behavior: 'smooth' })
+  const flechaPildora = (lado: 'izquierda' | 'derecha') => (
+    <IconButton size="small" onClick={() => correrPildora(lado === 'izquierda' ? -1 : 1)} aria-label={lado === 'izquierda' ? 'Ver las herramientas de antes' : 'Ver más herramientas'}
+      title={lado === 'izquierda' ? 'Ver las herramientas de antes' : 'Ver más herramientas'}
+      sx={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', [lado === 'izquierda' ? 'left' : 'right']: 2, zIndex: 1, p: 0.25,
+        bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', boxShadow: '0 1px 3px rgba(0,0,0,.14)', '&:hover': { bgcolor: 'background.paper' } }}>
+      {lado === 'izquierda' ? <ChevronLeftIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+    </IconButton>
+  )
 
   const ed = editor
   const hay = Boolean(ed && est)
@@ -522,7 +559,10 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
         </>
       )}
       {/* 3. La píldora de herramientas. */}
-      <Box ref={pildora} sx={{ mx: { xs: 1, md: 1.5 }, my: { xs: 0.75, md: 1 }, px: 1, py: 0.25, borderRadius: 24, bgcolor: PALETA.superficieMedia, display: 'flex', alignItems: 'center', gap: compacta ? 0 : 0.25, overflowX: 'auto', flexWrap: 'nowrap', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flexShrink: 0 } }}>
+      <Box sx={{ position: 'relative', mx: { xs: 1, md: 1.5 }, my: { xs: 0.75, md: 1 } }}>
+      {fuera.izquierda && flechaPildora('izquierda')}
+      {fuera.derecha && flechaPildora('derecha')}
+      <Box ref={pildora} sx={{ px: 1, py: 0.25, borderRadius: 24, bgcolor: PALETA.superficieMedia, display: 'flex', alignItems: 'center', gap: compacta ? 0 : 0.25, overflowX: 'auto', flexWrap: 'nowrap', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flexShrink: 0 } }}>
         <Box ref={buscarRef as never} sx={{ display: 'flex' }}><BuscarMenus menus={menus} angosta={compacta} /></Box>
         {sep}
         <Boton icono={<UndoIcon fontSize="small" />} etiqueta="Deshacer (Ctrl+Z)" accion={puede((x) => x.chain().focus().undo().run())} deshabilitado={!est?.deshacer} />
@@ -606,6 +646,7 @@ export default function BarraWord({ editor, documento, icono, archivo, herramien
             {ocultas ? <KeyboardArrowDownIcon fontSize="small" /> : <KeyboardArrowUpIcon fontSize="small" />}
           </IconButton>
         </Tooltip>
+      </Box>
       </Box>
       {/* La tabla como hoja de cálculo (2026-11-12): con el cursor en una tabla, su barra (fórmulas y menús) y sus manijas. */}
       {editorVivo(editor) && editor.isEditable && <Box sx={{ px: { xs: 1, md: 1.5 }, pb: 0.5, display: 'flex', flexWrap: 'wrap' }}><BarraTabla editor={editor} /></Box>}

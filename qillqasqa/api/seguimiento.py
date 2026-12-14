@@ -72,6 +72,8 @@ class CambioResponsable(BaseModel):
     responsable_id: int | None = None
     # Indicación del trabajo encargado; se guarda como comentario 'indicacion'.
     nota: str = Field(default="", max_length=4000)
+    # «firmante»: se le encarga FIRMARLO (2026-12-11). Con el documento aprobado, todo encargo lo es.
+    funcion: str = Field(default="", max_length=20)
 
 
 class RegistroStd(BaseModel):
@@ -454,6 +456,8 @@ async def listar_asignaciones(
             "responsable": nombres.get(a.responsable_id or 0, "") or "— sin responsable —",
             "responsable_id": a.responsable_id,
             "asignado_por": nombres.get(a.asignado_por, ""),
+            # «revisor» si se le eligió al enviar a revisión (2026-12-11): la del más reciente nombra a quien lo tiene.
+            "funcion": a.funcion,
             "nota": a.nota,
             "creado_en": a.creado_en.isoformat() if a.creado_en else None,
         }
@@ -477,11 +481,22 @@ async def cambiar_responsable(
         destino = await _validar_usuario(sesion, datos.responsable_id)
     anterior = doc.responsable_id
     doc.responsable_id = destino.id if destino else None
+    # En calidad de qué lo recibe (2026-12-11). Cambiar a quien lo tiene mientras está en revisión es cambiar de
+    # revisor; encargarlo ya aprobado (o pedirlo así) es encargar la FIRMA (Edison: «que el revisor pueda asignar una
+    # persona para que lo firme»). La tarea «Firmar y subir el firmado de…» no se crea aquí: la pone Tareas para quien
+    # tiene el documento y la cierra sola cuando sube el firmado (minka, tareas_automaticas).
+    funcion = ""
+    if doc.responsable_id:
+        if doc.estado == "EN_REVISION":
+            funcion = "revisor"
+        elif datos.funcion == "firmante" or doc.estado == "APROBADO":
+            funcion = "firmante"
     sesion.add(
         Asignacion(
             documento_id=doc.id,
             responsable_id=doc.responsable_id,
             asignado_por=usuario.id,
+            funcion=funcion,
             nota=datos.nota.strip(),
         )
     )
@@ -498,7 +513,7 @@ async def cambiar_responsable(
         )
     qillqasqa_eventos.avisar(
         sesion, doc.responsable_id,
-        f"{usuario.nombre_completo} le encargó el documento"
+        f"{usuario.nombre_completo} le encargó {'firmar el' if funcion == 'firmante' else 'el'} documento"
         + (f": {datos.nota.strip()[:120]}" if datos.nota.strip() else "."),
         tipo="indicacion", documento_id=doc.id, evitar=usuario.id,
     )
@@ -510,6 +525,7 @@ async def cambiar_responsable(
         "responsable",
         f"{nombres.get(anterior or 0, '— sin responsable —')} → "
         f"{nombres.get(doc.responsable_id or 0, '— sin responsable —')}"
+        + (" (para firmar)" if funcion == "firmante" else "")
         + (f" · {datos.nota.strip()[:200]}" if datos.nota.strip() else ""),
     )
     await sesion.commit()

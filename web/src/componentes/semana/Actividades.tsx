@@ -14,10 +14,12 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import PlaceOutlinedIcon from '@mui/icons-material/PlaceOutlined'
 import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined'
 import AgendaSemana from './AgendaSemana'
+import MapaProvincias from './MapaProvincias'
+import { claveProvincia, provinciasDe } from './avance'
 import DialogoFila, { type Campo } from './DialogoFila'
 import DialogoPegarSemana from './DialogoPegarSemana'
 import { type Datos, type PropsSeccion, conMayuscula, diasDe, etiquetaDe, fechaLarga, lista, texto } from './modelo'
-import { api, confirmar, ElegirEntrada } from '@qillqa/tiqsi'
+import { api, confirmar, ElegirEntrada, entrada, levantar } from '@qillqa/tiqsi'
 import { Titulo } from '@qillqa/tiqsi/estilo'
 
 const VACIO: Datos = {}
@@ -45,6 +47,12 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
     for (const a of s.actividades) if (a.datos.fecha) f.add(texto(a.datos.fecha))
     return [...f].sort()
   }, [dias, s.actividades])
+  // Dónde estuvo (2026-12-13): tocar una provincia deja solo sus actividades. Si la provincia deja de existir (se
+  // corrigió la última actividad que la tenía), el filtro se suelta solo.
+  const provincias = useMemo(() => provinciasDe(s.actividades), [s.actividades])
+  const [provincia, setProvincia] = useState<string | null>(null)
+  const filtro = provincia !== null && provincias.some((p) => p.clave === provincia) ? provincia : null
+  const filtrada = provincias.find((p) => p.clave === filtro)
   const pedidosDe = (codigo: string) => s.pedidos.filter((p) => p.datos.actividad === codigo).length
 
   const campos: Campo[] = [
@@ -109,6 +117,7 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
         alManual={() => eleccion && nueva(eleccion.fecha)}
         alPrompt={() => setPegar(true)}
       />
+      <MapaProvincias provincias={provincias} elegida={filtro} alElegir={setProvincia} />
       <AgendaSemana s={s} recargar={recargar} avisar={avisar} />
       <DialogoPegarSemana abierto={pegar} s={s} textoInicial={textoPegar || undefined} alCerrar={() => { setPegar(false); alConsumirPegar?.() }} recargar={recargar} />
       {fechas.length === 0 && (
@@ -116,13 +125,23 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
           Primero arme los días del recorrido en «Datos de la semana».
         </Typography>
       )}
+      {filtrada && (
+        <Box sx={{ display: 'flex', alignItems: 'center', columnGap: 1, flexWrap: 'wrap', mb: 2, minHeight: 24 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1, minWidth: 0 }}>
+            Se {filtrada.n === 1 ? 'muestra' : 'muestran'} {filtrada.n} de {s.actividades.length} actividades: {filtrada.clave ? filtrada.nombre : 'las que no tienen provincia'}.
+          </Typography>
+          <Button size="small" color="inherit" onClick={() => setProvincia(null)}>Ver todas</Button>
+        </Box>
+      )}
       {fechas.map((fecha, i) => {
         const dia = dias.find((d) => d.fecha === fecha)
         const del = s.actividades
-          .filter((a) => a.datos.fecha === fecha)
+          .filter((a) => a.datos.fecha === fecha && (filtro === null || claveProvincia(a.datos.provincia) === filtro))
           .sort((a, b) => Number(a.datos.orden_dia ?? 0) - Number(b.datos.orden_dia ?? 0))
+        // Con una provincia elegida, los días sin actividades suyas no se muestran.
+        if (filtro !== null && del.length === 0) return null
         return (
-          <Box key={fecha} sx={{ mb: 3 }}>
+          <Box key={fecha} sx={{ mb: 3, ...entrada(Math.min(i, 4) + 2) }}>
             <Titulo
               nivel="sub"
               accion={<Button size="small" startIcon={<AddIcon />} onClick={(e) => setEleccion({ ancla: e.currentTarget, fecha })}>Actividad</Button>}
@@ -141,7 +160,7 @@ export default function Actividades({ s, voc, recargar, avisar, textoPegar = '',
                   <ButtonBase
                     key={a.codigo}
                     onClick={() => setEditando({ codigo: a.codigo, datos: a.datos })}
-                    sx={{ display: 'block', textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', opacity: excluida ? 0.6 : 1, '&:hover': { borderColor: 'primary.light' } }}
+                    sx={{ display: 'block', textAlign: 'left', p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', opacity: excluida ? 0.6 : 1, ...levantar, '&:hover': { ...levantar['&:hover'], borderColor: 'text.secondary' } }}
                   >
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline', flexWrap: 'wrap' }}>
                       <Typography sx={{ fontSize: 12, fontWeight: 700, color: 'primary.main' }}>{a.codigo}</Typography>

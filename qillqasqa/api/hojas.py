@@ -3,12 +3,13 @@
 - `GET /api/hojas`: las suyas y las compartidas (sin el cuerpo), las más recientes primero.
 - `GET /api/hojas/formatos`: los formatos con que nace una hoja, los papeles y quién firma (del perfil de la entidad).
 - `POST /api/hojas` {titulo?, cuerpo?, formato?, papel?}: una hoja nueva, suya; con `formato`, nace con su texto.
-- `GET /api/hojas/{id}`: con su cuerpo.
+- `GET /api/hojas/{id}`: con su cuerpo; las citas enlazadas a documentos llegan como están hoy («#586» → «OF-0284»).
 - `PUT /api/hojas/{id}` {titulo?, cuerpo?, imprimir_titulo?, papel?, compartida?, version_base}: guarda; 409 `hoja_modificada`
   si otro guardó antes. Compartir o dejar de compartir, solo su dueño.
 - `POST /api/hojas/{id}/duplicar`: una copia suya.
 - `DELETE /api/hojas/{id}`: la aparta (solo su dueño).
-- `POST /api/hojas/{id}/pdf`: compone el PDF con el papel de la entidad; `GET /api/hojas/{id}/pdf` lo entrega.
+- `POST /api/hojas/{id}/pdf`: compone el PDF con el papel de la entidad; `GET /api/hojas/{id}/pdf` lo entrega. Cuando un
+  documento citado recibe su número, el PDF se arma de nuevo solo (servicios/hojas.py::recomponer_las_que_citan).
 """
 from __future__ import annotations
 
@@ -118,7 +119,7 @@ async def crear(datos: HojaNueva, usuario: Usuario = Depends(usuario_actual),
 @router.get("/{hid}")
 async def ver(hid: int, usuario: Usuario = Depends(usuario_actual), sesion: AsyncSession = Depends(obtener_sesion_qillqasqa)) -> dict:
     h = await _hoja(sesion, hid, usuario)
-    return hojas.completa(h, usuario, await _nombres(h.dueno_id))
+    return hojas.completa(h, usuario, await _nombres(h.dueno_id), await hojas.cuerpo_al_dia(sesion, h))
 
 
 @router.put("/{hid}")
@@ -180,7 +181,7 @@ async def quitar(hid: int, usuario: Usuario = Depends(usuario_actual),
 async def componer(hid: int, usuario: Usuario = Depends(usuario_actual),
                    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa)) -> dict:
     h = await _hoja(sesion, hid, usuario)
-    ok, mensaje = await hojas.componer_pdf(h)
+    ok, mensaje = await hojas.componer_pdf(h, await hojas.cuerpo_al_dia(sesion, h))
     if not ok:
         raise HTTPException(422, f"No se pudo armar el PDF: {mensaje}")
     ruta = hojas.pdf_de(h)

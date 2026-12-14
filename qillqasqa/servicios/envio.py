@@ -87,6 +87,20 @@ async def anunciar_estado(
             clave=f"doc:{doc.id}:estado:{doc.estado}:{doc.version_contenido}", usuario=usuario,
         )
     await conciliacion_recibidos.conciliar_seguro(sesion, doc, usuario.id if usuario else None)
+    _avisar_a_las_hojas(doc, anterior)
+
+
+def _avisar_a_las_hojas(doc: Documento, anterior: str) -> None:
+    """Las hojas que citan este documento lo marcan como enviado (o dejan de hacerlo) y arman su PDF de nuevo
+    (servicios/hojas.py, 2026-12-13). En segundo plano, cuando la transacción cierra; el cambio de estado nunca depende
+    de ello."""
+    try:
+        from qillqasqa.servicios import hojas, hojas_citas
+
+        if doc.id is not None and hojas_citas.salio(anterior) != hojas_citas.salio(doc.estado):
+            hojas.avisar_numerado(doc.id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 CATEGORIAS_DE_CARGO = ("recepcion", "recepcion_copia")

@@ -18,6 +18,8 @@
  */
 import { subirFirmado } from '../firmados'
 import RutaDelProyecto from '../componentes/RutaDelProyecto'
+import { LineaPasos } from '../componentes/Paso'
+import { NOMBRE_CORTO_ETAPA, fechasDeEtapas, pasosDeEtapas } from '../etapasProyecto'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useEditor, EditorContent } from '@tiptap/react'
@@ -99,7 +101,7 @@ import { useTheme } from '@mui/material/styles'
 import EditorParteCompartida from '../componentes/EditorParteCompartida'
 import ComparadorVersiones from '../componentes/ComparadorVersiones'
 import { ConPresencia, ProveedorSala, useSala } from '../componentes/Presencia'
-import { Desplazable, PALETA, api, descargarArchivo, ErrorApi, subirArchivo, confirmar, pedirTexto, VisorPdf, Marco, MapaLocal } from '@qillqa/tiqsi'
+import { BotonRecoger, PestanaPanel, usePanelRecogido, Desplazable, PALETA, api, descargarArchivo, ErrorApi, subirArchivo, confirmar, pedirTexto, VisorPdf, Marco, MapaLocal } from '@qillqa/tiqsi'
 import type { ArchivoVisor, OpcionPagina } from '@qillqa/tiqsi'
 import { apiPdf, fechaCorta, fechaLarga, guardarPreferencia, hayColaboracion, hoyIso, iniciales, leerPreferencias, modalidadAlAbrir, preferenciasInmediatas, useEnlaceOpenProject, usePresencia } from '../componentes/qillqasqa/apoyo'
 import type { Modalidad, Persona } from '../componentes/qillqasqa/apoyo'
@@ -613,6 +615,10 @@ export default function Proyecto() {
   // de la pantalla; en la del centro solo se desplaza el texto (Edison
   // 2026-10-01: «esa barrita no debe ocultarse… solo el texto debe scrollar»).
   const tresColumnas = useMediaQuery(tema.breakpoints.up('lg'))
+  // Se recoge (2026-12-11, Edison: «ocultar y mostrar secciones» en todos los módulos). Solo con las tres columnas y
+  // fuera de «El documento» del Taller; la columna se oculta, no se desmonta (sus diálogos y el PDF siguen vivos).
+  const [partesRecogidas, alternarPartes] = usePanelRecogido('proyecto_partes')
+  const [pdfRecogido, alternarPdf] = usePanelRecogido('proyecto_pdf')
   const [panel, setPanel] = useState<'partes' | 'redactar' | 'pdf'>('redactar')
   const [ordenPartes, setOrdenPartes] = useState<OrdenPartes>(leerOrdenPartes)
   // La tercera columna: el PDF o el sustento de lo que se está leyendo (2026-12-02). Es estado aparte del `modo` del
@@ -986,6 +992,8 @@ export default function Proyecto() {
     </TextField>
   )
   const a = p.avance
+  // Las etapas del camino, con la fecha en que entró a cada una (de la bitácora del proyecto).
+  const etapasLinea = pasosDeEtapas(p.estado, ETIQUETA_ESTADO_PROYECTO, { ...fechasDeEtapas(actividad), fechaPresentacion: p.fecha_presentacion })
   const comentariosAbiertos = actividad.filter((x) => x.tipo === 'comentario' && !x.resuelto).length
   const generado = p.pdf?.generado ?? null
   const firmado = p.pdf?.firmado ?? null
@@ -1029,7 +1037,11 @@ export default function Proyecto() {
   }
   // En modo compacto, cada columna del Texto se muestra solo en su panel.
   // «El documento» del Taller es solo el PDF: ni las partes ni el editor, que son de otro paso.
-  const enPanel = (x: typeof panel) => (enDocumento ? (x !== 'pdf' ? { display: 'none' } : {}) : compacta && panel !== x ? { display: 'none' } : {})
+  // Recoger una columna: solo con las tres a la vista y fuera de «El documento» del Taller.
+  const recogible = tresColumnas && !enDocumento
+  const sinPartes = recogible && partesRecogidas
+  const sinPdf = recogible && pdfRecogido
+  const enPanel = (x: typeof panel) => (enDocumento ? (x !== 'pdf' ? { display: 'none' } : {}) : (compacta && panel !== x) || (x === 'partes' && sinPartes) || (x === 'pdf' && sinPdf) ? { display: 'none' } : {})
 
   // LAS PARTES EN DOS ÓRDENES (2026-12-02, §9.6 de ../qillqa/docs/plataforma/propuesta-taller-de-produccion.md): el de
   // ESCRITURA, que es el que sigue la mano (el articulado primero, el preliminar después, las complementarias cuando
@@ -1103,8 +1115,31 @@ export default function Proyecto() {
           solo quedan las acciones del texto (edición simultánea, Word, PDF), y solo en la pestaña del texto. */}
       {/* En el Taller esta franja ya no lleva los controles (subieron a la barra de la ventana): queda para el aviso de
           técnica legislativa y para la cabecera compacta del celular. */}
-      <Box sx={{ bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider', px: { xs: 2, md: 3 },
+      {/* El mosaico (2026-12-13): la cabecera es la franja del proyecto, una ficha de radio grande sobre el fondo, con el
+          código y la etapa de rótulo y el título a la vista; debajo, lo de siempre (etapas, avance, acciones, paso). */}
+      <Box component="header" sx={{ bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: { xs: '20px', md: '24px' },
+        boxShadow: '0 1px 2px rgba(0, 0, 0, .04), 0 4px 16px rgba(0, 0, 0, .06)', mx: { xs: 1.25, md: 2.5 }, mt: { xs: 1.25, md: 2 }, mb: { xs: 1.25, md: 0 }, px: { xs: 2, md: 3 }, minWidth: 0,
         display: (enTaller && pestana !== 'texto') || (enTaller && !compacta) ? 'none' : 'block' }}>
+        {!enTaller && !compacta && (
+          <Box sx={{ pt: 2, minWidth: 0 }}>
+            <Typography component="p" sx={{ m: 0, fontSize: 12, fontWeight: 600, letterSpacing: '.06em', textTransform: 'uppercase', color: 'text.secondary' }}>
+              {p.codigo} · {ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado}
+            </Typography>
+            <Typography component="h2" title={p.titulo} sx={{ m: 0, mt: 0.25, fontSize: { md: 20, lg: 24 }, fontWeight: 600, lineHeight: 1.25, letterSpacing: '-0.02em', overflowWrap: 'anywhere',
+              display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+              {p.titulo}
+            </Typography>
+          </Box>
+        )}
+        {/* La línea de etapas (2026-12-13): por dónde va el proyecto en su camino, de la idea a la ley. Es su estado
+            oficial, el mismo del selector de «Ficha y equipo» (tocar una etapa lleva ahí); reemplaza a la pastilla. */}
+        {!enTaller && (
+          <Box sx={{ pt: 1, pb: compacta ? 0 : 0.25 }}>
+            <LineaPasos etapas={etapasLinea} etiqueta="Etapas del proyecto de ley" angosta={1080}
+              nombre={(e) => NOMBRE_CORTO_ETAPA[e.clave] ?? e.titulo} ayuda={(e) => e.ayuda}
+              alPulsar={() => () => setPestana('resumen')} />
+          </Box>
+        )}
         {compacta ? (
           // Celular y tableta (revisión 9.7): una fila con el avance y la acción del
           // paso; lo demás en el menú ⋮.
@@ -1120,7 +1155,6 @@ export default function Proyecto() {
           />
         ) : (<>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, sm: 2 }, flexWrap: 'wrap', py: 1.25 }}>
-          {!enTaller && <Chip size="small" color="primary" label={ETIQUETA_ESTADO_PROYECTO[p.estado] ?? p.estado} />}
           {!enTaller && p.numero_oficial && (p.congreso?.ruta ? (
             <Tooltip title={`En el Congreso: ${p.congreso.estado || 'sin estado'}. Abrir en Yachay`}>
               <Typography component="button" type="button" variant="body2" onClick={() => navegar(p.congreso!.ruta)}
@@ -1172,29 +1206,30 @@ export default function Proyecto() {
           )}
           {/* --alto-fijo: lo que ocupa el conmutador pegado arriba; la barra de
               formato se pega justo debajo de él en vez de taparlo. */}
-          <Box sx={{ display: 'grid', gridTemplateColumns: enDocumento ? '1fr' : { xs: '1fr', lg: '250px minmax(0, 1.1fr) minmax(0, 1fr)' }, gap: 2, alignItems: 'start', '--alto-fijo': compacta ? '48px' : '0px',
+          <Box sx={{ display: 'grid', gridTemplateColumns: enDocumento ? '1fr' : { xs: '1fr', lg: sinPartes && sinPdf ? 'minmax(0, 960px)' : `${sinPartes ? '' : '250px '}minmax(0, 1.1fr)${sinPdf ? '' : ' minmax(0, 1fr)'}` }, justifyContent: 'center', gap: 2, alignItems: 'start', '--alto-fijo': compacta ? '48px' : '0px',
             // «El documento» del Taller: solo la columna del PDF (la última). Con !important: el editor fija su propio display.
             ...(enDocumento ? { '& > :not(:last-child)': { display: 'none !important' } } : {}) }}>
             {/* Columna 1: las partes del proyecto */}
             <Tarjeta sx={{ position: { lg: 'sticky' }, top: { lg: 12 }, height: { lg: ALTO_COLUMNA }, display: 'flex', flexDirection: 'column', ...enPanel('partes') }} sinRelleno>
-              <Box sx={{ px: 1.75, pt: 1.5, pb: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 14, flex: 1 }}>Partes del proyecto</Typography>
+              <Box sx={{ px: 1.75, pt: 1.5, pb: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5 }}>
+                <Typography noWrap title="Partes del proyecto" sx={{ fontWeight: 700, fontSize: 14, flex: 1, minWidth: 0 }}>Partes</Typography>
                 {!esInvitado() && (
                   <Tooltip title="Añadir una parte nueva o restaurar una de la plantilla">
                     <IconButton size="small" aria-label="Añadir parte" onClick={(e) => edicionPartes.abrirAnadir(e.currentTarget)}><AddIcon fontSize="small" /></IconButton>
                   </Tooltip>
                 )}
                 {/* La segunda modalidad (2026-10-19): todas las partes de corrido, como en Word. */}
-                <Button size="small" variant="outlined" onClick={() => navegar(`/proyectos/${p.id}/word`)} sx={{ whiteSpace: 'nowrap', py: 0.25 }}>Formato Word</Button>
+                <Button size="small" variant="outlined" data-ruta={`/proyectos/${p.id}/word`} onClick={() => navegar(`/proyectos/${p.id}/word`)} sx={{ whiteSpace: 'nowrap', py: 0.25 }}>Formato Word</Button>
+                {recogible && <BotonRecoger lado="izquierda" alPulsar={alternarPartes} rotulo="Ocultar las partes" sx={{ mr: -0.75 }} />}
                 {/* 2026-10-06: sin «x de y obligatorias aprobadas»; duplicaba el avance de la cabecera. */}
               </Box>
               {/* En qué orden se lee la lista (2026-12-02, §9.6). No cambia el PDF: el orden de impresión lo fija la
                   técnica legislativa y lo guarda el proyecto. */}
               <Box sx={{ px: 1.75, pb: 0.75, display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                <Typography sx={{ fontSize: 11.5, color: 'text.secondary' }}>Orden:</Typography>
+                <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>Orden:</Typography>
                 <ToggleButtonGroup size="small" exclusive value={ordenPartes}
                   onChange={(_, v: OrdenPartes | null) => { if (v) { setOrdenPartes(v); try { localStorage.setItem(CLAVE_ORDEN_PARTES, v) } catch { /* sin almacenamiento */ } } }}
-                  sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.1, px: 1.25, fontSize: 12.5, minHeight: { xs: 44, lg: 26 } } }}>
+                  sx={{ '& .MuiToggleButton-root': { textTransform: 'none', py: 0.1, px: 1.25, fontSize: 13, minHeight: { xs: 44, lg: 26 } } }}>
                   <ToggleButton value="escritura" title="Cómo se escribe: el articulado primero y la exposición al final, que describe la fórmula ya escrita">Escritura</ToggleButton>
                   <ToggleButton value="impresion" title="Cómo sale el PDF: el orden que fija la técnica legislativa (art. 106 del Reglamento)">Impresión</ToggleButton>
                 </ToggleButtonGroup>
@@ -1204,7 +1239,7 @@ export default function Proyecto() {
                   <Box key={tramo.clave} sx={{ mt: 1 }}>
                     <Typography sx={{ px: 1, fontSize: 11, fontWeight: 700, letterSpacing: 0.6, color: 'text.secondary', textTransform: 'uppercase' }}>{tramo.nombre}</Typography>
                     {/* Por qué el tramo va aquí: es lo que contesta «no sé por dónde comenzar». */}
-                    {tramo.porque && <Typography sx={{ px: 1, pb: 0.25, fontSize: 11.5, lineHeight: 1.35, color: 'text.disabled' }}>{tramo.porque}</Typography>}
+                    {tramo.porque && <Typography sx={{ px: 1, pb: 0.25, fontSize: 12, lineHeight: 1.35, color: PALETA.textoTenue }}>{tramo.porque}</Typography>}
                     {tramo.partes.map((x) => {
                       const otros = aqui(x.clave)
                       const vacia = !x.palabras
@@ -1286,6 +1321,7 @@ export default function Proyecto() {
             {/* Columna 2: la parte elegida */}
             <Tarjeta sx={{ minWidth: 0, ...enPanel('redactar'), ...(tresColumnas ? { position: 'sticky', top: 'calc(var(--marco-alto, 0px) + 12px)', height: ALTO_COLUMNA, display: 'flex', flexDirection: 'column' } : {}) }}>
               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, mb: 0.5, flexWrap: 'wrap' }}>
+                {sinPartes && <PestanaPanel flotante={false} lado="izquierda" alPulsar={alternarPartes} rotulo="Mostrar las partes" />}
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography sx={{ fontSize: 20, fontWeight: 600, lineHeight: 1.25 }}>
                     {s.titulo}
@@ -1325,6 +1361,7 @@ export default function Proyecto() {
                 ) : (
                   <Button size="small" variant="contained" startIcon={<EditIcon />} onClick={() => void escribir(s.clave)} disabled={Boolean(s.editando_por && s.editando !== yo())}>Escribir</Button>
                 )}
+                {sinPdf && <PestanaPanel flotante={false} lado="derecha" alPulsar={alternarPdf} rotulo="Mostrar el PDF" />}
               </Box>
               {p.colaboracion && sinColab && (
                 <Alert severity="warning" sx={{ mb: 1, py: 0 }} action={<Button color="inherit" size="small" onClick={() => setSinColab('')} disabled={Boolean(escribiendo)}>Reintentar</Button>}>
@@ -1416,6 +1453,7 @@ export default function Proyecto() {
                     </Button>
                   </Tooltip>
                 )}
+                {recogible && <BotonRecoger lado="derecha" alPulsar={alternarPdf} rotulo="Ocultar el PDF" />}
               </Box>
               {/* LO QUE LA ÚLTIMA VISTA PREVIA OBSERVÓ, en el panel del PDF y no en una franja de ancho completo sobre
                   el texto (2026-12-03, Edison: «esta notificación ocupa espacio, buscar un mejor lugar»). Habla del
@@ -1561,7 +1599,7 @@ export default function Proyecto() {
 /** Tarjeta: superficie blanca con borde suave; agrupa lo que va junto. */
 function Tarjeta({ titulo, accion, children, sx, sinRelleno }: { titulo?: React.ReactNode; accion?: React.ReactNode; children: React.ReactNode; sx?: object; sinRelleno?: boolean }) {
   const contenido = (
-    <Paper variant="outlined" sx={{ borderRadius: 2, borderColor: PALETA.borde, p: sinRelleno ? 0 : 2, ...sx }}>
+    <Paper variant="outlined" sx={{ borderRadius: '16px', borderColor: PALETA.borde, p: sinRelleno ? 0 : 2, ...sx }}>
       {titulo && (
         // Con `wrap` y `1 1 auto`, la acción baja a otra línea en el celular en vez de apretar el título.
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>

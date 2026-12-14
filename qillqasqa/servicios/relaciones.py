@@ -343,7 +343,7 @@ async def buscar(sesion: AsyncSession, q: str, contexto: str = "", ver_ocultos: 
             if d.oculto and not ver_ocultos:
                 continue
             # Un borrador privado solo lo encuentra su autor (2026-10-29, servicios/visibilidad.py).
-            if svc_vis.es_privado(d) and not svc_vis.es_suyo(d, usuario):
+            if svc_vis.es_privado(d) and not svc_vis.lo_ve(d, usuario):
                 continue
             numero = numero_mostrado(d) if d.numero is not None or d.origen != "qillqa" else f"{tipo_config(d.tipo)['nombre']} (borrador)"
             asunto = asunto_de(d.tipo, d.campos) or ""

@@ -17,7 +17,7 @@
 import { api, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { recordarCarpetaSincronizada } from '../componentes/qillqasqa/apoyo'
 import { apartarCarpetasViejas } from './carpetasViejas'
-import { DIAS_REVISION, partirRuta, repartir, vencioLaRevision } from './pendientes'
+import { DIAS_REVISION, motivoDeFallo, partirRuta, repartir, vencioLaRevision, type FalloDeCopia } from './pendientes'
 import { ESPERA_CARPETA_MS, conTope } from './permiso'
 
 export interface ItemManifiesto {
@@ -39,6 +39,8 @@ export interface ResumenSync {
   carpetas: number
   /** Esta vez se comprobó archivo por archivo en el disco, no solo por el índice (2026-12-07). */
   revisado: boolean
+  /** Cada archivo que no se pudo copiar o apartar, con su porqué (2026-12-11): «1 con error» no decía cuál. */
+  fallos: FalloDeCopia[]
 }
 
 // Índice ruta->version guardado en la carpeta: sobrevive a los cambios de URL
@@ -311,6 +313,7 @@ export async function sincronizar(
     retirados: 0,
     carpetas: 0,
     revisado: aFondo,
+    fallos: [],
   }
 
   // Qué hay de verdad en la carpeta. Solo en la revisión a fondo: el resto de las veces manda el índice,
@@ -332,8 +335,9 @@ export async function sincronizar(
     const nombre = partes.pop() as string
     try {
       tareas.push({ it, destino: await resolverDir(dir, cacheDir, partes), nombre, nuevo })
-    } catch {
+    } catch (e) {
       resumen.errores += 1
+      resumen.fallos.push({ ruta: it.ruta, motivo: motivoDeFallo(e) })
     }
   }
 
@@ -357,8 +361,10 @@ export async function sincronizar(
         resumen.bytes += t.it.tamano
         if (t.nuevo) resumen.bajados += 1
         else resumen.actualizados += 1
-      } catch {
+      } catch (e) {
+        // El archivo de antes sigue en la carpeta: hay que decir cuál, o se firma creyendo que es el vigente.
         resumen.errores += 1
+        resumen.fallos.push({ ruta: t.it.ruta, motivo: motivoDeFallo(e) })
       }
       hecho += 1
       alProgresar(hecho, total, t.it.ruta)
@@ -378,8 +384,12 @@ export async function sincronizar(
     if (vigentes.has(k)) continue
     try {
       if (await retirar(dir, k)) resumen.retirados += 1
-    } catch {
+    } catch (e) {
+      // No se pudo apartar (está abierto): se queda en el índice para que la próxima sincronización lo reintente.
+      // Antes se olvidaba aquí mismo y la copia vieja quedaba para siempre junto a la nueva.
       resumen.errores += 1
+      resumen.fallos.push({ ruta: k, motivo: motivoDeFallo(e) })
+      continue
     }
     delete idx.archivos[k]
   }
@@ -445,8 +455,9 @@ export const CARPETA_IMPORTADOS = '.qillqa-importados'
 
 export interface FirmadoImportado {
   ruta: string
-  /** `retirado`: el firmado se quitó de Qillqa a propósito y no vuelve solo (2026-12-03). */
-  estado: 'incorporado' | 'ya_estaba' | 'retirado' | 'pendiente' | 'error'
+  /** `retirado`: el firmado se quitó de Qillqa a propósito y no vuelve solo (2026-12-03).
+   *  `anterior`: se firmó una versión del documento que ya cambió; no entra y se aparta (2026-12-11). */
+  estado: 'incorporado' | 'ya_estaba' | 'retirado' | 'anterior' | 'pendiente' | 'error'
   nombre?: string
   motivos?: string[]
   /** ¿Se pudo quitar de la carpeta? Si no, el archivo volverá a mandarse en cada sincronización. */
@@ -455,7 +466,8 @@ export interface FirmadoImportado {
 
 // Lo que ya tiene respuesta del servidor se aparta de la carpeta. Lo RETIRADO también: si se quedara, la carpeta
 // lo mandaría en cada sincronización para que el servidor lo rechace otra vez, sin que nadie gane nada.
-const SE_APARTAN = new Set(['incorporado', 'ya_estaba', 'retirado'])
+// Y el de una versión ANTERIOR (2026-12-11): junto al PDF vigente parece su firmado, y así volvió a subirse el 0019.
+const SE_APARTAN = new Set(['incorporado', 'ya_estaba', 'retirado', 'anterior'])
 
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo mandar.')
 
@@ -503,11 +515,11 @@ async function recorrer(
   }
 }
 
-async function apartar(dir: FileSystemDirectoryHandle, ruta: string, carpeta: FileSystemDirectoryHandle, nombre: string, blob: Blob) {
+async function apartar(dir: FileSystemDirectoryHandle, ruta: string, carpeta: FileSystemDirectoryHandle, nombre: string, blob: Blob, a = CARPETA_IMPORTADOS) {
   const cache = new Map<string, FileSystemDirectoryHandle>()
   const partes = ruta.split('/').filter(Boolean)
   partes.pop()
-  const destino = await resolverDir(dir, cache, [CARPETA_IMPORTADOS, ...partes])
+  const destino = await resolverDir(dir, cache, [a, ...partes])
   const fh = await destino.getFileHandle(nombre, { create: true })
   const w = await fh.createWritable()
   await w.write(blob)
@@ -538,14 +550,15 @@ export async function importarFirmados(
       const fila: FirmadoImportado = { ...r, ruta: f.ruta }
       if (SE_APARTAN.has(r.estado)) {
         try {
-          await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo)
+          // El de una versión anterior no se incorporó: va con las versiones anteriores, no con lo importado.
+          await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo, r.estado === 'anterior' ? CARPETA_RETIRADOS : CARPETA_IMPORTADOS)
           fila.apartado = true
         } catch (e) {
           // El servidor ya respondió; lo que falló es quitarlo de la carpeta. Sin decirlo, el archivo seguiría
           // mandándose en cada sincronización (2026-12-03) y antes esto se veía como un segundo renglón «error».
           fila.apartado = false
           fila.motivos = [...(fila.motivos ?? []),
-            `Se mandó, pero no se pudo quitar de la carpeta (${mensaje(e)}): quítelo usted o volverá a mandarse.`]
+            `No se pudo quitar de la carpeta: ${motivoDeFallo(e)}.`]
         }
       }
       salida.push(fila)

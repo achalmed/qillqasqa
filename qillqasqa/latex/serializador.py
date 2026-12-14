@@ -229,8 +229,37 @@ def _texto_con_urls(texto: str) -> str:
     return "".join(salida)
 
 
+# El TABULADOR dentro de una celda de la hoja (2026-12-10, el calendario de la matriz: «estos datos están algo
+# desordenados, ¿podríamos ordenarlos, que se vean alineados verticalmente?»): lo que sigue al tabulador va al borde
+# derecho de la celda, como la tabulación derecha de Word. Así el nombre queda a la izquierda y su número de oficio,
+# en columna a la derecha; si no caben en el renglón, el número baja entero y sigue al borde. Fuera de una celda de la
+# hoja el tabulador es un espacio, como siempre.
+_TAB_AL_BORDE: ContextVar[bool] = ContextVar("tab_al_borde", default=False)
+_AL_BORDE = r"\unskip\nobreak\hfill\penalty50\hskip0.6em\null\nobreak\hfill{}"
+
+
+def _cita_enviada(nodo: dict) -> bool:
+    """La cita enlazada a un documento que ya salió (el atributo `enviado` lo pone servicios/hojas_citas.py al abrir la
+    hoja; aquí solo se lee)."""
+    attrs = nodo.get("attrs") or {}
+    return attrs.get("tipo") == "documento" and bool(str(attrs.get("enviado") or "").strip())
+
+
+# El visto se DIBUJA (pict2e), no se escribe: la letra de la hoja apaisada (Inter) no trae «✓». Toma el color y el
+# tamaño del texto que acompaña. El verde es el funcional del marco (`exito`, colores.tex), nunca uno de marca.
+_CITA_ENVIADA = (
+    r"\newcommand{\citaenviada}[1]{\textcolor[HTML]{2E7D32}{#1\kern0.16em"
+    r"{\setlength{\unitlength}{1em}\begin{picture}(0.62,0.6)\linethickness{0.085em}\roundcap\roundjoin"
+    r"\polyline(0.04,0.29)(0.23,0.07)(0.6,0.6)\end{picture}}}}"
+)
+
+
 def _texto(nodo: dict) -> str:
-    latex = escapar(nodo.get("text", ""))
+    crudo = nodo.get("text", "")
+    if "\t" in crudo and _TAB_AL_BORDE.get():
+        latex = _AL_BORDE.join(escapar(trozo) for trozo in crudo.split("\t"))
+    else:
+        latex = escapar(crudo)
     for marca in nodo.get("marks", []):
         tipo = marca.get("type")
         if tipo == "bold":
@@ -320,8 +349,18 @@ def _parrafo(nodo: dict) -> str:
             # (de Zotero, que formatea su referencia; antes, un libro de Calibre)
             # lleva además su referencia como nota al pie (atributo `nota`), igual
             # que una nota escrita por el autor.
+            # Lleva las marcas que tenga (negrita, color), como cualquier texto (2026-12-11: las citas a documentos
+            # de un calendario de Hojas van en tenue).
             attrs = hijo.get("attrs", {}) or {}
-            partes.append(escapar(str(attrs.get("texto", ""))))
+            marcas = hijo.get("marks") or []
+            if _cita_enviada(hijo):
+                # La cita a un documento que YA SE ENVIÓ (2026-12-13, la matriz de Hojas: «los oficios enviados, que
+                # se marquen con verde o un check»): en verde y con su visto. El color que traía (el tenue del
+                # calendario) se le quita: por dentro le ganaría al verde.
+                sin_color = [m for m in marcas if m.get("type") != "colorTexto"]
+                partes.append(rf"\citaenviada{{{_texto({'text': str(attrs.get('texto', '')), 'marks': sin_color})}}}")
+            else:
+                partes.append(_texto({"text": str(attrs.get("texto", "")), "marks": marcas}))
             nota = str(attrs.get("nota", "") or "").strip()
             if nota:
                 marca = _nota_de_cuadro(nota)
@@ -450,8 +489,39 @@ def _lista_cuerpo(nodo: dict, entorno: str, clase: str, tabla_tamano: str, anida
     if anidada:
         # Anidada: la etiqueta arranca al ras del texto de su elemento padre.
         opciones.append("labelindent=0pt")
+    elif clase.startswith("celdahoja"):
+        # Dentro de una celda de la hoja (2026-12-10, la matriz: «poner en modo lista» las instituciones de una celda):
+        # sin aire entre elementos y, con la caja, el primer elemento a la altura del primer renglón de las celdas
+        # vecinas (sin ella la lista bajaba un renglón).
+        if any(o.startswith("label=") for o in opciones):
+            # La viñeta que se eligió a propósito en el editor se respeta.
+            opciones += ["nosep", "leftmargin=*", "labelsep=0.35em"]
+        else:
+            # Sin viñeta (Edison, al ver la matriz: «hay abuso de este puntito, basta con una sangría»; nada que
+            # distraiga): cada elemento en su renglón y, si dobla, lo que sigue entra un poco, que es lo que deja ver
+            # dónde empieza el siguiente. Bajo un renglón que la anuncia (la hora, la ley), la lista entera va sangrada.
+            entra = 0.7 if clase == "celdahoja-sangrada" else 0.0
+            opciones += ["label={}", "labelwidth=0pt", "labelsep=0pt", "nosep", f"leftmargin={entra + 0.6:.1f}em",
+                         "itemindent=-0.6em"]
+        if clase == "celdahoja-sangrada":
+            # Va suelta, sin caja (ver abajo): en bandera, como el resto de la celda.
+            opciones.append("before=\\raggedright")
     extra = f"[{', '.join(opciones)}]" if opciones else ""
-    return f"\\begin{{{entorno}}}{extra}\n{cuerpo}\n\\end{{{entorno}}}"
+    lista = f"\\begin{{{entorno}}}{extra}\n{cuerpo}\n\\end{{{entorno}}}"
+    if clase.startswith("celdahoja") and not anidada:
+        # El puntal al final del último elemento: sin él la caja mide lo que su último renglón, y una lista que
+        # termina en palabras sin letras que bajen («Sierra Azul») quedaba pegada a la línea de la fila.
+        # (salvo que acabe en otra lista: ahí el puntal abriría un renglón vacío).
+        if not re.search(r"\\end\{[a-z*]+\}\s*$", cuerpo):
+            lista = f"\\begin{{{entorno}}}{extra}\n{cuerpo}\\strut\n\\end{{{entorno}}}"
+        if clase == "celdahoja-sangrada":
+            # La lista que sigue a un renglón (la hora y sus convocados) va SUELTA. Medido (2026-12-10) en un cuadro con
+            # las celdas centradas de arriba abajo: metida en la caja, la celda no contaba el fondo de la lista al
+            # centrarse y el bloque quedaba descolgado medio alto de la lista; suelta mide y se centra bien, y con las
+            # celdas al ras queda igual. La caja solo hace falta en la lista que ABRE la celda (sin ella bajaba un renglón).
+            return lista
+        return "\\begin{minipage}[t]{\\linewidth}\\raggedright\n" + lista + "\n\\end{minipage}"
+    return lista
 
 
 def _encabezado(nodo: dict, clase: str) -> str:
@@ -497,17 +567,48 @@ def _balanceado(t: str) -> bool:
 _ALINEACIONES = {"left", "center", "right"}  # lista blanca del attr align
 
 
-def _celda(celda: dict) -> tuple[str, int, str, int]:
+def _celda(celda: dict, clase: str = "") -> tuple[str, int, str, int]:
     """Contenido de una celda (párrafos unidos), su colspan, su alineación
     ('left'|'center'|'right', del menú contextual del editor) y su rowspan."""
     # Una celda admite lo mismo que el cuerpo (2026-10-01): varios párrafos
     # (separados con \\par), listas, negritas, enlaces y notas. Antes solo se
     # tomaban los párrafos y una lista dentro de una celda se perdía.
-    partes = [
-        _parrafo(h) if h.get("type") == "paragraph" else _bloque(h, "celda")
-        for h in _hijos(celda)
-    ]
-    texto = "\\par ".join(p for p in partes if p.strip()).strip()
+    # El salto de línea (Mayús+Intro) dentro de una celda es \\newline: el «\\\\» que escribe `_parrafo` ahí cierra la
+    # FILA del cuadro, y lo que seguía caía en una fila nueva (2026-12-10, la rejilla del calendario: la hora y, en el
+    # renglón siguiente, la institución).
+    # En la hoja, una lista dentro de una celda va compacta (`_lista_cuerpo`: «celdahoja»); en las demás clases, como siempre.
+    hijos = [h for h in _hijos(celda)]
+    marca_tab = _TAB_AL_BORDE.set(clase == "hoja")
+    try:
+        partes = [
+            _parrafo(h).replace("\\\\{}\n", "\\newline{}\n") if h.get("type") == "paragraph"
+            # La lista que abre la celda va al ras; la que sigue a un renglón (la hora y, debajo, los convocados), sangrada.
+            else _bloque(h, ("celdahoja-sangrada" if k else "celdahoja") if clase == "hoja" else "celda")
+            for k, h in enumerate(hijos)
+        ]
+    finally:
+        _TAB_AL_BORDE.reset(marca_tab)
+    if clase == "hoja":
+        # En la hoja, entre párrafo y párrafo de una celda va un poco de aire, como se ve al escribirla: dentro de una
+        # celda LaTeX pone \\parskip a cero y dos actividades del mismo día salían pegadas. Una lista va pegada al
+        # renglón que la anuncia (la hora y, debajo, las instituciones).
+        trozos: list[str] = []
+        for h, parte in zip(hijos, partes):
+            if not parte.strip():
+                continue
+            if trozos:
+                trozos.append("\\par " if h.get("type") in ("bulletList", "orderedList") else "\\par\\vspace{0.4\\baselineskip}")
+            trozos.append(parte)
+        texto = "".join(trozos).strip()
+        if len(trozos) == 1 and texto.endswith("\\end{minipage}"):
+            # La celda que es SOLO una lista cierra su párrafo aquí. Medido (2026-12-10): con las celdas centradas de
+            # arriba abajo (columnas m{}), sin este \par la caja de la lista colgaba del centro de la fila en vez de
+            # centrarse; con las celdas al ras (p{}) no cambia nada. Si la lista sigue a un renglón (la hora y sus
+            # convocados) NO se pone: ahí el \par le quitaba a la celda casi un renglón de alto y el último se montaba
+            # sobre la línea de la fila.
+            texto += "\\par"
+    else:
+        texto = "\\par ".join(p for p in partes if p.strip()).strip()
     attrs = celda.get("attrs", {}) or {}
     colspan = max(1, int(attrs.get("colspan") or 1))
     rowspan = max(1, int(attrs.get("rowspan") or 1))
@@ -766,7 +867,7 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
 
         for c in _hijos(f):
             saltar_tapadas()
-            texto, colspan, align, rowspan = _celda(c)
+            texto, colspan, align, rowspan = _celda(c, clase)
             if j in derecha and colspan == 1:
                 texto = texto.replace("S/ ", "S/~")  # el símbolo no se separa de su cifra
             if align == "left" and colspan == 1:
@@ -792,8 +893,11 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
             elif negrita and texto:
                 texto = rf"{{\fuentedatossemi {texto}}}"
             if rowspan > 1:
-                # \multirow{n}{=}: el ancho de la columna p{} (multirow 2.x).
-                texto = rf"\multirow{{{rowspan}}}{{=}}{{{texto}}}"
+                # \multirow{n}{=}: el ancho de la columna p{} (multirow 2.x). En «datos» la celda unida va ARRIBA, en su
+                # primera fila y sin \multirow (2026-12-10, la matriz: cada antecedente frente a su respuesta): centrada
+                # quedaba lejos del primer renglón, y un texto más alto que sus filas se montaba sobre la fila siguiente.
+                if not datos_hoja:
+                    texto = rf"\multirow{{{rowspan}}}{{=}}{{{texto}}}"
                 for k in range(j, j + colspan):
                     tapadas[k] = rowspan - 1
             j += colspan
@@ -850,11 +954,17 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
     # sin las rayas negras de booktabs; la cabecera sobre el gris de superficie (EFEFF1) con una línea firme debajo (D1D1D6),
     # una hairline (E5E5EA) entre filas y al final, y la letra de los datos (Inter con cifras tabulares) si la clase la trae.
     datos = estilo == "datos" and not cuadricula
+    # Lo que se afinó para la matriz de la Semana (2026-12-10: cabecera más alta, celdas unidas como bloque) vale solo en
+    # la hoja: un oficio o un informe con su cuadro de datos ya compuesto no cambia de alto ni de forma.
+    datos_hoja = datos and clase == "hoja"
     previo = ""
     if datos:
         from qillqasqa.latex.grafico import FUENTE
         previo = (r"\providecolor{qgcabecera}{HTML}{EFEFF1}\providecolor{qgborde}{HTML}{D1D1D6}"
                   r"\providecolor{qgrejilla}{HTML}{E5E5EA}" + FUENTE + r"\fuentegrafico")
+        if datos_hoja:
+            # \cmidrule (la línea parcial bajo las filas de una celda unida) con el mismo aire que la línea entera.
+            previo += r"\setlength{\aboverulesep}{2pt}\setlength{\belowrulesep}{2pt}"
         arriba = ""
         medio = r"\arrayrulecolor{qgborde}\specialrule{0.6pt}{0pt}{2pt}\arrayrulecolor{black}"
         fina = r"\arrayrulecolor{qgrejilla}\specialrule{0.4pt}{2pt}{2pt}\arrayrulecolor{black}"
@@ -866,14 +976,71 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
     out = [f"{{{tamano}{previo}", rf"\begin{{longtable}}{{{spec}}}", *([arriba] if arriba else [])]
     cuerpo_desde = 0
     if es_encabezado:
-        realce = r"\rowcolor{qgcabecera}" if datos else r"\rowcolor{black!8}" if estilo in ("realce", "completo") else ""
+        # En la hoja la cabecera lleva un poco más de alto (2026-12-10, Edison: «está muy flaquito»): un puntal invisible.
+        realce = (r"\rowcolor{qgcabecera}\rule[-1.1ex]{0pt}{3.5ex}" if datos_hoja else r"\rowcolor{qgcabecera}" if datos
+                  else r"\rowcolor{black!8}" if estilo in ("realce", "completo") else "")
         out += [render(filas[0], negrita=True, color_fila=realce), medio, r"\endhead"]
         cuerpo_desde = 1
+    def grupo_unido(i: int) -> tuple[int, str] | None:
+        """Un bloque de filas con celdas unidas en vertical, en «datos», como UNA fila: lo unido va en sus columnas
+        y las columnas libres (seguidas), en un cuadro interior con una fila por cada par (2026-12-10, la matriz de la
+        Semana: cada antecedente frente a su respuesta, y cada institución frente a su teléfono). Así la fila mide lo
+        que mida lo más alto, sea lo unido o la suma de los pares: con \\multirow, un texto unido más alto que sus filas
+        se montaba sobre la fila siguiente. Devuelve cuántas filas abarca y su LaTeX; None si el bloque no es regular."""
+        def n_de(c: dict, clave: str) -> int:
+            return max(1, int((c.get("attrs") or {}).get(clave) or 1))
+
+        hijos = _hijos(filas_cuerpo[i])
+        n = max((n_de(c, "rowspan") for c in hijos), default=1)
+        if n < 2 or i + n > len(filas_cuerpo) or len(hijos) != ncols:
+            return None
+        if any(n_de(c, "colspan") > 1 or n_de(c, "rowspan") not in (1, n) for c in hijos):
+            return None
+        libres = [k for k, c in enumerate(hijos) if n_de(c, "rowspan") == 1]
+        if not libres or libres != list(range(libres[0], libres[-1] + 1)):
+            return None
+        resto = filas_cuerpo[i + 1:i + n]
+        if any(len(_hijos(r)) != len(libres) or any(n_de(c, "colspan") > 1 or n_de(c, "rowspan") > 1 for c in _hijos(r))
+               for r in resto):
+            return None
+        if any(hoja.tipo_de_fila(r) for r in filas_cuerpo[i:i + n]):
+            return None
+
+        def suelta(c: dict) -> str:
+            texto, _colspan, align, _rowspan = _celda(c, clase)
+            if texto.startswith("["):
+                texto = "{}" + texto
+            return rf"{{{_ALINEA_CELDA[align]} {texto}\par}}" if align in _ALINEA_CELDA and texto else texto
+
+        pares = [[suelta(hijos[k]) for k in libres]] + [[suelta(c) for c in _hijos(r)] for r in resto]
+        # Con las celdas centradas de arriba abajo (columnas m{}), el cuadro interior se centra con ellas: anclado a
+        # su primer renglón, lo unido a los lados se centraba sobre ese renglón y no sobre el bloque.
+        interior = (r"\begin{tabular}[" + ("c" if tipo == "m" else "t") + r"]{@{}" + " ".join(cols[k] for k in libres) + r"@{}}"
+                    + (r" \\ " + fina + " ").join(" & ".join(par) for par in pares) + r"\end{tabular}")
+        # El cuadro interior ocupa justo el ancho de sus columnas con el aire de entre columnas; en los bordes del
+        # cuadro, donde no hay \tabcolsep (@{}), tampoco aquí.
+        spec_union = ("@{}" if libres[0] == 0 else "") + "l" + ("@{}" if libres[-1] == ncols - 1 else "")
+        celdas = [suelta(hijos[k]) for k in range(libres[0])]
+        celdas.append(rf"\multicolumn{{{len(libres)}}}{{{spec_union}}}{{{interior}}}")
+        celdas += [suelta(hijos[k]) for k in range(libres[-1] + 1, ncols)]
+        return n, " & ".join(celdas) + r" \\"
+
     continuas = set()
     filas_cuerpo = filas[cuerpo_desde:]
     if not any(int((c.get("attrs") or {}).get("rowspan") or 1) > 1 for f in filas for c in _hijos(f)):
         filas_cuerpo, continuas = _partir_filas_altas(filas_cuerpo)
+    saltar = 0
     for i, f in enumerate(filas_cuerpo):
+        if saltar:
+            saltar -= 1
+            continue
+        grupo = grupo_unido(i) if datos_hoja else None
+        if grupo:
+            if i:
+                out.append(fina)
+            saltar = grupo[0] - 1
+            out.append(grupo[1])
+            continue
         especial = hoja.tipo_de_fila(f)
         if i in continuas:
             # La continuación de una fila alta partida (_partir_filas_altas): sin línea, el mismo renglón a la vista.
@@ -885,6 +1052,18 @@ def _tabla(nodo: dict, tamano: str = "\\small", proporcional: bool = False, cent
             out.append(r"\hline" if cuadricula else fina)
         elif i and cuadricula:
             out.append(r"\hline")
+        elif i and datos_hoja and any(v > 0 for v in tapadas.values()):
+            # Bajo una celda unida en vertical que sigue abierta, la línea va solo en las columnas libres: lo unido se
+            # lee como un bloque y, dentro, cada fila (un antecedente y su respuesta) queda separada de la siguiente.
+            libres = [k for k in range(ncols) if tapadas.get(k, 0) <= 0]
+            tramos: list[tuple[int, int]] = []
+            for k in libres:
+                if tramos and tramos[-1][1] == k - 1:
+                    tramos[-1] = (tramos[-1][0], k)
+                else:
+                    tramos.append((k, k))
+            out.append(r"\arrayrulecolor{qgrejilla}" + "".join(rf"\cmidrule[0.4pt]{{{a + 1}-{b + 1}}}" for a, b in tramos)
+                       + r"\arrayrulecolor{black}")
         elif i and (lineas == "filas" or datos):
             out.append(fina)
         elif proporcional and i:
@@ -1096,6 +1275,9 @@ _PAQUETES = (
     ("\\rowcolor", "\\usepackage{colortbl}"),
     ("\\cellcolor", "\\usepackage{colortbl}"),
     ("\\begin{landscape}", "\\usepackage{pdflscape}"),
+    # El visto de la cita a un documento enviado (2026-12-13): el paquete que lo dibuja y su definición.
+    ("\\citaenviada{", "\\usepackage{pict2e}"),
+    ("\\citaenviada{", _CITA_ENVIADA),
     ("\\resizebox", "\\usepackage{graphicx}"),
     # Las columnas centradas de arriba abajo (m{}) son del paquete array.
     ("{m{", "\\usepackage{array}"),

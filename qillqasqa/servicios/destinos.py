@@ -6,7 +6,7 @@ Un destino es {clave, rol, cargo, entidad, devuelve_cargo}: `clave` es el nombre
 misma etiqueta que lleva su cargo de recepción (`adjuntos.etiqueta`) y el `destino` de sus actuaciones; `rol` es
 'destinatario' o 'copia'. Los principales salen de `destinatario_nombre` (líneas «Nombre — Cargo», lo anterior a « — »:
 el criterio de siempre de la bandeja, el envío automático y el trámite, que ahora leen esta lista); las copias, de
-`con_copia` (servicios/copias.py).
+`con_copia` (servicios/copias.py), salvo que el documento salga sin c.c. (`copias.del_documento`).
 
 Aquí también, sin base de datos: a qué destino parece corresponder el texto de un cargo (`sugerir`; el 2026-11-12 la
 constancia de la copia a la DREA se subió como cargo del Gobernador) y en qué está cada destino después del envío
@@ -45,7 +45,7 @@ def de_campos(campos: dict | None) -> list[dict]:
             nombre, _, cargo = ln.partition(" — ")
             salida.append({"clave": nombre.strip(), "rol": "destinatario", "cargo": cargo.strip(), "entidad": entidad,
                            "devuelve_cargo": True})
-    for c in svc_copias.con_cargo(str(campos.get("con_copia") or "")):
+    for c in svc_copias.con_cargo(svc_copias.del_documento(campos)):
         salida.append({"clave": c["clave"], "rol": "copia", "cargo": c["cargo"] if c["nombre"] else "", "entidad": "",
                        "devuelve_cargo": c["devuelve_cargo"]})
     return [d for d in salida if d["clave"]]
@@ -72,10 +72,12 @@ def _palabras(texto: str) -> set[str]:
 
 def sugerir(texto_cargo: str, lista: list[dict]) -> dict | None:
     """El destino que nombra el texto del cargo, si uno destaca: {clave, rol, motivo}; None si no se puede decir o hay un
-    solo destino. Solo cuentan las palabras PROPIAS de cada destino (de su entidad, su cargo y su nombre, que ningún otro
+    solo destino que devuelva cargo. Solo cuentan las palabras PROPIAS de cada destino (de su entidad, su cargo y su nombre, que ningún otro
     destino trae: «regional» y «ayacucho» no distinguen al Gobierno Regional de su Dirección de Educación), y sus siglas
     entre paréntesis («(DREA)») si el texto las trae; gana el que tiene más, con uno de ventaja. Así, un membrete que dice
     las dos («Gobierno Regional de Ayacucho · Dirección Regional de Educación») es de la más específica. Pura."""
+    # Quien no devuelve cargo (el Oficial Mayor, el Presidente de la Mesa Directiva) no es de quién puede ser un cargo.
+    lista = [d for d in lista if d.get("devuelve_cargo", True)]
     if len(lista) < 2 or not (texto_cargo or "").strip():
         return None
     palabras_texto = _palabras(texto_cargo)
@@ -132,11 +134,15 @@ def situacion(lista: list[dict], cargos: list[dict], actuaciones: list[dict], ex
         unico = solo_uno and d["rol"] == "destinatario"
         suyos = [c for c in cargos if c.get("categoria") == CARGO[d["rol"]] and _de_destino(d["clave"], c.get("etiqueta") or "", unico)]
         cargo = suyos[-1] if suyos else None
+        # Varios canales (2026-12-11): el mismo destino puede tener el cargo de la mesa de partes, el del correo y el de
+        # WhatsApp. Solo la mesa da n.º de expediente: vale el del último cargo que lo trae, no el del último subido.
+        con_expediente = next((c for c in reversed(suyos) if c.get("expediente")), None)
+        recibidos = sorted(c["fecha_recepcion"] for c in suyos if c.get("fecha_recepcion"))
         movs = [a for a in vivas if _de_destino(d["clave"], a.get("destino") or "", unico)]
         ultimo = movs[-1] if movs else None
         codigos = [a.get("codigo") for a in movs if a.get("codigo")]
         enlaces = [a.get("enlace") for a in movs if a.get("enlace")]
-        expediente = (cargo or {}).get("expediente") or (codigos[-1] if codigos else "") or (expediente_doc if unico else "")
+        expediente = (con_expediente or {}).get("expediente") or (codigos[-1] if codigos else "") or (expediente_doc if unico else "")
         if any(a.get("clase") == "respuesta" for a in movs):
             etapa = "respondido"
         elif any(a.get("clase") in ("derivacion", "atencion") for a in movs):
@@ -150,9 +156,10 @@ def situacion(lista: list[dict], cargos: list[dict], actuaciones: list[dict], ex
         extra: dict = {}
         if hoy:
             pasos = list(movs)
-            if cargo and not any(a.get("clase") in ("recepcion", "registro") for a in movs) and cargo.get("fecha_recepcion"):
-                pasos.append({"id": 0, "fecha": cargo["fecha_recepcion"], "clase": "recepcion", "texto": "Cargo de recepción",
-                              "codigo": cargo.get("expediente") or "", "confirmada": True, "fuente": "cargo"})
+            if recibidos and not any(a.get("clase") in ("recepcion", "registro") for a in movs):
+                # La recepción es la primera de sus cargos (el plazo corre desde ahí), con el expediente del que lo trae.
+                pasos.append({"id": 0, "fecha": recibidos[0], "clase": "recepcion", "texto": "Cargo de recepción",
+                              "codigo": (con_expediente or {}).get("expediente") or "", "confirmada": True, "fuente": "cargo"})
             extra = {"ruta": svc_act.ruta(pasos, hoy),
                      "lista": [{k: a.get(k) for k in ("id", "fecha", "clase", "clase_texto", "texto", "oficina", "funcionario",
                                                        "codigo", "enlace", "fuente", "confirmada")} for a in reversed(movs)],
@@ -160,6 +167,8 @@ def situacion(lista: list[dict], cargos: list[dict], actuaciones: list[dict], ex
         salida.append({
             **d, **extra, "etapa": etapa, "expediente": expediente, "enlace": enlaces[-1] if enlaces else "",
             "cargo_recepcion": {k: cargo.get(k) for k in ("id", "nombre", "fecha_recepcion", "medio", "expediente")} if cargo else None,
+            # Todos sus cargos, uno por canal por el que se entregó (2026-12-11); `cargo_recepcion` sigue siendo el último.
+            "cargos": [{k: c.get(k) for k in ("id", "nombre", "fecha_recepcion", "medio", "expediente")} for c in suyos],
             "ultimo": {k: ultimo.get(k) for k in ("fecha", "clase", "clase_texto", "texto", "oficina", "funcionario", "confirmada")} if ultimo else None,
             "movimientos": len(movs),
         })
@@ -183,16 +192,21 @@ def entrega(lista: list[dict], cargos: list[dict], envios: list[dict]) -> list[d
         if not d.get("devuelve_cargo", True):
             continue
         unico = solo_uno and d["rol"] == "destinatario"
-        cargo = next((c for c in reversed(cargos) if c.get("categoria") == CARGO[d["rol"]]
-                      and _de_destino(d["clave"], c.get("etiqueta") or "", unico)), None)
-        envio = next((e for e in reversed(envios) if e.get("estado") in ("enviado", "confirmado")
-                      and misma_clave(e.get("clave") or "", d["clave"])), None)
-        if cargo is not None:
-            como, fecha = _COMO.get(cargo.get("medio") or "", "con su cargo"), cargo.get("fecha_recepcion") or cargo.get("fecha") or ""
-        elif envio is not None:
-            como, fecha = _COMO.get(envio.get("via") or "", envio.get("via") or ""), envio.get("fecha") or ""
-        else:
-            como, fecha = "", ""
-        salida.append({"quien": d["clave"], "rol": d["rol"], "entregado": cargo is not None or envio is not None,
-                       "como": como, "fecha": fecha})
+        suyos = [c for c in cargos if c.get("categoria") == CARGO[d["rol"]]
+                 and _de_destino(d["clave"], c.get("etiqueta") or "", unico)]
+        sus_envios = [e for e in envios if e.get("estado") in ("enviado", "confirmado")
+                      and misma_clave(e.get("clave") or "", d["clave"])]
+        # Por cada canal por el que salió (2026-12-11: el mismo documento por correo, por WhatsApp y por mesa de partes):
+        # primero los que tienen cargo, después los solo declarados; sin repetir. La fecha, la de la primera entrega.
+        canales = [_COMO.get(c.get("medio") or "", "con su cargo") for c in suyos]
+        canales += [_COMO.get(e.get("via") or "", e.get("via") or "") for e in sus_envios]
+        fechas = sorted(f for f in ([c.get("fecha_recepcion") or c.get("fecha") or "" for c in suyos]
+                                    + ([] if suyos else [e.get("fecha") or "" for e in sus_envios])) if f)
+        salida.append({"quien": d["clave"], "rol": d["rol"], "entregado": bool(suyos or sus_envios),
+                       "como": en_lista(list(dict.fromkeys(x for x in canales if x))), "fecha": fechas[0] if fechas else ""})
     return salida
+
+
+def en_lista(partes: list[str]) -> str:
+    """«a», «a y b», «a, b y c». Pura."""
+    return partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " y " + partes[-1] if partes else ""

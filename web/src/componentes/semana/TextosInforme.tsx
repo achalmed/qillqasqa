@@ -52,7 +52,7 @@ import SelectorPortada from './SelectorPortada'
 import { CamposFila, type Campo } from './DialogoFila'
 import { ListaAutomatica, Origen, TextoAutomatico, TituloParte } from './ControlesInforme'
 import { type Automaticos, type Datos, type Opcion, type PropsSeccion, archivosSemana, conMayuscula, diasDe, fechaLarga, lista, texto } from './modelo'
-import { IndiceSecciones, type SeccionIndice } from '../GuiaDocumento'
+import { ANCHO_CARRIL_RECOGIDO, IndiceSecciones, useCarrilRecogido, type SeccionIndice } from '../GuiaDocumento'
 import { haceCuanto } from '../qillqasqa/apoyo'
 import { palabrasMd } from '../../markdownInforme'
 import { leer, poner as ponerEn, unir, type Ruta } from '../../unionInforme'
@@ -87,7 +87,8 @@ const TITULOS: Record<string, string> = {
 const AUTO_MS = 4000
 const ALTO_CONMUTADOR = 52
 const ALTO_TIRA = 40
-const ALTO_PESTANA = 'calc(100dvh - var(--marco-alto, 64px) - 40px)'
+// La cabecera de la semana (contexto y pasos, SemanaSR) va encima: su alto se descuenta para que la pestaña quepa en la ventana.
+const ALTO_PESTANA = 'calc(100dvh - var(--marco-alto, 64px) - 40px - var(--semana-cabecera, 0px))'
 
 /** Las piezas de la barra de la página que pone esta pestaña (SemanaSR las pasa al Marco). */
 export interface BarraPagina {
@@ -127,6 +128,7 @@ export default function TextosInforme({ s, voc, recargar, avisar, puedeAprobar =
   conflictoRef.current = conflicto
   const temporizador = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [columna, setColumna] = useState<HTMLElement | null>(null)
+  const [carrilRecogido, alternarCarril] = useCarrilRecogido()
   const formRef = useRef<HTMLDivElement | null>(null)
   const ultimoPendiente = useRef('')
   const [elegido, setElegido] = useState(s.pdfs.find((p) => !p.una_columna)?.nombre ?? s.pdfs[0]?.nombre ?? '')
@@ -552,7 +554,7 @@ export default function TextosInforme({ s, voc, recargar, avisar, puedeAprobar =
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
             <Typography sx={{ fontSize: 13, fontWeight: 600, color: 'text.secondary' }}>Gráfico y foto</Typography>
             <Box sx={{ flex: 1 }} />
-            <Button size="small" color="inherit" onClick={() => ocultar('grafico')(!ocultos.has('grafico'))} sx={{ py: 0, minHeight: 0, fontSize: 13, textTransform: 'none' }}>
+            <Button size="small" color="inherit" onClick={() => ocultar('grafico')(!ocultos.has('grafico'))} sx={{ py: 0, minHeight: 24, fontSize: 13, textTransform: 'none' }}>
               {ocultos.has('grafico') ? 'Volver a poner el gráfico' : 'Quitar el gráfico del PDF'}
             </Button>
           </Box>
@@ -692,7 +694,7 @@ export default function TextosInforme({ s, voc, recargar, avisar, puedeAprobar =
           </Typography>
           {pendientes.length > 0 && (
             <Button size="small" endIcon={<ArrowDownwardIcon sx={{ fontSize: '14px !important' }} />} onClick={siguientePendiente}
-              sx={{ py: 0, minHeight: 0, fontSize: 13, textTransform: 'none', whiteSpace: 'nowrap' }}>
+              sx={{ py: 0, minHeight: 24, fontSize: 13, textTransform: 'none', whiteSpace: 'nowrap' }}>
               Siguiente pendiente
             </Button>
           )}
@@ -753,7 +755,7 @@ export default function TextosInforme({ s, voc, recargar, avisar, puedeAprobar =
         {generando ? (
           <Typography variant="caption" color="text.secondary">Generando el borrador… {gen.segundos} s</Typography>
         ) : atrasado && !sucio ? (
-          <Button size="small" color="warning" onClick={() => void guardarYGenerarRef.current()} sx={{ py: 0, minHeight: 0, fontSize: 13, textTransform: 'none' }}>
+          <Button size="small" color="warning" onClick={() => void guardarYGenerarRef.current()} sx={{ py: 0, minHeight: 24, fontSize: 13, textTransform: 'none' }}>
             Sin los últimos cambios: generar
           </Button>
         ) : null}
@@ -785,8 +787,8 @@ export default function TextosInforme({ s, voc, recargar, avisar, puedeAprobar =
         {avisoConflicto}
         <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 2 }}>
           <Box ref={setColumna} data-desplaza sx={{ minWidth: 0, overflowY: 'auto', pr: 1 }}>
-            <Box sx={{ display: 'grid', gridTemplateColumns: '148px minmax(0, 1fr)', gap: 2, alignItems: 'start' }}>
-              <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={indice} contenedor={columna} fijo vertical /></Box>
+            <Box sx={{ display: 'grid', gridTemplateColumns: `${carrilRecogido ? ANCHO_CARRIL_RECOGIDO : '148px'} minmax(0, 1fr)`, gap: carrilRecogido ? 1 : 2, alignItems: 'start' }}>
+              <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={indice} contenedor={columna} fijo vertical recogido={carrilRecogido} alRecoger={alternarCarril} /></Box>
               {formulario}
             </Box>
           </Box>

@@ -10,6 +10,7 @@ import LaptopOutlinedIcon from '@mui/icons-material/LaptopOutlined'
 import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
 import { carpetaDisponible, contarPendientes } from '../sync/sincronizador'
 import { DESTINOS, ORDEN_DESTINOS, leerCarpeta, sincronizarEn, textoResumen, type Destino } from '../sync/destinos'
+import { avisoDeProblemas } from '../sync/pendientes'
 
 interface Estado {
   dir: FileSystemDirectoryHandle
@@ -67,9 +68,12 @@ export default function AvisoSync() {
     setProg({ hecho: 0, total: 0 })
     setPaso('')
     try {
-      const { resumen } = await sincronizarEn(d, estado.dir, (hecho, total) => setProg({ hecho, total }), setPaso)
-      setDestinos((x) => ({ ...x, [d]: { ...estado, pendientes: 0, disponible: true } }))
-      setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.`, tipo: resumen.errores ? 'error' : 'success' })
+      const { resumen, firmados } = await sincronizarEn(d, estado.dir, (hecho, total) => setProg({ hecho, total }), setPaso)
+      setDestinos((x) => ({ ...x, [d]: { ...estado, pendientes: resumen.errores, disponible: true } }))
+      // Lo que no se copió y los firmados que no entraron se dicen aquí también (2026-12-11): quien sincroniza desde
+      // la bandeja no veía nada de esto y seguía con el PDF o el firmado de antes.
+      const problemas = avisoDeProblemas(resumen.fallos, firmados)
+      setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.${problemas ? ` ${problemas}` : ''}`, tipo: problemas || resumen.errores ? 'error' : 'success' })
     } catch (e) {
       setAviso({ texto: e instanceof Error ? e.message : 'Error al sincronizar.', tipo: 'error' })
     } finally {
@@ -126,7 +130,8 @@ export default function AvisoSync() {
       </Collapse>
       <Snackbar
         open={aviso !== null}
-        autoHideDuration={aviso?.tipo === 'error' ? 10000 : 6000}
+        // Un problema no se esconde solo: se queda hasta que la persona lo cierra.
+        autoHideDuration={aviso?.tipo === 'error' ? null : 6000}
         onClose={() => setAviso(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       >

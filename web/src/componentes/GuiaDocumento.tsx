@@ -18,7 +18,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined'
 import { etapaActual, type Etapa } from '../flujo'
-import { PALETA } from '@qillqa/tiqsi'
+import { PALETA, BotonRecoger, PestanaPanel } from '@qillqa/tiqsi'
 
 /** Lo que hace el botón de cada paso (los mismos de la barra superior). */
 export interface AccionesPaso {
@@ -121,7 +121,25 @@ export interface SeccionIndice {
  * escritorio, la ventana (null) en el celular. Cada sección lleva el id
  * `sec-<id>` y `scrollMarginTop` para no quedar bajo el índice.
  */
-export function IndiceSecciones({ secciones, contenedor, fijo, vertical = false, debajo, margen = 70 }: {
+/** Lo que mide el carril vertical recogido: solo el botón que lo vuelve a abrir. */
+export const ANCHO_CARRIL_RECOGIDO = '28px'
+const CLAVE_CARRIL = 'qillqa_carril_recogido'
+
+/**
+ * El carril vertical de las partes se puede RECOGER (2026-12-11, Edison: «sería bueno que esto se oculte para mayor
+ * espacio del formulario y el PDF»). Una sola elección para la ficha del documento y los textos del informe de la
+ * Semana, recordada en el aparato: quien lo recoge trabaja así hasta que lo vuelva a abrir.
+ */
+export function useCarrilRecogido(): [boolean, () => void] {
+  const [recogido, setRecogido] = useState(() => { try { return localStorage.getItem(CLAVE_CARRIL) === 'si' } catch { return false } })
+  const alternar = () => setRecogido((r) => {
+    try { if (r) localStorage.removeItem(CLAVE_CARRIL); else localStorage.setItem(CLAVE_CARRIL, 'si') } catch { /* sin almacenamiento, vale para esta visita */ }
+    return !r
+  })
+  return [recogido, alternar]
+}
+
+export function IndiceSecciones({ secciones, contenedor, fijo, vertical = false, debajo, margen = 70, recogido = false, alRecoger }: {
   secciones: SeccionIndice[]
   contenedor: HTMLElement | null
   fijo: boolean
@@ -130,6 +148,10 @@ export function IndiceSecciones({ secciones, contenedor, fijo, vertical = false,
   margen?: number
   /** En el carril vertical, bajo las partes (la columna izquierda de la ficha, AccesosDocumento.tsx). */
   debajo?: React.ReactNode
+  /** El carril vertical, recogido: queda solo el botón que lo abre (`useCarrilRecogido`). */
+  recogido?: boolean
+  /** Con esto, el carril vertical trae su botón de recoger y de abrir. */
+  alRecoger?: () => void
 }) {
   const [activa, setActiva] = useState(secciones[0]?.id ?? '')
   // En la tira (celular), la parte activa se desliza a la vista (2026-11-12: con muchas partes quedaba fuera, a la derecha).
@@ -168,8 +190,16 @@ export function IndiceSecciones({ secciones, contenedor, fijo, vertical = false,
   if (vertical) {
     // Carril VERTICAL a la izquierda del formulario (Edison 2026-10-10): las partes del
     // documento una bajo otra, con la activa marcada por una raya a la izquierda.
+    if (recogido && alRecoger) {
+      return (
+        <Box sx={{ position: 'sticky', top: 8 }}>
+          <PestanaPanel flotante={false} lado="izquierda" rotulo="Mostrar las partes y los accesos" alPulsar={alRecoger} />
+        </Box>
+      )
+    }
     return (
       <Box component="nav" aria-label="Partes del documento" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, position: 'sticky', top: 8 }}>
+        {alRecoger && <BotonRecoger lado="izquierda" rotulo="Ocultar las partes y los accesos" alPulsar={alRecoger} sx={{ alignSelf: 'flex-start', mb: 0.25 }} />}
         {secciones.map((s) => {
           const sel = activa === s.id
           return (

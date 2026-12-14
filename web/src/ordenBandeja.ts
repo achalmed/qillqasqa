@@ -31,13 +31,16 @@ export interface Ordenable {
 
 /** Ordena la bandeja. La dirección invierte el COMPARADOR, no la lista: así los borradores (sin número) van SIEMPRE
  *  PRIMERO en los órdenes por número y por tipo, en las dos direcciones (Edison 2026-10-06: al final «no aparecen»;
- *  son lo que se está trabajando), del más reciente al más antiguo; después, los numerados. Ocultos y archivados
- *  SIEMPRE al final (también para el administrador): la vista queda enfocada en lo activo. */
+ *  son lo que se está trabajando); después, los numerados. Entre sí, los borradores van por su identificador «#125»,
+ *  que es su número mientras no tienen el oficial, en la misma dirección que los numerados (Edison 2026-12-11: por
+ *  última modificación salían #600, #601, #621, #620 y «así me es difícil buscar»); quien los quiera por lo último
+ *  tocado tiene el orden «reciente». Ocultos y archivados SIEMPRE al final (también para el administrador): la vista
+ *  queda enfocada en lo activo. */
 export function ordenar<T extends Ordenable>(filas: readonly T[], orden: Orden, dir: Direccion): T[] {
   const signo = dir === 'desc' ? -1 : 1
   const sinNumero = (a: T, b: T) =>
     Number(b.numero == null) - Number(a.numero == null) ||
-    (a.numero == null && b.numero == null ? b.actualizado_en.localeCompare(a.actualizado_en) : 0)
+    (a.numero == null && b.numero == null ? signo * (a.id - b.id) : 0)
   const porNumero = (a: T, b: T) =>
     signo * ((a.numero ?? 0) - (b.numero ?? 0)) || (b.fecha ?? '').localeCompare(a.fecha ?? '') || a.tipo.localeCompare(b.tipo)
   const comparadores: Record<Orden, (a: T, b: T) => number> = {

@@ -28,7 +28,7 @@ import UploadFileIcon from '@mui/icons-material/UploadFile'
 import { PALETA } from '@qillqa/tiqsi'
 import { pdfEnLinea } from '@qillqa/tiqsi/estilo'
 import { limpiarNombre, pareceArchivo } from '../nombresAdjunto'
-import { VisorAvanzado } from './qillqasqa/piezas'
+import { VisorAvanzado, VisorIncrustado, hayVisorIncrustado } from './qillqasqa/piezas'
 
 const sinExtension = (nombre: string) => nombre.replace(/\.[^.]+$/, '')
 const esPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)
@@ -81,7 +81,11 @@ export default function NombrarAdjunto({ archivo, subiendo, alAdjuntar, alCancel
   // La vista a la derecha: una imagen siempre; un PDF solo donde el navegador lo muestra dentro de la página.
   const conVista = !angosta && (imagen || (pdf && pdfEnLinea()))
 
-  const vista = imagen ? (
+  // En la computadora, el visor de una sola barra (2026-12-11): buscar, hoja, zoom y girar sobre el PDF o la foto, sin la
+  // barra propia del lector del navegador. Sin anfitrión, lo de antes.
+  const vista = conVista && hayVisorIncrustado() ? (
+    <VisorIncrustado url={url} nombre={archivo.name} sx={{ borderRadius: 2 }} />
+  ) : imagen ? (
     <Box sx={{ flex: 1, minHeight: 0, maxHeight: conVista ? undefined : '45dvh', overflow: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', p: 1, bgcolor: PALETA.superficieMedia, borderRadius: 2 }}>
       <Box component="img" src={url} alt={archivo.name} sx={{ maxWidth: '100%', height: 'auto' }} />
     </Box>

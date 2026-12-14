@@ -127,6 +127,8 @@ class Documento(BaseQillqasqa):
     # autor (`creado_por`) y su responsable, en la bandeja, la búsqueda, la apertura, la sincronización y la API
     # (servicios/visibilidad.py). Solo rige sin número: al numerarse o pasar a revisión lo ven todos y ya no se oculta.
     privado: Mapped[bool] = mapped_column(default=False)
+    # Con quién comparte su autor un borrador privado (2026-12-11; servicios/visibilidad.py): ids de cuentas.
+    privado_con: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     # Del ESPACIO PERSONAL (2026-11-18, Edison: «solo yo debo tener acceso… no mezclar»): solo lo ve el dueño del
     # espacio (servicios/personal.py), sea cual sea su número o su estado; para cualquier otra cuenta no existe (404).
     # Nunca sale en la bandeja de la entidad, ni en búsquedas, avisos, contratos, el Mapa ni la sincronía.
@@ -319,6 +321,34 @@ class FirmadoRetirado(BaseQillqasqa):
     nombre: Mapped[str] = mapped_column(String(255), default="")
     retirado_por: Mapped[int | None] = mapped_column(Integer, nullable=True)
     retirado_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PuertaFirma(BaseQillqasqa):
+    """Una puerta de firma: un código temporal con el que otra laptop, sin sesión ni instalación, baja el PDF vigente
+    de unos documentos y devuelve su firmado (2026-12-11; servicios/puerta_firma.py tiene las reglas).
+
+    Se guarda la HUELLA del código, nunca el código: quien lea la base no puede entrar. `documentos` es la lista
+    cerrada de documentos que salen por esta puerta; nada más es alcanzable con su código.
+    """
+
+    __tablename__ = "puertas_firma"
+    # Del espacio personal (2026-11-18): nace marcada si se crea dentro de él (servicios/personal.py).
+    personal: Mapped[bool] = mapped_column(default=False, server_default=sql_false())
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    huella: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Quien la abrió responde por lo que entra: el firmado queda a su nombre en el historial.
+    abierta_por: Mapped[int] = mapped_column(Integer, index=True)
+    abierta_en: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    vence_en: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # A mano desde Qillqa o con «Terminar» en la otra laptop; vacío mientras siga abierta o si solo venció.
+    cerrada_en: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    documentos: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # Lo que pasó por ella, para que quien la abrió lo vea: [{"documento", "que": "descargado"|"firmado", "cuando"}].
+    movimientos: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # Cuántas veces se entró con el código y cuándo fue la primera: una entrada que nadie esperaba se nota.
+    entradas: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    primera_entrada: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class PapeleraDocumento(BaseQillqasqa):
@@ -541,6 +571,10 @@ class Asignacion(BaseQillqasqa):
         Integer, nullable=True
     )
     asignado_por: Mapped[int] = mapped_column(Integer)
+    # EN CALIDAD DE QUÉ se le encargó (2026-12-11, Edison: «yo le puse revisor, pero aquí sale como responsable»):
+    # «revisor» cuando se le eligió al enviar el documento a revisión; vacío, un encargo cualquiera. La de la fila
+    # más reciente es la función de quien lo tiene hoy, y con ella se le nombra en la ficha.
+    funcion: Mapped[str] = mapped_column(String(20), default="", server_default="")
     nota: Mapped[str] = mapped_column(Text, default="")
     creado_en: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

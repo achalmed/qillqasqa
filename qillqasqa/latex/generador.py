@@ -1122,7 +1122,8 @@ def _maestro_hoja(campos: dict, cuerpo_json: dict) -> str:
     # pie, marca de agua y folio— y el texto tal como se escribió. El título, solo si se pidió imprimirlo. Sin número,
     # destinatario, firma ni sello: no es un documento del trámite.
     titulo = escapar(campos.get("titulo") or "")
-    cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "hoja"))
+    # La letra de los cuadros, la del papel (`fmt_tabla_tamano`, que pone servicios/hojas.py; sin él, la de siempre).
+    cuerpo = _cuerpo_formateado(campos, cuerpo_a_latex(cuerpo_json, "hoja", _tamano_tabla(campos)))
     partes = [f"\\titulohoja{{{titulo}}}"] if titulo else []
     partes.append(cuerpo)
     texto = "\n\n".join(p for p in partes if p.strip()) or "\\mbox{}"

@@ -183,3 +183,162 @@ def test_el_rotulo_elegante_solo_en_la_hoja():
 def test_la_vineta_que_empieza_con_corchete_no_pierde_su_marca():
     tex = cuerpo_a_latex({"type": "doc", "content": [f._vinetas("[Inserta aquí: algo.]", "Otro.")]}, "hoja")
     assert "\\item {}[Inserta aquí: algo.]" in tex and "\\item Otro." in tex
+
+
+# --- La hoja apaisada, la matriz y lo que falta confirmar (2026-12-10) --------------------------------------------------
+
+
+def test_el_papel_apaisado_y_la_letra_de_sus_cuadros():
+    """La hoja horizontal es un papel más: la pantalla lo sabe por `orientacion` y sus cuadros salen en letra pequeña."""
+    from qillqasqa.latex.generador import generar_maestro
+    apaisado = next(p for p in f.PAPELES if p["clave"] == "apaisado")
+    assert apaisado["orientacion"] == "horizontal" and f.papel_valido("apaisado") == "apaisado"
+    assert f.tabla_del_papel("apaisado") == "diminuto" and f.tabla_del_papel("camara") == f.tabla_del_papel(None) == ""
+    tabla = {"type": "doc", "content": [f._tabla(["A", "B"], [["1", "2"]])]}
+    assert "{\\scriptsize" in generar_maestro("hoja", {"fmt_tabla_tamano": "diminuto"}, tabla)
+    assert "{\\small" in generar_maestro("hoja", {}, tabla)
+
+
+def test_la_matriz_nace_apaisada_con_su_cuadro():
+    titulo, cuerpo = f.armar("matriz", PERFIL, HOY)
+    assert titulo == "Matriz" and f.papel_de("matriz") == "apaisado" and "matriz" in f.CLAVES_FORMATO
+    tabla = next(n for n in cuerpo["content"] if n["type"] == "table")
+    assert tabla["attrs"] == {"numerar": True, "estilo": "datos"}
+    assert all(c["attrs"].get("colwidth") for c in tabla["content"][0]["content"])
+    tex = cuerpo_a_latex(cuerpo, "hoja")
+    assert "confirmar" not in tex and "\\begin{landscape}" not in tex
+    assert "\\hojaencabezado{1}{Matriz}" in tex and "\\rowcolor{qgcabecera}" in tex
+
+
+def test_dentro_de_una_celda_el_salto_no_cierra_la_fila_y_los_parrafos_respiran():
+    """La rejilla de un calendario: en cada celda, la hora y debajo la institución; y dos actividades, separadas."""
+    def actividad(hora, quien):
+        return {"type": "paragraph", "content": [{"type": "text", "text": hora, "marks": [{"type": "bold"}]},
+                                                 {"type": "hardBreak"}, {"type": "text", "text": quien}]}
+    tabla = f._tabla(["Lunes", "Martes"], [["", "x"]])
+    tabla["content"][1]["content"][0]["content"] = [actividad("08:00", "Uno"), actividad("11:00", "Dos")]
+    doc = {"type": "doc", "content": [tabla]}
+    tex = cuerpo_a_latex(doc, "hoja")
+    assert "\\textbf{08:00}\\newline{}" in tex and "\\\\{}" not in tex
+    assert "\\par\\vspace{0.4\\baselineskip}\\textbf{11:00}" in tex
+    # La celda entera, con sus dos actividades, sigue en UNA fila: termina en «Dos & x \\\\».
+    assert "Dos & x \\\\" in tex
+    # En un oficio, los párrafos de una celda siguen como siempre (sin aire añadido); el salto tampoco cierra la fila.
+    oficio = cuerpo_a_latex(doc, "oficio")
+    assert "\\vspace{0.4\\baselineskip}" not in oficio and "\\par \\textbf{11:00}" in oficio and "\\\\{}" not in oficio
+
+
+def _celda_de(bloques, **attrs):
+    return {"type": "tableCell", "attrs": {"colspan": 1, "rowspan": 1, **attrs}, "content": bloques}
+
+
+def _p(texto):
+    return {"type": "paragraph", "content": [{"type": "text", "text": texto}]}
+
+
+def _vinetas(*items):
+    return {"type": "bulletList", "content": [{"type": "listItem", "content": [_p(i)]} for i in items]}
+
+
+def test_una_lista_dentro_de_una_celda_va_compacta_y_al_ras_del_primer_renglon():
+    """La matriz: las instituciones de una celda, en lista; y la hora de un calendario con sus convocados debajo."""
+    tabla = f._tabla(["Reunión", "Otra"], [["", "x"]])
+    tabla["content"][1]["content"][0]["content"] = [_p("08:30"), _vinetas("Gobierno Regional", "Sierra Azul"), _p("11:00")]
+    doc = {"type": "doc", "content": [tabla]}
+    tex = cuerpo_a_latex(doc, "hoja")
+    # La hora y, pegada a ella, la lista SUELTA (sin caja: en una celda centrada de arriba abajo la caja la descolgaba)
+    # y en bandera; lo que sigue a la lista respira como cualquier párrafo.
+    assert "08:30\\par \\begin{itemize}[" in tex and "before=\\raggedright]" in tex and "minipage" not in tex
+    # Sin viñeta («basta con una sangría»): bajo el renglón que la anuncia la lista entra, y lo que dobla, un poco más.
+    assert "label={}, labelwidth=0pt, labelsep=0pt, nosep, leftmargin=1.3em, itemindent=-0.6em" in tex
+    assert "\\textbullet" not in tex
+    assert "\\item Sierra Azul\\strut\n\\end{itemize}\\par\\vspace{0.4\\baselineskip}11:00" in tex
+    # La lista que abre la celda va al ras y en su caja (sin ella bajaba un renglón); y su último elemento lleva el
+    # puntal aunque acabe en un color.
+    tabla["content"][1]["content"][0]["content"] = [_vinetas("Gobierno Regional", "Sierra Azul")]
+    tabla["content"][1]["content"][0]["content"][0]["content"][1]["content"][0]["content"].append(
+        {"type": "text", "text": " borrador", "marks": [{"type": "colorTexto", "attrs": {"color": "#6E655D"}}]})
+    sola = cuerpo_a_latex(doc, "hoja")
+    assert "leftmargin=0.6em, itemindent=-0.6em" in sola and "}\\strut\n\\end{itemize}\n\\end{minipage}" in sola
+    assert "\\begin{minipage}[t]{\\linewidth}\\raggedright\n\\begin{itemize}[" in sola
+    # En un oficio, la lista de una celda sale como siempre.
+    oficio = cuerpo_a_latex(doc, "oficio")
+    assert "minipage" not in oficio and "nosep" not in oficio
+
+
+def test_la_cabecera_del_cuadro_de_la_hoja_es_mas_alta():
+    tabla = f._tabla(["A", "B"], [["1", "2"]])
+    tabla["attrs"] = {"estilo": "datos"}
+    doc = {"type": "doc", "content": [tabla]}
+    assert "\\rowcolor{qgcabecera}\\rule[-1.1ex]{0pt}{3.5ex}" in cuerpo_a_latex(doc, "hoja")
+    oficio = cuerpo_a_latex(doc, "oficio")
+    assert "\\rowcolor{qgcabecera}" in oficio and "\\rule[-1.1ex]" not in oficio
+
+
+def test_las_filas_unidas_de_la_hoja_son_una_fila_con_sus_pares_alineados():
+    """Cada antecedente frente a su respuesta: lo unido (el número, la acción) a los lados y los pares en un cuadro
+    interior, de modo que la fila mide lo más alto de los dos y nada se monta sobre la fila siguiente."""
+    tabla = f._tabla(["N.º", "Antecedente", "Respuesta", "Acción"], [["", "", "", ""]])
+    tabla["attrs"] = {"estilo": "datos"}
+    tabla["content"][1:] = [
+        {"type": "tableRow", "content": [_celda_de([_p("3")], rowspan=2), _celda_de([_p("OF-0047")]), _celda_de([_p("Oficio 02054")]),
+                                         _celda_de([_p("Verificar")], rowspan=2)]},
+        {"type": "tableRow", "content": [_celda_de([_p("OF-0048")]), _celda_de([_p("No consta respuesta")])]},
+        {"type": "tableRow", "content": [_celda_de([_p("4")]), _celda_de([_p("OF-0032")]), _celda_de([_p("Oficio 02068")]),
+                                         _celda_de([_p("Nuevo pedido")])]},
+    ]
+    doc = {"type": "doc", "content": [tabla]}
+    tex = cuerpo_a_latex(doc, "hoja")
+    assert "\\multirow" not in tex
+    fila = next(r for r in tex.splitlines() if r.startswith("3 & "))
+    assert "\\multicolumn{2}{l}{\\begin{tabular}[t]{@{}p{" in fila and fila.endswith("\\end{tabular}} & Verificar \\\\")
+    assert "OF-0047 & Oficio 02054 \\\\ " in fila and "OF-0048 & No consta respuesta\\end{tabular}" in fila
+    # La fila que sigue, sin unir, sale como cualquier otra.
+    assert "4 & OF-0032 & Oficio 02068 & Nuevo pedido \\\\" in tex
+    # En un oficio, las celdas unidas siguen con \multirow, como siempre.
+    assert "\\multirow{2}{=}{3}" in cuerpo_a_latex(doc, "oficio")
+
+
+def test_las_filas_unidas_irregulares_de_la_hoja_no_se_pierden():
+    """Si lo que queda libre no son columnas seguidas, no hay cuadro interior: lo unido va en su primera fila."""
+    tabla = f._tabla(["A", "B", "C"], [["", "", ""]])
+    tabla["attrs"] = {"estilo": "datos"}
+    tabla["content"][1:] = [
+        {"type": "tableRow", "content": [_celda_de([_p("a1")]), _celda_de([_p("unida")], rowspan=2), _celda_de([_p("c1")])]},
+        {"type": "tableRow", "content": [_celda_de([_p("a2")]), _celda_de([_p("c2")])]},
+    ]
+    tex = cuerpo_a_latex({"type": "doc", "content": [tabla]}, "hoja")
+    assert "a1 & unida & c1 \\\\" in tex and "a2 &  & c2 \\\\" in tex
+    assert "\\cmidrule[0.4pt]{1-1}\\cmidrule[0.4pt]{3-3}" in tex and "\\begin{tabular}" not in tex
+
+
+def test_el_tabulador_de_una_celda_de_la_hoja_lleva_lo_que_sigue_al_borde_derecho():
+    """El calendario de la matriz: el convocado a la izquierda y el número de su oficio, en columna a la derecha."""
+    tabla = f._tabla(["Lunes", "Martes"], [["", "x"]])
+    tabla["content"][1]["content"][0]["content"] = [_p("08:30"), _vinetas("Gobierno Regional\t#601", "DREA")]
+    doc = {"type": "doc", "content": [tabla]}
+    tex = cuerpo_a_latex(doc, "hoja")
+    assert "\\item Gobierno Regional\\unskip\\nobreak\\hfill\\penalty50\\hskip0.6em\\null\\nobreak\\hfill{}\\#601" in tex
+    # Fuera de una celda de la hoja, el tabulador sigue siendo un espacio.
+    assert "\\hfill" not in cuerpo_a_latex(doc, "oficio")
+    assert "\\hfill" not in cuerpo_a_latex({"type": "doc", "content": [_p("Gobierno Regional\t#601")]}, "hoja")
+
+
+def test_las_celdas_centradas_de_arriba_abajo_centran_tambien_la_lista_y_el_bloque_unido():
+    """«La información en las tablas, centrada de arriba y abajo»: la opción «vertical» de la tabla, en la hoja."""
+    tabla = f._tabla(["N.º", "Convocados", "Teléfono"], [["1", "a", "1"], ["", "b", "2"]])
+    tabla["attrs"] = {"estilo": "datos", "vertical": "centro"}
+    cuerpo = tabla["content"][1:]
+    cuerpo[0]["content"][0]["attrs"] = {"rowspan": 2}
+    cuerpo[1]["content"] = cuerpo[1]["content"][1:]
+    tex = cuerpo_a_latex({"type": "doc", "content": [tabla]}, "hoja")
+    # Columnas m{} y, dentro del bloque unido, el cuadro interior centrado con ellas (no anclado a su primer renglón).
+    assert "\\begin{longtable}{@{} m{" in tex and "\\begin{tabular}[c]{@{}m{" in tex
+    # La celda que es solo una lista cierra su párrafo (sin eso colgaba del centro de la fila); tras un renglón, no.
+    suelta = f._tabla(["A", "B"], [["", "x"]])
+    suelta["attrs"] = {"estilo": "datos", "vertical": "centro"}
+    suelta["content"][1]["content"][0]["content"] = [_vinetas("Uno", "Dos")]
+    assert "\\end{minipage}\\par & " in cuerpo_a_latex({"type": "doc", "content": [suelta]}, "hoja")
+    suelta["content"][1]["content"][0]["content"] = [_p("08:30"), _vinetas("Uno", "Dos")]
+    con_hora = cuerpo_a_latex({"type": "doc", "content": [suelta]}, "hoja")
+    assert "\\end{itemize} & " in con_hora and "minipage" not in con_hora

@@ -42,13 +42,21 @@ export interface HojaDatos {
   dueno: string
   palabras: number
   version: number
+  /** El PDF guardado es posterior al último guardado (servicios/hojas.py::pdf_al_dia); sin el dato, no se sabe. */
+  pdf_al_dia?: boolean
   actualizada_en: string | null
   editable: boolean
   cuerpo?: object
 }
 
 /** Un papel que la hoja puede llevar (`GET /api/hojas/formatos`). */
-export interface PapelHoja { clave: string; nombre: string; descripcion: string }
+export interface PapelHoja { clave: string; nombre: string; descripcion: string; orientacion?: string }
+
+/** La hoja apaisada (2026-12-10; hoja.cls «apaisado»): A4 horizontal con márgenes de 1,5 cm. */
+export const PAPEL_APAISADO = { anchoCm: 29.7, altoCm: 21, margenCm: 1.5 }
+/** ¿Ese papel es horizontal? Lo dice el servidor (`orientacion`), no una clave escrita aquí. */
+export const esApaisado = (papeles: PapelHoja[] | undefined, clave: string | undefined) =>
+  (papeles ?? []).find((x) => x.clave === clave)?.orientacion === 'horizontal'
 
 /** Lo que la página pide a la hoja: lo de toda sección y cambiar un dato suyo (compartir) con su versión al día. */
 export interface ManejadorHoja extends ManejadorSeccion {
@@ -175,6 +183,23 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
   }), [guardar, alRecargar, editor, sucio])
 
   const letra = anchoHoja < 560 ? 15 : 14.5
+  // En la hoja apaisada, como en su PDF: la letra de los datos y los cuadros en letra pequeña, para que quepan ocho columnas.
+  const apaisada = esApaisado(papeles, hoja.papel)
+  // Una lista dentro de una celda, como en el PDF: sin viñeta, cada elemento en su renglón y, si dobla, lo que sigue un
+  // poco adentro; bajo un renglón que la anuncia (la hora, la ley), la lista entera sangrada.
+  const listaEnCelda = {
+    '& .ProseMirror td ul, & .ProseMirror th ul': { listStyle: 'none', m: 0, p: 0 },
+    '& .ProseMirror td * + ul, & .ProseMirror th * + ul': { pl: '0.7em' },
+    '& .ProseMirror td li p, & .ProseMirror th li p': { mb: 0, pl: '0.6em', textIndent: '-0.6em' },
+  }
+  const estilos = apaisada
+    ? { ...estilosHoja(letra - 1), textAlign: 'left', fontFamily: 'Inter, system-ui, sans-serif',
+        '& .ProseMirror table': { borderCollapse: 'collapse', width: '100%', my: 1, fontSize: '0.84em', lineHeight: 1.35 },
+        // Las celdas, en bandera, como en el PDF (el párrafo trae «justify» escrito en su estilo: de ahí el !important).
+        '& .ProseMirror td p, & .ProseMirror th p': { textAlign: 'left !important', mb: 0.5 },
+        '& .ProseMirror td, & .ProseMirror th': { border: '1px solid', borderColor: 'divider', p: '3px 5px', verticalAlign: 'top' },
+        ...listaEnCelda }
+    : { ...estilosHoja(letra), ...listaEnCelda }
   const franja = (
     <>
       <InputBase
@@ -214,12 +239,12 @@ const SeccionHoja = forwardRef<ManejadorHoja, {
   )
   return (
     <Box ref={contenedor}>
-      <PaginaWord id={`hoja-${hoja.id}`} anchoHoja={anchoHoja} campos={undefined} activo franja={franja}
+      <PaginaWord id={`hoja-${hoja.id}`} anchoHoja={anchoHoja} campos={undefined} activo franja={franja} papel={apaisada ? PAPEL_APAISADO : undefined}
         aviso={!editable ? 'Esta hoja se puede leer, no cambiar.' : undefined} alActivar={() => {}}>
         {hoja.imprimir_titulo && (titulo || hoja.nombre) && (
           <Typography sx={{ fontSize: letra + 2, fontWeight: 700, textAlign: 'center', mb: 2, fontFamily: 'inherit' }}>{titulo || hoja.nombre}</Typography>
         )}
-        <Box sx={estilosHoja(letra)}><EditorContent editor={editor} /></Box>
+        <Box sx={estilos}><EditorContent editor={editor} /></Box>
       </PaginaWord>
       {editable && <BarraTablaVinculada editor={editor} documento={`hoja:${hoja.id}`} alAviso={(texto, error) => alAviso(error ? 'error' : 'success', texto)} />}
     </Box>

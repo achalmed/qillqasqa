@@ -132,3 +132,57 @@ def test_la_ruta_de_cada_destino_para_el_laboratorio():
     assert drea["por_confirmar"] == 1 and [m["id"] for m in drea["lista"]] == [6, 5]
     # Sin `hoy`, lo de siempre (la fila «Después del envío»).
     assert "ruta" not in d.situacion(lista, cargos, acts)[1]
+
+
+def test_sin_cc_las_copias_no_son_destinos():
+    """El caso del 2026-12-11 (oficio 0283): el documento sale sin c.c. (`fmt_copia_mostrar='no'`) y su campo de copias
+    sigue escrito; el cargo del destinatario, entregado por correo, quedó tres veces en el Presidente de la Mesa
+    Directiva, porque el correo decía «Complejo Arqueológico Wari» y la copia traía esas palabras."""
+    campos = {"destinatario_nombre": "Ana Ejemplo Uno", "destinatario_cargo": "Directora de Cultura",
+              "con_copia": "Señor:\nJuan Ejemplo Dos\nOficial mayor\nSeñor:\nLuis Ejemplo Tres\n"
+                           "Presidente de la Mesa Directiva Con copia a la jefatura del complejo arqueológico Wari."}
+    correo = "De: despacho\nAsunto: Solicita reunión sobre el Complejo Arqueológico Wari\nEnviado el 11/12/2026"
+    # Con las copias a la vista ya no se propone a quien no devuelve cargo…
+    assert [x["devuelve_cargo"] for x in d.de_campos(campos)] == [True, False, False]
+    assert d.sugerir(correo, d.de_campos(campos)) is None
+    # …y sin c.c. el único destino es el destinatario.
+    oculto = {**campos, "fmt_copia_mostrar": "no"}
+    assert [(x["clave"], x["rol"]) for x in d.de_campos(oculto)] == [("Ana Ejemplo Uno", "destinatario")]
+    assert d.sugerir(correo, d.de_campos(oculto)) is None
+
+
+def test_un_documento_por_varios_canales():
+    """2026-12-11 (Edison: «enviar un documento por sus diferentes canales y registrar la constancia de cada uno; no
+    siempre por todos»): el mismo destinatario con varios cargos es UN destinatario cubierto; su expediente es el del
+    cargo que lo trae (la mesa de partes) aunque después suba el del correo; y el aviso dice todos los canales."""
+    from qillqasqa.servicios.adjuntos import constancias, cubiertos
+
+    GORE = "Wilfredo Oscorima Núñez"
+    dos = {"recepciones": [{"etiqueta": GORE, "fecha": "2026-12-10"}, {"etiqueta": GORE, "fecha": "2026-12-11"}], "envios": []}
+    assert cubiertos(dos, 2) == 1 and constancias(dos, 2) == 1        # antes 2: el oficio pasaba a ENVIADO sin el segundo
+    assert cubiertos(dos, 1) == 1 and constancias(dos, 1) == 1
+    # El envío declarado por otro canal al mismo destinatario no suma otro; el del segundo destinatario, sí.
+    mas = {**dos, "envios": [{"clave": GORE, "estado": "enviado", "rol": "destinatario"},
+                             {"clave": "Otra Persona", "estado": "enviado", "rol": "destinatario"}]}
+    assert cubiertos(mas, 2) == 2 and constancias(mas, 2) == 1
+    # Los cargos sin etiqueta (subidos en lote) cuentan cada uno, sin pasar del total.
+    assert cubiertos({"recepciones": [{"etiqueta": ""}, {"etiqueta": ""}, {"etiqueta": ""}], "envios": []}, 2) == 2
+    assert cubiertos({"recepciones": [], "envios": []}, 1) == 0
+
+    lista = d.de_campos(CAMPOS)
+    cargos = [
+        {"id": 1, "categoria": "recepcion", "etiqueta": "", "fecha_recepcion": "2026-12-10", "medio": "mesa_partes", "expediente": "177347-2026", "nombre": "CR-1.pdf"},
+        {"id": 2, "categoria": "recepcion", "etiqueta": "", "fecha_recepcion": "2026-12-11", "medio": "correo", "expediente": "", "nombre": "CR-1-2.pdf"},
+    ]
+    gore = d.situacion(lista, cargos, [], hoy="2026-12-12")[0]
+    assert gore["expediente"] == "177347-2026" and gore["cargo_recepcion"]["id"] == 2
+    assert [c["medio"] for c in gore["cargos"]] == ["mesa_partes", "correo"] and gore["etapa"] == "recibido"
+    # La recepción del seguimiento es la primera de sus cargos (de ahí corre el plazo), no la del último subido.
+    assert "2026-12-10" in str(gore["ruta"]) and "2026-12-11" not in str(gore["ruta"])
+
+    envios = [{"clave": GORE, "estado": "enviado", "via": "whatsapp", "fecha": "2026-12-09"},
+              {"clave": GORE, "estado": "confirmado", "via": "correo", "fecha": "2026-12-11"}]
+    e = d.entrega(lista, cargos, envios)[0]
+    assert e["entregado"] and e["como"] == "en mesa de partes, por correo y por WhatsApp" and e["fecha"] == "2026-12-10"
+    assert d.entrega(lista, [], envios)[0]["como"] == "por WhatsApp y por correo"
+    assert d.en_lista([]) == "" and d.en_lista(["a"]) == "a" and d.en_lista(["a", "b"]) == "a y b"

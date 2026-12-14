@@ -87,3 +87,15 @@ def test_los_destinatarios_para_la_mesa_de_partes_traen_las_copias():
     r = documentos_contrato._destinatarios(d)
     assert r["destinatarios"] == ["María Destinataria — Alcaldesa"]
     assert r["copias"][1] == "Ana Ejemplo Dos — Directora Regional de Educación"
+
+
+def test_sin_cc_ninguna_copia_espera_cargo():
+    """Un documento que sale sin c.c. (`fmt_copia_mostrar='no'`) conserva su campo de copias, pero no entrega a nadie de
+    él (2026-12-11): ninguna copia espera cargo, y uno ya subido a una de ellas se sigue viendo como suelto."""
+    campos = {"con_copia": CON_COPIA, "fmt_copia_mostrar": "no"}
+    assert copias.del_documento({"con_copia": CON_COPIA}) == CON_COPIA
+    assert copias.del_documento(campos) == "" and copias.del_documento(None) == ""
+    subido = [{"id": 7, "etiqueta": "Ana Ejemplo Dos", "fecha": "2026-12-11", "nombre": "CR.pdf"}]
+    texto = copias.del_documento(campos)
+    assert copias.estado_cargos(texto, subido) == []
+    assert copias.cargos_sueltos(texto, subido) == subido

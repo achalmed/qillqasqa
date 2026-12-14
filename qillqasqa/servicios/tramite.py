@@ -307,6 +307,75 @@ async def de_documento(sesion: AsyncSession, doc: Documento) -> dict:
     return {**hitos, "etapas": etapas(doc, hitos)}
 
 
+# Lo que le falta a un oficio ya numerado, en breve (lo mismo que dice la tarjeta de la bandeja).
+_FALTA = {"enviado": "Falta enviarlo", "constancia": "Falta el cargo de recepción", "std": "Falta registrarlo en el STD"}
+_ANTES_DEL_NUMERO = {
+    "EN_REVISION": ("en_revision", "En revisión", "Lo está viendo el revisor"),
+    "APROBADO": ("aprobado", "Aprobado", "Aprobado: falta numerarlo"),
+}
+
+
+MEDIOS = ("mesa_partes", "correo", "whatsapp", "presencial")
+TEXTO_MEDIO = {"mesa_partes": "mesa de partes", "correo": "correo", "whatsapp": "WhatsApp", "presencial": "en físico"}
+
+
+def medios_de(cat: dict | None) -> list[str]:
+    """POR QUÉ MEDIOS SALIÓ un documento hacia su destinatario (2026-12-13, Edison: «que me indique… por qué medios se
+    envió»): primero los que tienen su cargo de recepción (su `medio`), después los solo declarados (la `via` de un
+    envío marcado enviado o confirmado); sin repetir, y sin las copias. `cat` es la entrada de
+    `adjuntos.por_categoria`. Un cargo de antes del 2026-10-26 no dice su medio: no suma ninguno. Pura."""
+    cat = cat or {}
+    con_cargo = [str(c.get("medio") or "") for c in cat.get("recepciones") or []]
+    declarados = [str(e.get("via") or "") for e in cat.get("envios") or [] if e.get("rol", "destinatario") != "copia"]
+    return list(dict.fromkeys(m for m in con_cargo + declarados if m in MEDIOS))
+
+
+def via_previa(anteriores: list[dict]) -> dict | None:
+    """LA VÍA QUE YA FUNCIONÓ con un destinatario (2026-12-13, Edison: «la recomendada debe ser la que ya se usó
+    anteriormente y fue respondida»). `anteriores`: sus documentos de antes, del más nuevo al más viejo, cada uno
+    {numero, fecha, medios, respondido}. Gana el más reciente RESPONDIDO que salió por algún medio conocido; si ninguno
+    fue respondido, el más reciente enviado (sin recomendarlo: `respondida` falso). Devuelve {via, respondida, numero,
+    fecha, usadas: {medio: veces}} o None si nunca salió nada por un medio conocido. Pura."""
+    con_medio = [a for a in anteriores if a.get("medios")]
+    if not con_medio:
+        return None
+    usadas: dict[str, int] = {}
+    for a in con_medio:
+        for m in a["medios"]:
+            usadas[m] = usadas.get(m, 0) + 1
+    elegido = next((a for a in con_medio if a.get("respondido")), con_medio[0])
+    return {"via": elegido["medios"][0], "respondida": bool(elegido.get("respondido")),
+            "numero": elegido.get("numero") or "", "fecha": elegido.get("fecha") or "", "usadas": usadas}
+
+
+def situacion_breve(estado_doc: str, numero, hitos: dict) -> dict:
+    """EN QUÉ VA un documento, en una palabra, para quien lo cita desde otro módulo (2026-12-13, Edison: «agregar el
+    estado de cada documento: firmado, enviado…, de manera elegante y sutil»; lo pinta la Agenda junto a cada vínculo).
+    `hitos` es lo que devuelve `estado()`. Devuelve {clave, texto, ayuda}: la `clave` es estable (la pantalla elige el
+    tono con ella) y la `ayuda`, lo que le falta. Pura."""
+    def con(clave: str, texto: str, ayuda: str) -> dict:
+        return {"clave": clave, "texto": texto, "ayuda": ayuda}
+
+    if estado_doc in ("OBSERVADO", "OBSERVADO_ENVIADO"):
+        return con("observado", "Observado", "Tiene observaciones por atender")
+    if numero is None:
+        return con(*_ANTES_DEL_NUMERO.get(estado_doc, ("borrador", "Borrador", "Aún no tiene número oficial")))
+    paso = f"paso {hitos.get('hechos', 0)} de {hitos.get('total', 0)}"
+    falta = _FALTA.get(hitos.get("siguiente") or "", "")
+    ayuda = f"{falta} ({paso})" if falta else f"Trámite en el {paso}"
+    if hitos.get("completo"):
+        return con("completo", "Completo", "Trámite completo: enviado, con cargo y registrado")
+    if estado_doc == "ARCHIVADO":
+        return con("archivado", "Archivado", "Trámite cerrado")
+    if hitos.get("constancia"):
+        return con("recibido", "Recibido", f"La entidad lo recibió: tiene cargo. {ayuda}")
+    if hitos.get("enviado"):
+        return con("enviado", "Enviado", ayuda)
+    if hitos.get("firmado"):
+        return con("firmado", "Firmado", ayuda)
+    return con("por_firmar", "Por firmar", "Numerado: falta la firma")
+
+
 def puede_registrar_std(tramite: dict) -> tuple[bool, str]:
     """¿Se puede marcar el registro en el STD? Regla de la entidad: primero la
     constancia de recepción; sin ella no hay nada que registrar.

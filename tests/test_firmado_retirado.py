@@ -148,3 +148,35 @@ def test_cuando_dice_la_fecha():
 
 def test_cuando_sin_fecha_calla():
     assert api_sync._cuando(None) == ""
+
+
+# --- el firmado de una versión anterior (2026-12-11, el oficio múltiple 0019) ---------------------------------
+
+
+def test_el_de_una_version_anterior_no_entra_y_se_dice(monkeypatch):
+    """Se corrigió el documento y alguien firmó el PDF de antes: no se guarda, responde «anterior» (la carpeta lo
+    aparta) y queda en el historial una sola vez."""
+    motivo = "Se firmó una versión anterior del documento (el PDF del 11/12/2026 a las 12:37); después cambió."
+    monkeypatch.setattr(api_sync, "_documento_de", lambda *a, **k: _async(doc()))
+    monkeypatch.setattr(vigencia, "retiro_de", lambda *a, **k: _async(None))
+    monkeypatch.setattr(api_sync, "carpeta_de", lambda d: None)
+    monkeypatch.setattr(api_sync.validar_firmado, "version_anterior", lambda contenido, generado: motivo)
+    guardado = []
+    monkeypatch.setattr(api_sync.svc_adjuntos, "guardar", lambda *a, **k: guardado.append(a))
+
+    sesion = SesionFalsa()
+    r = incorporar(sesion)
+    assert (r["estado"], r["documento"], r["motivos"]) == ("anterior", 549, [motivo])
+    assert guardado == [], "el firmado de una versión anterior no se guarda"
+    (evento,) = sesion.agregados
+    assert evento.accion == "firmado_anterior" and "12:37" in evento.detalle
+
+    # La carpeta no pudo apartarlo y lo manda otra vez: la misma respuesta, sin repetir el historial.
+    sesion = SesionFalsa()
+    vistas = iter([None, (1,)])   # 1.ª consulta: ¿ya está registrado ese archivo? no · 2.ª: ¿ya se anotó? sí
+    async def execute(consulta):  # noqa: ANN001, E306
+        valor = next(vistas)
+        return NS(first=lambda: valor)
+    sesion.execute = execute
+    assert incorporar(sesion)["estado"] == "anterior"
+    assert sesion.agregados == []

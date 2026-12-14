@@ -23,6 +23,8 @@ import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
 import { vaciarRetirados, CARPETA_RETIRADOS, CARPETA_IMPORTADOS, type FirmadoImportado, type ResumenSync } from '../sync/sincronizador'
 import { CarpetaNoDisponible, DESTINOS, ORDEN_DESTINOS, elegirCarpeta, leerCarpeta, permisoDado, sincronizarEn, ultimaVez, type Destino } from '../sync/destinos'
 import { Marco, confirmar } from '@qillqa/tiqsi'
+import { firmadosPorSaber, partirRuta } from '../sync/pendientes'
+import PuertaDeFirma from '../componentes/PuertaDeFirma'
 
 function pesoLegible(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -143,10 +145,13 @@ export default function Sincronizar() {
           <CloudSyncIcon color="primary" /> Sincronizar documentos
         </Typography>
         {!soportado ? (
-          <Alert severity="warning">
+          <>
+          <Alert severity="warning" sx={{ mb: 2 }}>
             <AlertTitle>Este navegador no puede guardar en carpetas</AlertTitle>
             Funciona en <strong>Chrome</strong> o <strong>Edge</strong> de una computadora; ábralo allí para sincronizar.
           </Alert>
+          <PuertaDeFirma />
+          </>
         ) : (
           <>
             {/* Revisión 9.7 (2026-10-12): dos líneas directas; el detalle, en «Cómo funciona». */}
@@ -170,6 +175,8 @@ export default function Sincronizar() {
                   <li>Una vez por semana comprueba archivo por archivo que no falte nada; «Revisar todo» lo hace cuando usted quiera.</li>
                   <li>Si un archivo cambia de nombre, la copia vieja pasa a <code>{CARPETA_RETIRADOS}</code>; lo demás no se toca.</li>
                   <li>Los firmados <code>…[R].pdf</code> que deje en la carpeta se incorporan solos.</li>
+                  <li>Sincronice antes de firmar: si el documento cambió, el firmado del PDF anterior no entra y se aparta.</li>
+                  <li>Para firmar en una laptop sin Qillqa, «Firmar en otra laptop» abre una puerta temporal con un código, sin USB.</li>
                 </Box>
               </DialogContent>
               <DialogActions>
@@ -223,6 +230,8 @@ export default function Sincronizar() {
               })}
             </Box>
 
+            <PuertaDeFirma />
+
             {guia && (
               <Alert severity="info" sx={{ mb: 2 }}>
                 {guia}
@@ -255,7 +264,7 @@ export default function Sincronizar() {
                   <Chip size="small" color="info" label={`${resumen.r.actualizados} actualizados`} />
                   <Chip size="small" label={`${resumen.r.alDia} ya al día`} />
                   {resumen.r.errores > 0 && (
-                    <Chip size="small" color="error" label={`${resumen.r.errores} con error`} />
+                    <Chip size="small" color="error" label={`${resumen.r.errores} sin copiar`} />
                   )}
                   {resumen.r.retirados > 0 && (
                     <Chip
@@ -272,6 +281,12 @@ export default function Sincronizar() {
                   <Chip size="small" variant="outlined" label={`descargado: ${pesoLegible(resumen.r.bytes)}`} />
                   {resumen.r.revisado && <Chip size="small" variant="outlined" label="revisado archivo por archivo" />}
                 </Stack>
+                {/* Cuál no se copió y por qué (2026-12-11): el archivo de antes sigue en la carpeta y no es el vigente. */}
+                {resumen.r.fallos.map((f) => (
+                  <Typography key={f.ruta} variant="body2" sx={{ mt: 1, wordBreak: 'break-word' }}>
+                    <b>{partirRuta(f.ruta).nombre}</b>: {f.motivo}.
+                  </Typography>
+                ))}
                 {(resumen.r.retirados > 0 || resumen.r.carpetas > 0) && (
                   <Box sx={{ mt: 1.5 }}>
                     <Typography variant="body2" sx={{ mb: 1 }}>
@@ -299,10 +314,9 @@ export default function Sincronizar() {
             {firmados.length > 0 && !sincronizando && (() => {
               // Lo que la persona tiene que saber: lo que no se pudo incorporar, lo que se quitó de Qillqa a
               // propósito y lo que se mandó pero sigue en la carpeta (2026-12-03).
-              const porSaber = firmados.filter(
-                (f) => f.estado === 'pendiente' || f.estado === 'error' || f.estado === 'retirado' || f.apartado === false,
-              )
+              const porSaber = firmadosPorSaber(firmados)
               const retirados = firmados.filter((f) => f.estado === 'retirado').length
+              const anteriores = firmados.filter((f) => f.estado === 'anterior').length
               const porRevisar = firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error').length
               return (
               <Alert severity={porSaber.length ? 'warning' : 'success'} sx={{ mb: 2 }}>
@@ -311,14 +325,15 @@ export default function Sincronizar() {
                   <Chip size="small" color="success" label={`${firmados.filter((f) => f.estado === 'incorporado').length} incorporados`} />
                   {firmados.some((f) => f.estado === 'ya_estaba') && <Chip size="small" label={`${firmados.filter((f) => f.estado === 'ya_estaba').length} ya estaban`} />}
                   {retirados > 0 && <Chip size="small" label={`${retirados} se habían eliminado`} />}
+                  {anteriores > 0 && <Chip size="small" color="warning" label={`${anteriores} de una versión anterior`} />}
                   {porRevisar > 0 && <Chip size="small" color="warning" label={`${porRevisar} por revisar`} />}
                 </Stack>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                  Los incorporados se apartaron a <b>{CARPETA_IMPORTADOS}</b> (el sistema baja su copia con el nombre oficial FIRM-…). Los demás siguen donde estaban:
+                  Los incorporados se apartaron a <b>{CARPETA_IMPORTADOS}</b> (el sistema baja su copia con el nombre oficial FIRM-…) y los de una versión anterior, a <b>{CARPETA_RETIRADOS}</b>. Los demás siguen donde estaban:
                 </Typography>
                 {porSaber.map((f) => (
                   <Typography key={f.ruta} variant="body2" sx={{ mt: 0.5, wordBreak: 'break-all' }}>
-                    <b>{f.ruta}</b>{f.motivos?.length ? ` — ${f.motivos.join(' ')}` : ''}
+                    <b>{f.ruta}</b>{f.motivos?.length ? `: ${f.motivos.join(' ')}` : ''}
                   </Typography>
                 ))}
               </Alert>

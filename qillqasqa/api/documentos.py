@@ -203,6 +203,8 @@ def _resumen(doc: Documento) -> dict:
         "oculto": doc.oculto,
         # Solo lo ven su autor y su responsable (2026-10-29; servicios/visibilidad.py).
         "privado": svc_vis.es_privado(doc),
+        # Con quién lo comparte su autor mientras es privado (2026-12-11): ids de cuentas.
+        "privado_con": svc_vis.compartido_con(doc) if svc_vis.es_privado(doc) else [],
         # Sus etiquetas, ids del catálogo (2026-10-29; servicios/etiquetado.py).
         "etiquetas": list(doc.etiquetas or []),
         "responsable_id": doc.responsable_id,
@@ -801,7 +803,7 @@ async def buscar_vinculo(
     filas = (
         await sesion.execute(
             text(
-                "SELECT id, tipo, periodo, numero, estado, oculto, privado, creado_por, responsable_id, "
+                "SELECT id, tipo, periodo, numero, estado, oculto, privado, privado_con, creado_por, responsable_id, "
                 f"{SQL_ASUNTO} AS asunto, serie, emisor_id, numero_impreso FROM documentos "
                 f"WHERE ({SQL_ASUNTO} ILIKE :kw OR CAST(numero AS TEXT) ILIKE :num) "
                 # asyncpg no infiere el tipo de un parámetro que solo se compara
@@ -820,8 +822,8 @@ async def buscar_vinculo(
         )
     ).all()
     salida = []
-    for id_, tipo, periodo, numero, estado, oculto, privado, creado_por, responsable_id, asunto, serie, emisor_id, impreso in filas:
-        fila = Documento(oculto=oculto, privado=privado, numero=numero, estado=estado, creado_por=creado_por, responsable_id=responsable_id)
+    for id_, tipo, periodo, numero, estado, oculto, privado, privado_con, creado_por, responsable_id, asunto, serie, emisor_id, impreso in filas:
+        fila = Documento(oculto=oculto, privado=privado, privado_con=privado_con or [], numero=numero, estado=estado, creado_por=creado_por, responsable_id=responsable_id)
         if not svc_vis.visible_para(fila, usuario):
             continue
         cfg = tipo_config(tipo)
@@ -1453,6 +1455,8 @@ async def cambiar_etiquetas(
 
 class CambioPrivado(BaseModel):
     privado: bool
+    # Con quién se comparte el borrador privado (2026-12-11): ids de cuentas. Sin el campo, la lista no se toca.
+    con: list[int] | None = None
 
 
 @router.put("/{documento_id}/privado")
@@ -1475,16 +1479,40 @@ async def cambiar_privado(
             raise HTTPException(409, motivo)
     elif not (svc_vis.es_suyo(doc, usuario) or usuario.rol == "administrador"):
         raise HTTPException(403, "Solo su autor puede cambiar quién lo ve.")
-    if bool(doc.privado) != cambio.privado or (cambio.privado and doc.oculto):
+    antes = svc_vis.compartido_con(doc)
+    # Con quién: solo lo decide su autor, y solo entre cuentas activas. Al mostrarlo a todos la lista se vacía.
+    despues = antes
+    if not cambio.privado:
+        despues = []
+    elif cambio.con is not None:
+        if doc.creado_por != usuario.id:
+            raise HTTPException(403, "Solo su autor elige con quién lo comparte.")
+        activas = {c.id: c for c in await puertos.cuentas(solo_activas=True)}
+        despues = [i for i in dict.fromkeys(cambio.con) if i in activas and i != doc.creado_por]
+    cambia_marca = bool(doc.privado) != cambio.privado or (cambio.privado and doc.oculto)
+    if cambia_marca or despues != antes:
         doc.privado = cambio.privado
+        doc.privado_con = despues
         if cambio.privado and doc.oculto:
             doc.oculto = False
-        bitacora.registrar(
-            sesion, doc.id, usuario, "privado",
-            "Borrador privado: solo lo ven su autor y su responsable" if cambio.privado else "Borrador visible para todos",
-        )
+        if not cambio.privado:
+            hecho = "Borrador visible para todos"
+        elif despues:
+            hecho = f"Borrador privado, compartido con {len(despues)} persona(s)"
+        else:
+            hecho = "Borrador privado: solo lo ven su autor y su responsable"
+        bitacora.registrar(sesion, doc.id, usuario, "privado", hecho)
+        # Cada persona nueva recibe su aviso con el enlace: sin él no sabría que el borrador existe.
+        for nuevo in (i for i in despues if i not in antes):
+            qillqasqa_eventos.avisar(
+                sesion, nuevo,
+                f"{usuario.nombre_completo} compartió con usted el borrador #{doc.id}: "
+                f"{(asunto_de(doc.tipo, doc.campos) or 'sin asunto')[:160]}",
+                tipo="compartido", documento_id=doc.id, evitar=usuario.id,
+            )
         await sesion.commit()
-    return {"ok": True, "privado": svc_vis.es_privado(doc), "oculto": doc.oculto}
+    return {"ok": True, "privado": svc_vis.es_privado(doc), "oculto": doc.oculto,
+            "privado_con": svc_vis.compartido_con(doc) if svc_vis.es_privado(doc) else []}
 
 
 @router.delete("/{documento_id}")
@@ -1672,6 +1700,7 @@ async def generar_oficial(
         doc.numero = await asignar_siguiente(sesion, doc)
         # Con número lo ven todos y ya no se oculta (2026-10-29, servicios/visibilidad.py).
         doc.privado = False
+        doc.privado_con = []
         # Leídos ANTES del flush: tras un fallo el objeto no se puede consultar.
         numero, serie, periodo = doc.numero, doc.serie, doc.periodo
         try:
@@ -1767,7 +1796,10 @@ async def vista_previa_aviso(
     if redaccion is None or not hasattr(redaccion, "vista_previa_documento"):
         return {"disponible": False, "texto": ""}
     try:
-        texto = await redaccion.vista_previa_documento(documento_id, datos.estado, datos.responsable_id)
+        try:   # quien lo envía es el responsable que el aviso nombra junto al revisor (2026-12-11)
+            texto = await redaccion.vista_previa_documento(documento_id, datos.estado, datos.responsable_id, quien_id=usuario.id)
+        except TypeError:   # un anfitrión anterior, sin `quien_id`
+            texto = await redaccion.vista_previa_documento(documento_id, datos.estado, datos.responsable_id)
     except Exception:  # noqa: BLE001 — sin vista previa, el envío sigue igual
         logging.getLogger("qillqa.documentos").warning("No se pudo componer el aviso de %s.", documento_id, exc_info=True)
         return {"disponible": False, "texto": ""}
@@ -1989,19 +2021,24 @@ async def cambiar_estado(
                 f"{destino_u.nombre_completo} no puede revisar documentos (rol «{destino_u.rol}»): "
                 "elija a un asesor, al titular o al administrador.",
             )
-        if doc.responsable_id != destino_u.id:
+        # A quien se elige al enviar a revisión se le encarga COMO REVISOR (2026-12-11, Edison: «yo le puse revisor,
+        # pero aquí sale como responsable»): el encargo lleva su función y se anota siempre, también si ya lo tenía
+        # a cargo (quien se elige a sí mismo), para que la ficha lo nombre por lo que hace.
+        como_revisor = cambio.estado == "EN_REVISION"
+        if doc.responsable_id != destino_u.id or como_revisor:
             sesion.add(
                 Asignacion(
                     documento_id=doc.id,
                     responsable_id=destino_u.id,
                     asignado_por=usuario.id,
+                    funcion="revisor" if como_revisor else "",
                     nota=texto,
                 )
             )
             doc.responsable_id = destino_u.id
             bitacora.registrar(
                 sesion, doc.id, usuario, "responsable",
-                f"Encargado a {destino_u.nombre_completo}",
+                f"{'Revisor' if como_revisor else 'Encargado a'}{':' if como_revisor else ''} {destino_u.nombre_completo}",
             )
 
     # El comentario acompaña al cambio en la MISMA transacción: si el cambio de
@@ -2043,6 +2080,7 @@ async def cambiar_estado(
     # Fuera del borrador (a revisión, archivado) lo ven todos (2026-10-29, servicios/visibilidad.py).
     if doc.estado != "BORRADOR":
         doc.privado = False
+        doc.privado_con = []
     # El evento `documento.estado` y, firmado o enviado, los recibidos que responde: lo
     # mismo que un cambio automático (servicios/envio.anunciar_estado).
     await envio.anunciar_estado(sesion, doc, usuario, estado_anterior, extra={

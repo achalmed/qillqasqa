@@ -61,7 +61,7 @@ import DialogoFila, { type Campo } from './DialogoFila'
 import { type Datos, type Fila, type PropsSeccion, conMayuscula, fechaLarga, lista, texto } from './modelo'
 import { actividadesOrdenadas } from './fotosSemana'
 import { sugerirEntidades } from './entidades'
-import { api, PALETA, confirmar, pedirTexto, ElegirEntrada, TablaDesplazable } from '@qillqa/tiqsi'
+import { api, PALETA, confirmar, pedirTexto, ElegirEntrada, TablaDesplazable, Cuenta, DURA, entrada } from '@qillqa/tiqsi'
 
 const VACIO: Datos = {}
 
@@ -460,7 +460,7 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
             <IconButton size="small" aria-label="Más acciones" onClick={(ev) => setMenu({ el: ev.currentTarget, p })} sx={{ p: 0.25 }}><MoreVertIcon fontSize="small" /></IconButton>
           </Box>
         </Box>
-        <ButtonBase onClick={() => abrir(p)} sx={{ display: 'block', textAlign: 'left', borderRadius: 1, '&:hover': { bgcolor: PALETA.guindaSuave } }}>
+        <ButtonBase onClick={() => abrir(p)} sx={{ display: 'block', textAlign: 'left', borderRadius: 1, py: '2px', '&:hover': { bgcolor: PALETA.guindaSuave } }}>
           <Typography sx={{ fontSize: 14, lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{texto(d.pedido)}</Typography>
         </ButtonBase>
         {(parecidos[p.codigo]?.length ?? 0) > 0 && !p.documento && (
@@ -490,9 +490,9 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
               ) : entidadAlPie ? <Box sx={{ flex: '1 1 160px', minWidth: 0 }}>{entidad}</Box> : <Box sx={{ flex: 1 }} />}
               <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', ml: 'auto', flexShrink: 0 }}>
                 {p.documento && (
-                  <Chip size="small" clickable icon={<DescriptionOutlinedIcon />} onClick={() => navegar(`/documentos/${p.documento!.id}`)}
+                  <Chip size="small" clickable icon={<DescriptionOutlinedIcon />} data-ruta={`/documentos/${p.documento!.id}`} onClick={() => navegar(`/documentos/${p.documento!.id}`)}
                     label={`${p.documento.codigo ?? 'Oficio sin número'} · ${(ETIQUETA_ESTADO[p.documento.estado] ?? p.documento.estado).toLowerCase()}`}
-                    sx={{ height: 22, fontSize: 12, ...sxEstado(p.documento.estado), '& .MuiChip-icon': { color: 'inherit' } }} />
+                    sx={{ height: 24, fontSize: 12, ...sxEstado(p.documento.estado), '& .MuiChip-icon': { color: 'inherit' } }} />
                 )}
                 {accion}
               </Box>
@@ -523,15 +523,16 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
       {/* Los pasos, con su cuenta (sobre los demás filtros): un toque filtra. */}
       {/* En el celular, tres por fila: cinco no caben sin partir «Oficio en preparación» en tres líneas. */}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0,1fr))', sm: 'repeat(5, minmax(0,1fr))' }, gap: { xs: 0.75, sm: 1 }, mb: 1.5 }}>
-        {ETAPAS.map((e) => {
+        {ETAPAS.map((e, i) => {
           const activo = f.etapa === e.clave
           return (
             // 2026-10-06: sin tooltip con la acción del paso; el encabezado del grupo ya da el detalle.
             <ButtonBase key={e.clave} onClick={() => poner({ etapa: activo ? '' : e.clave })}
               // 2026-10-19: sin barra de color arriba; la etapa se señala con un punto junto al título.
               sx={{ display: 'block', textAlign: 'center', py: 0.75, px: 0.25, borderRadius: 2, border: '1px solid', borderColor: activo ? 'primary.main' : 'divider',
-                    bgcolor: activo ? PALETA.guindaSuave : 'background.paper' }}>
-              <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 20 } }}>{cuentaEtapa(e.clave)}</Typography>
+                    bgcolor: activo ? PALETA.guindaSuave : 'background.paper', transition: `border-color ${DURA.paso}ms, background-color ${DURA.paso}ms`,
+                    '&:hover': { borderColor: activo ? 'primary.main' : 'text.secondary' }, ...entrada(i) }}>
+              <Typography sx={{ fontWeight: 700, fontSize: { xs: 16, sm: 20 } }}><Cuenta n={cuentaEtapa(e.clave)} /></Typography>
               <Typography sx={{ fontSize: { xs: 11, sm: 12 }, lineHeight: 1.2, color: 'text.secondary', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5 }}>
                 <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: e.color, flexShrink: 0 }} />
                 {e.titulo}
@@ -692,7 +693,7 @@ export default function Pedidos({ s, voc, recargar, avisar }: PropsSeccion) {
           <>
             {fila?.documento ? (
               <>
-                <Button startIcon={<DescriptionOutlinedIcon />} onClick={() => navegar(`/documentos/${fila.documento!.id}`)}>
+                <Button startIcon={<DescriptionOutlinedIcon />} data-ruta={`/documentos/${fila.documento!.id}`} onClick={() => navegar(`/documentos/${fila.documento!.id}`)}>
                   Abrir {fila.documento.codigo ?? 'oficio'}
                 </Button>
                 <Button color="inherit" startIcon={<LinkOffIcon />} onClick={() => desvincular(editando.codigo!)}>Quitar enlace</Button>

@@ -18,7 +18,7 @@ import unicodedata
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from qillqasqa.latex.generador import parsear_copias
+from qillqasqa.latex.generador import _copias_ocultas, parsear_copias
 from qillqasqa.modelos import ReglaCopia
 
 
@@ -209,6 +209,15 @@ def devuelve_cargo(cargo: str, nombre: str = "") -> bool:
     devuelven sello. Pura."""
     texto = _nombre_clave(f"{cargo} {nombre}")
     return not any(k in texto for k in _SIN_CARGO)
+
+
+def del_documento(campos: dict | None) -> str:
+    """El texto de las copias que el documento LLEVA: el campo `con_copia`, o vacío si el documento sale sin c.c.
+    (`fmt_copia_mostrar='no'`, la misma regla del generador). Lo lee todo lo que sigue una entrega (los destinos, los
+    cargos, «Enviar»): a quien el documento no nombra no se le entrega ni devuelve cargo (2026-12-11: el cargo del
+    destinatario del oficio 0283 quedó tres veces en una copia desactivada). Pura."""
+    campos = campos or {}
+    return "" if _copias_ocultas(campos) else str(campos.get("con_copia") or "")
 
 
 def con_cargo(con_copia: str) -> list[dict]:

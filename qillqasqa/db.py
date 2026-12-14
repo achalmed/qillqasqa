@@ -64,6 +64,8 @@ MIGRACIONES = (
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS oculto boolean NOT NULL DEFAULT false",
     # Borrador privado (2026-10-29; servicios/visibilidad.py): nace en falso, nadie queda oculto de golpe.
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS privado boolean NOT NULL DEFAULT false",
+    # Con quién se comparte un borrador privado (2026-12-11): ids de cuentas; vacío, solo su autor y su responsable.
+    "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS privado_con jsonb NOT NULL DEFAULT '[]'::jsonb",
     # Del espacio personal (2026-11-18; servicios/personal.py): nace en falso, ningún documento cambia de dueño.
     "ALTER TABLE documentos ADD COLUMN IF NOT EXISTS personal boolean NOT NULL DEFAULT false",
     # Y lo que cuelga de un documento personal lleva su propia marca, puesta al crearse dentro del espacio personal.
@@ -152,6 +154,8 @@ MIGRACIONES = (
     "UPDATE proyecto_fuentes SET clave_externa = 'qillqa:' || substr(clave_externa, 6) WHERE clave_externa LIKE 'sgdp:%'",
     # El papel de cada hoja (2026-12-07): nace en «camara», el que todas tomaron ese día.
     "ALTER TABLE hojas ADD COLUMN IF NOT EXISTS papel varchar(20) NOT NULL DEFAULT 'camara'",
+    # En calidad de qué se encargó un documento (2026-12-11): «revisor» al enviarlo a revisión.
+    "ALTER TABLE asignaciones_documento ADD COLUMN IF NOT EXISTS funcion varchar(20) NOT NULL DEFAULT ''",
 )
 
 
@@ -202,6 +206,14 @@ async def _una_vez(conexion) -> None:
                     ":u, :b, :e)"), {"s": sec[0], "v": sec[1], "d": doc, "u": autor, "b": sec[1] - 1, "e": sec[2]})
                 await conexion.execute(text("DELETE FROM colab_estado WHERE documento LIKE :n"), {"n": f"pl:{pid}:titulo:%"})
         await _marcar(conexion, "titulos_ley_depurados", "2026-10-06")
+    # Los revisores de antes (2026-12-11): un encargo hecho en el mismo acto en que el documento pasó a revisión era
+    # la elección del revisor. La bitácora lo dice: el evento «… → EN_REVISION» del mismo documento, en el mismo momento.
+    if not await _hecho(conexion, "revisores_con_su_funcion"):
+        await conexion.execute(text(
+            "UPDATE asignaciones_documento a SET funcion = 'revisor' WHERE a.funcion = '' AND a.responsable_id IS NOT NULL "
+            "AND EXISTS (SELECT 1 FROM eventos e WHERE e.documento_id = a.documento_id AND e.accion = 'estado' "
+            "AND e.detalle LIKE '%→ EN_REVISION%' AND abs(extract(epoch FROM (e.fecha - a.creado_en))) < 5)"))
+        await _marcar(conexion, "revisores_con_su_funcion", "2026-12-11")
 
 
 # --- los contadores: continuar la numeración real del archivo documental (antes en app/semillas.py) -------------

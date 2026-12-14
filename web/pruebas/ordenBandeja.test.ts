@@ -16,6 +16,16 @@ test('por número: borradores primero, luego de mayor a menor; archivados y ocul
   assert.deepEqual(ordenar(filas, 'numero', 'asc').map((d) => d.id), [2, 6, 1, 3, 4, 5])
 })
 
+test('los borradores van por su identificador, en la dirección del orden (2026-12-11)', () => {
+  // Por última modificación salían revueltos (#600, #601, #621, #620): ahora, como los numerados.
+  const filas = [fila(600, null, { actualizado_en: '2026-12-11T10:04:00Z' }), fila(601, null, { actualizado_en: '2026-12-11T10:03:00Z' }),
+    fila(621, null, { actualizado_en: '2026-12-11T10:02:00Z' }), fila(620, null, { actualizado_en: '2026-12-11T10:01:00Z' }), fila(7, 214)]
+  assert.deepEqual(ordenar(filas, 'numero', 'desc').map((d) => d.id), [621, 620, 601, 600, 7])
+  assert.deepEqual(ordenar(filas, 'numero', 'asc').map((d) => d.id), [600, 601, 620, 621, 7])
+  // «Reciente» sigue siendo por lo último tocado.
+  assert.deepEqual(ordenar(filas, 'reciente', 'desc').map((d) => d.id).slice(0, 2), [600, 601])
+})
+
 test('el orden por omisión: lo guardado o, si no, por número de mayor a menor', () => {
   assert.deepEqual(ordenPorOmision(null), { orden: 'numero', dir: 'desc' })
   const almacen = { getItem: (k: string) => ({ qillqa_orden2: 'reciente', qillqa_orden_dir2: 'asc' } as Record<string, string>)[k] ?? null }

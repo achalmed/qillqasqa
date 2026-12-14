@@ -51,7 +51,7 @@ import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined'
 import CloseIcon from '@mui/icons-material/Close'
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import { COLOR_ESTADO, ETIQUETA_ESTADO } from '../estados'
-import { aPrecargar, anchoImagen, archivoInicial, archivosDe, secuencia, claveImagen, interpretarGesto, interpretarTecla, laminaTras, CLAVE_GUIA, VECES_GUIA, rutaImagen, vecinos, type AdjuntoRapido, type ArchivoRapido, type DocRapido, type Gesto } from '../visorRapido'
+import { aPrecargar, anchoImagen, archivoInicial, archivosDe, buscarSalto, senaDocumento, secuencia, claveImagen, interpretarGesto, interpretarTecla, laminaTras, CLAVE_GUIA, VECES_GUIA, rutaImagen, vecinos, type AdjuntoRapido, type ArchivoRapido, type DocRapido, type Gesto } from '../visorRapido'
 import { api, descargarArchivo, PALETA } from '@qillqa/tiqsi'
 import { copiarArchivoImagen, copiarPaginaComoImagen, puedeCopiarImagenes, traerArchivo, traerPaginaComoImagen } from './qillqasqa/apoyo'
 
@@ -499,6 +499,21 @@ export default function VisorRapido({
     }
   }
 
+  // --- saltar a un número (2026-12-11) -----------------------------------
+  const [salto, setSalto] = useState('')
+  const saltar = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!salto.trim()) return
+    const destino = buscarSalto(salto, secuenciaDocs, doc)
+    if (destino) {
+      setSalto('')
+      if (destino.id !== id) alCambiar(destino.id)
+    } else {
+      setAviso(`«${salto.trim()}» no está en esta lista`)
+      window.setTimeout(() => setAviso(''), 2500)
+    }
+  }
+
   // --- pintar ------------------------------------------------------------
   const transformar = zoom
     ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.escala})`
@@ -565,6 +580,18 @@ export default function VisorRapido({
             {doc?.asunto || doc?.tipo_nombre || ''}
           </Typography>
         </Box>
+        {/* Saltar a un documento por su número o por el «#» de un borrador (2026-12-11, `buscarSalto`). */}
+        {!celular && secuenciaDocs.length > 1 && (
+          <Box component="form" onSubmit={saltar} sx={{ flexShrink: 0, ml: 1 }}>
+            <Box component="input" value={salto} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSalto(e.target.value)}
+              // Lo que se escribe aquí no es un gesto del visor (las flechas y las letras no cambian de lámina).
+              onKeyDown={(e: React.KeyboardEvent) => { if (e.key !== 'Escape') e.stopPropagation() }}
+              inputMode="numeric" enterKeyHint="go" placeholder="Ir a N.° o #" aria-label="Ir a un documento por su número, o por el # de un borrador"
+              title="Escriba el número del documento, o # y el número de un borrador, y pulse Intro"
+              sx={{ width: 104, height: 32, px: 1.25, border: 0, outline: 'none', borderRadius: 5, bgcolor: FONDO_PIEZA, color: '#fff', font: 'inherit', fontSize: 13,
+                '&::placeholder': { color: TEXTO_SUAVE, opacity: 1 }, '&:focus': { boxShadow: '0 0 0 2px rgba(255,255,255,0.55)' } }} />
+          </Box>
+        )}
         {!celular && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, ml: 1 }}>{acciones}</Box>}
       </Box>
 
@@ -706,8 +733,9 @@ export default function VisorRapido({
         )}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
           {posicion && (
-            <Typography sx={{ fontSize: 13, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }} aria-label={`Documento ${posicion} de la lista`}>
+            <Typography sx={{ fontSize: 13, color: TEXTO_SUAVE, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }} aria-label={`Documento ${posicion} de la lista${doc ? `, ${senaDocumento(doc)}` : ''}`}>
               {posicion}
+              {doc && <Box component="span" sx={{ color: '#fff', fontWeight: 600 }}>{' · '}{senaDocumento(doc)}</Box>}
             </Typography>
           )}
           <Typography sx={{ flex: 1, minWidth: 0, fontSize: 13, color: TEXTO_SUAVE }} noWrap aria-live="polite">

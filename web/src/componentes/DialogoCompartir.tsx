@@ -36,6 +36,7 @@ import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined'
 import ReplayOutlinedIcon from '@mui/icons-material/ReplayOutlined'
 import { api } from '@qillqa/tiqsi'
 import { guardarEn, traerArchivo } from './qillqasqa/apoyo'
+import { enlaceCorreo } from '../mensajeEnvio'
 
 export interface DocCompartir {
   id: number
@@ -248,7 +249,7 @@ export default function DialogoCompartir({ abierto, alCerrar, documentos }: {
       const asunto = plantilla?.asunto || documentos.map((d) => d.rotulo).join(', ')
       if (destino === 'whatsapp') window.open(`https://wa.me/${wa}?text=${encodeURIComponent(t)}`, '_blank', 'noopener')
       else if (destino === 'telegram') window.location.href = `tg://msg?text=${encodeURIComponent(t)}`
-      else window.location.href = `mailto:${encodeURIComponent(correo)}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(t)}`
+      else window.location.href = enlaceCorreo(correo, asunto, t)
       if (archivos.length) setAviso({ tipo: 'info', texto: `${archivos.length} archivo(s) descargados: adjúntelos en la conversación que se abrió.` })
     } finally {
       setOcupado(false)

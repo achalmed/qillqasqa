@@ -52,7 +52,7 @@ export function TituloParte({ auto, propio, alCambiar, nivel = 'parte', pagina }
         </Tooltip>
       )}
       {titulo !== auto && alCambiar && (
-        <Button size="small" onClick={() => alCambiar(null)} sx={{ py: 0, minHeight: 0, fontSize: 12, textTransform: 'none', color: 'text.secondary' }}>
+        <Button size="small" onClick={() => alCambiar(null)} sx={{ py: 0, minHeight: 24, fontSize: 12, textTransform: 'none', color: 'text.secondary' }}>
           Usar «{auto}»
         </Button>
       )}
@@ -64,7 +64,7 @@ export function TituloParte({ auto, propio, alCambiar, nivel = 'parte', pagina }
 
 /** Botones de texto pequeños, alineados a la derecha de un rótulo. */
 function Acciones({ children }: { children: ReactNode }) {
-  return <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', '& .MuiButton-root': { py: 0, minHeight: 0, fontSize: 13, textTransform: 'none' } }}>{children}</Box>
+  return <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', '& .MuiButton-root': { py: 0, minHeight: 24, fontSize: 13, textTransform: 'none' } }}>{children}</Box>
 }
 
 function Rotulo({ texto, estado, acciones }: { texto: string; estado: string; acciones: ReactNode }) {
@@ -145,7 +145,7 @@ export function Origen({ children, accion, alPulsar }: { children: ReactNode; ac
     <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5, display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
       {children}
       {accion && alPulsar && (
-        <Button size="small" onClick={alPulsar} sx={{ py: 0, minHeight: 0, minWidth: 0, fontSize: 12, textTransform: 'none' }}>{accion}</Button>
+        <Button size="small" onClick={alPulsar} sx={{ py: 0, minHeight: 24, minWidth: 0, fontSize: 12, textTransform: 'none' }}>{accion}</Button>
       )}
     </Typography>
   )

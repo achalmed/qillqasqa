@@ -2,6 +2,7 @@ import { ACEPTA_FIRMADO, subirFirmado } from '../firmados'
 import { useCallback, useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
+import Tooltip from '@mui/material/Tooltip'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
 import DrawIcon from '@mui/icons-material/Draw'
 import MarkEmailReadOutlinedIcon from '@mui/icons-material/MarkEmailReadOutlined'
@@ -12,6 +13,7 @@ import { EVENTO_ADJUNTOS, excedeLimite } from './Adjuntos'
 import DialogoCargo, { textoMedio, type DatosCargo } from './DialogoCargo'
 import { api, confirmar, descargarArchivo, subirArchivo } from '@qillqa/tiqsi'
 import { avisoSiCorresponde } from './qillqasqa/apoyo'
+import { canalesDe, destinatariosConConstancia, medioLibre, nombreDeMedio, textoDeEnvio, type Canal, type Medio } from '../canalesEntrega'
 // Dónde quedó lo descargado (para avisarlo) lo sabe la descarga de Qillqa: aún de la plataforma (Q6b).
 
 // Qué se sube desde aquí: el firmado, el cargo de un destinatario o el de una persona con copia (2026-11-08).
@@ -38,7 +40,7 @@ const recibido = (a: AdjEntrega) => {
 
 /** Un envío por WhatsApp, correo o en físico que alguien declaró (2026-10-31, DialogoEnviar): el confirmado por el
  *  destinatario vale como su constancia aunque no se suba la captura. */
-interface EnvioDeclarado { id: number; clave: string; via: string; via_texto: string; estado: string; confirmado_por: string; confirmado_en: string | null }
+interface EnvioDeclarado { id: number; clave: string; via: string; via_texto: string; estado: string; confirmado_por: string; confirmado_en: string | null; enviado_en?: string | null }
 
 /** Una copia (c.c.) con su cargo de recepción (`GET …/copias/cargos`, 2026-11-08): cada persona con copia devuelve su
  *  propio cargo, salvo el Oficial Mayor y el Presidente de la Mesa Directiva (`devuelve_cargo` lo decide el servidor). */
@@ -56,11 +58,6 @@ export interface CargosDeCopias { copias: CopiaCargo[]; sueltos: { id: number; e
 export const avanceCopias = (c: CargosDeCopias | null) => {
   const esperan = (c?.copias ?? []).filter((x) => x.devuelve_cargo)
   return { recibidos: esperan.filter((x) => x.cargo_recepcion).length, esperados: esperan.length }
-}
-
-const confirmadoTexto = (e: EnvioDeclarado) => {
-  const f = e.confirmado_en ? new Date(e.confirmado_en).toLocaleDateString('es-PE', { timeZone: 'America/Lima' }) : ''
-  return ['Recibido', e.via_texto, f && `el ${f}`, '· confirmación manual'].filter(Boolean).join(' ')
 }
 
 /** Sin firmado no hay cargo (Edison 2026-10-26); el servidor lo exige igual (api/adjuntos.py FALTA_FIRMADO). */
@@ -101,6 +98,11 @@ function pedirArchivos(multiple = false, acepta = '.pdf,.jpg,.jpeg,.png'): Promi
  * en la vista heredada) y cubre el caso de un destinatario y el de varios
  * (oficio múltiple → una constancia por destinatario, con avance n/m).
  *
+ * Varios canales (2026-12-11, Edison: «enviar un documento por sus diferentes canales y registrar la constancia de
+ * recepción de cada uno; no siempre por todos»): cada destinatario muestra TODAS las vías por las que salió (mesa de
+ * partes, correo, WhatsApp, en persona), cada una con su constancia o con «Subir constancia» si solo se declaró el
+ * envío, y «Otro canal» para registrar una más. El avance cuenta destinatarios, no cargos (`canalesEntrega.ts`).
+ *
  * No requiere backend nuevo: usa `POST /api/documentos/{id}/adjuntos` con
  * categoria=firmado|recepcion y etiqueta=<destinatario>, que ya renombra el
  * archivo a la convención de la entidad.
@@ -136,7 +138,8 @@ export default function GestionEntrega({
 }) {
   const [adj, setAdj] = useState<AdjEntrega[]>([])
   const [cc, setCc] = useState<CargosDeCopias | null>(null)
-  const [confirmados, setConfirmados] = useState<EnvioDeclarado[]>([])
+  // Los envíos que una persona declaró (enviado o confirmado) a un destinatario; los de las copias, aparte.
+  const [declarados, setDeclarados] = useState<EnvioDeclarado[]>([])
   const [ocupado, setOcupado] = useState('')
 
   const recargar = useCallback(() => {
@@ -152,17 +155,15 @@ export default function GestionEntrega({
         setCc(copias)
         // El envío a una copia (2026-11-12) no es la constancia del destinatario.
         const deCopia = new Set((copias?.copias ?? []).map((c) => c.clave))
-        const conf = (envios || []).filter((e) => e.estado === 'confirmado' && !deCopia.has(e.clave))
+        const suyos = (envios || []).filter((e) => (e.estado === 'enviado' || e.estado === 'confirmado') && !deCopia.has(e.clave))
         setAdj(piezas)
-        setConfirmados(conf)
-        // Las constancias: los cargos más los envíos confirmados de quien aún no tiene cargo (adjuntos.constancias).
+        setDeclarados(suyos)
+        // Las constancias: los destinatarios con su cargo o con un envío que confirmaron (adjuntos.constancias). El mismo
+        // destinatario por tres canales cuenta una vez.
         const cargos = piezas.filter((a) => a.categoria === 'recepcion')
-        const extra = destinatarios.length > 1
-          ? new Set(conf.map((e) => e.clave).filter((c) => !cargos.some((r) => r.etiqueta === c))).size
-          : cargos.length ? 0 : Math.min(1, conf.length)
         alContar?.({
           firmado: piezas.some((a) => a.categoria === 'firmado'),
-          recepciones: cargos.length + extra,
+          recepciones: destinatariosConConstancia(destinatarios, cargos, suyos),
           requeridas: Math.max(1, destinatarios.length),
           copias: avanceCopias(copias),
         })
@@ -184,7 +185,7 @@ export default function GestionEntrega({
   const multiple = destinatarios.length > 1
 
   // El cargo elegido, en su ventanita (DialogoCargo) hasta «Subir el cargo».
-  const [cargo, setCargo] = useState<{ archivo: File; destinatario: string; copia?: boolean } | null>(null)
+  const [cargo, setCargo] = useState<{ archivo: File; destinatario: string; copia?: boolean; medio?: Medio } | null>(null)
 
   const subirUno = async (
     categoria: Categoria,
@@ -209,7 +210,7 @@ export default function GestionEntrega({
   }
 
   // Un solo archivo → una categoría (firmado o una constancia concreta).
-  const elegirYSubir = async (categoria: Categoria, etiqueta = '') => {
+  const elegirYSubir = async (categoria: Categoria, etiqueta = '', medio?: Medio) => {
     if (categoria !== 'firmado' && !firmado) {
       alAvisar?.('error', FALTA_FIRMADO)
       return
@@ -228,7 +229,7 @@ export default function GestionEntrega({
     }
     if (categoria === 'recepcion') {
       const libre = destinatarios.find((d) => !recepciones.some((r) => r.etiqueta === d)) ?? ''
-      setCargo({ archivo: file, destinatario: etiqueta || (multiple ? libre : '') })
+      setCargo({ archivo: file, destinatario: etiqueta || (multiple ? libre : ''), medio })
       return
     }
     await subirElegido(categoria, etiqueta, file)
@@ -321,7 +322,7 @@ export default function GestionEntrega({
 
   // Controles de una pieza ya subida: descargar + eliminar (reemplazar =
   // eliminar y volver a subir). `subir` pinta el botón de carga.
-  const subir = (categoria: Categoria, etiqueta: string, texto: string) => {
+  const subir = (categoria: Categoria, etiqueta: string, texto: string, medio?: Medio) => {
     // En modo compacto la FILA ya lleva el círculo del paso: el botón va sin
     // número para no repetirlo (Edison 2026-09-05).
     const paso = compacto ? null : etapaDe(etapas, categoria === 'recepcion_copia' ? 'recepcion' : categoria)
@@ -332,7 +333,7 @@ export default function GestionEntrega({
         variant="outlined"
         startIcon={paso ? undefined : <UploadFileIcon fontSize="small" />}
         disabled={ocupado !== ''}
-        onClick={() => elegirYSubir(categoria, etiqueta)}
+        onClick={() => elegirYSubir(categoria, etiqueta, medio)}
         // En la tarjeta de la pieza (compacto), el botón general ocupa el ancho como una zona para
         // subir, con borde punteado; el «Subir» de cada destinatario sigue pequeño.
         fullWidth={compacto && !etiqueta}
@@ -343,8 +344,71 @@ export default function GestionEntrega({
     )
   }
 
-  const n = recepciones.length
+  // Con varios destinatarios, cuántos ya tienen algún cargo (no cuántos cargos hay: uno puede tener tres canales).
+  const n = destinatarios.filter((d) => recepciones.some((r) => r.etiqueta === d)).length
   const m = destinatarios.length
+
+  // Los canales de un destinatario: cada vía por la que salió, con su constancia o con su envío declarado.
+  const canalesDeDestino = (dest: string): Canal<AdjEntrega, EnvioDeclarado>[] => canalesDe(
+    multiple ? recepciones.filter((r) => r.etiqueta === dest) : recepciones,
+    multiple ? declarados.filter((e) => e.clave === dest) : declarados,
+  )
+  // Sus filas. `rotulo`: el nombre del destinatario en un oficio múltiple (va en la primera fila; las demás dicen su
+  // canal); null con un solo destinatario (cada fila es su archivo). La primera lleva «Otro canal».
+  const filasDe = (dest: string, rotulo: string | null) => {
+    // Primero los que ya tienen su constancia (así la fila que lleva el nombre del destinatario dice lo que ya consta).
+    const canales = [...canalesDeDestino(dest)].sort((a, b) => Number(!a.cargos.length) - Number(!b.cargos.length))
+    const mas = firmado && canales.length ? (
+      <Tooltip title="Registrar la constancia de otro canal: mesa de partes, correo, WhatsApp o en persona">
+        <span>
+          <Button size="small" disabled={ocupado !== ''} sx={{ whiteSpace: 'nowrap' }} onClick={() => void elegirYSubir('recepcion', dest, medioLibre(canales))}>Otro canal</Button>
+        </span>
+      </Tooltip>
+    ) : undefined
+    const tenue = (texto: string) => <Box component="span" sx={{ color: 'text.secondary' }}>{texto}</Box>
+    // Con más de una vía, cada fila se llama por su canal (los cargos de un mismo destinatario llevan el mismo nombre de
+    // archivo, «CR-…»); con una sola, por su archivo, como siempre.
+    const varias = canales.reduce((n, c) => n + (c.cargos.length || 1), 0) > 1
+    const filas: JSX.Element[] = []
+    for (const canal of canales) {
+      for (const c of canal.cargos) {
+        const primera = filas.length === 0
+        filas.push(
+          <FilaArchivo
+            key={`cargo-${c.id}`}
+            hecho
+            nombre={rotulo === null ? (varias && nombreDeMedio(c.medio)) || c.nombre : primera ? rotulo : tenue(nombreDeMedio(c.medio) || 'Otra constancia')}
+            detalle={rotulo !== null ? [recibido(c), c.nombre].filter(Boolean).join(' · ')
+              // La fila ya se llama por su canal: basta la fecha (el medio no se repite).
+              : varias && nombreDeMedio(c.medio) ? recibido({ ...c, medio: '' }) || 'Constancia subida'
+                : recibido(c) || (compacto ? undefined : 'Cargo de recepción')}
+            extra={primera ? mas : undefined}
+            alDescargar={() => descargar(c, c.nombre)}
+            alEliminar={() => void eliminar(c, rotulo ? `la constancia de «${rotulo}»` : 'la constancia de entrega')}
+          />,
+        )
+      }
+      // Salió por esa vía y aún no tiene su constancia: enviado (falta) o confirmado por el destinatario (ya vale; la
+      // captura es opcional).
+      if (!canal.cargos.length && canal.envio) {
+        const e = canal.envio
+        const primera = filas.length === 0
+        const confirmado = canal.estado === 'confirmado'
+        const nota = confirmado ? (e.confirmado_por ? `Lo marcó ${e.confirmado_por}` : undefined) : 'Sin constancia todavía'
+        filas.push(
+          <FilaArchivo
+            key={`envio-${e.id}`}
+            hecho={confirmado}
+            icono={confirmado ? undefined : <MarkEmailReadOutlinedIcon fontSize="small" sx={{ color: 'text.disabled' }} />}
+            nombre={rotulo !== null && primera ? rotulo : rotulo !== null ? tenue(textoDeEnvio(e)) : textoDeEnvio(e)}
+            detalle={rotulo !== null && primera ? [textoDeEnvio(e), nota].filter(Boolean).join(' · ') : nota}
+            extra={firmado ? <>{subir('recepcion', dest, 'Subir constancia', canal.medio || undefined)}{primera ? mas : null}</> : undefined}
+          />,
+        )
+      }
+    }
+    return filas
+  }
 
   const bloqueFirmado = (
     <Box>
@@ -369,24 +433,11 @@ export default function GestionEntrega({
     </Box>
   )
 
+  const filasDelUnico = multiple ? [] : filasDe('', null)
   const bloqueRecepcion = !multiple ? (
-    // Un solo destinatario: una constancia.
-    !recepciones[0] && confirmados[0] ? (
-      // Confirmado por WhatsApp, correo o en persona, sin captura (opcional): ya cuenta como constancia.
-      <FilaArchivo
-        hecho
-        nombre={confirmadoTexto(confirmados[0])}
-        detalle={confirmados[0].confirmado_por ? `Lo marcó ${confirmados[0].confirmado_por}` : undefined}
-        extra={firmado ? subir('recepcion', '', 'Subir captura') : undefined}
-      />
-    ) : recepciones[0] ? (
-      <FilaArchivo
-        hecho
-        nombre={recepciones[0].nombre}
-        detalle={recibido(recepciones[0]) || (compacto ? undefined : 'Cargo de recepción')}
-        alDescargar={() => descargar(recepciones[0], recepciones[0].nombre)}
-        alEliminar={() => void eliminar(recepciones[0], 'la constancia de entrega')}
-      />
+    // Un solo destinatario: sus canales (casi siempre uno), o el botón para subir el primero.
+    filasDelUnico.length ? (
+      <>{filasDelUnico}</>
     ) : compacto ? (
       <>
         {subir('recepcion', '', 'Subir cargo de recepción')}
@@ -414,20 +465,9 @@ export default function GestionEntrega({
         </Button>
       </Box>
       {destinatarios.map((dest) => {
-        const c = recepciones.find((r) => r.etiqueta === dest)
-        const conf = confirmados.find((e) => e.clave === dest)
-        if (!c && conf) return (
-          <FilaArchivo key={dest} hecho nombre={dest} detalle={confirmadoTexto(conf)} extra={subir('recepcion', dest, 'Subir captura')} />
-        )
-        return c ? (
-          <FilaArchivo
-            key={dest}
-            hecho
-            nombre={dest}
-            detalle={[recibido(c), c.nombre].filter(Boolean).join(' · ')}
-            alDescargar={() => descargar(c, c.nombre)}
-            alEliminar={() => void eliminar(c, `la constancia de «${dest}»`)}
-          />
+        const filas = filasDe(dest, dest)
+        return filas.length ? (
+          <Box key={dest}>{filas}</Box>
         ) : (
           <FilaArchivo
             key={dest}
@@ -502,6 +542,7 @@ export default function GestionEntrega({
       subiendo={ocupado !== ''}
       alSubir={(d) => cargo && void subirElegido(d.copia ? 'recepcion_copia' : 'recepcion', d.etiqueta, cargo.archivo, d)}
       alCancelar={() => setCargo(null)}
+      medioInicial={cargo?.medio}
     />
   )
 

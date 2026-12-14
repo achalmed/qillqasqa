@@ -19,6 +19,10 @@
  *   · `RutaPasos`   — el indicador de progreso lineal (estilo Carbon de IBM):
  *                     círculos unidos por una línea fina, etiqueta debajo, y
  *                     una sola frase de orientación: «Siguiente: …».
+ *   · `LineaPasos`  — la misma ruta en UNA línea, arriba de la ficha del
+ *                     documento (2026-12-13): los mismos círculos con el
+ *                     nombre al costado; en un panel angosto, puntos y solo
+ *                     el nombre del paso de ahora.
  *
  * Todo lo que sea número de paso en la pantalla pasa por aquí. Si algo se ve
  * distinto en dos sitios, el error está en el sitio, no en este archivo.
@@ -30,7 +34,8 @@ import Typography from '@mui/material/Typography'
 import CheckIcon from '@mui/icons-material/Check'
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward'
 import type { Etapa } from '../flujo'
-import { PALETA } from '@qillqa/tiqsi'
+import { CURVA, DURA, PALETA, entrada } from '@qillqa/tiqsi'
+import { ayudaDePaso, nombreCorto, type DatosPaso } from '../lineaPasos'
 
 // Paleta de los pasos: un gris neutro para lo pendiente y el color de la casa
 // para lo actual y lo hecho. Nada más.
@@ -235,6 +240,126 @@ export function RutaPasos({
             </Typography>
           )}
         </Stack>
+      )}
+    </Box>
+  )
+}
+
+// Bajo este ancho de SU contenedor (no de la ventana: la ficha también vive en un panel de la vista dividida) la línea
+// se reduce a puntos y solo nombra el paso de ahora.
+const angostaBajo = (px: number) => `@container (max-width: ${px - 0.05}px)`
+const QUIETO = '@media (prefers-reduced-motion: reduce)'
+
+/**
+ * LA LÍNEA DE PASOS de la ficha (Edison 2026-12-13): de un vistazo, por dónde va el documento. Una sola línea con los
+ * pasos reales (`tramite.etapas`): lo hecho con su marca, el de ahora en tinta, lo que falta tenue; «observado» no es un
+ * paso más sino el estado del paso donde ocurrió. Solo informa: `alPulsar` enlaza un paso con algo que la ficha YA tiene
+ * (ir a su sección), nunca crea una acción nueva. El tramo recorrido se alarga con una transición cuando el estado cambia.
+ */
+export function LineaPasos({
+  etapas,
+  datos,
+  alPulsar,
+  nombre = nombreCorto,
+  ayuda: ayudaDe,
+  etiqueta = 'Pasos del documento',
+  angosta = 760,
+}: {
+  etapas: Etapa[]
+  datos?: DatosPaso
+  /** Otra línea con los mismos pasos (las etapas de un proyecto de ley): su nombre corto, su `title` y su rótulo. */
+  nombre?: (e: Etapa) => string
+  ayuda?: (e: Etapa) => string
+  etiqueta?: string
+  /** Bajo qué ancho de su contenedor se reduce a puntos: una línea con más pasos necesita más sitio. */
+  angosta?: number
+  /** Lo que hace tocar un paso, si la ficha ya tiene a dónde llevar; sin eso, el paso es solo un rótulo. */
+  alPulsar?: (e: Etapa) => (() => void) | undefined
+}) {
+  const completo = etapas.length > 0 && etapas.every((e) => e.hecho || e.opcional)
+  const ANGOSTA = angostaBajo(angosta)
+  // En la línea angosta cabe UN nombre: el del paso observado si lo hay (es lo que hay que atender); si no, el de ahora.
+  const nombrada = etapas.find((e) => e.estado === 'observado') ?? etapas.find((e) => e.actual)
+  return (
+    <Box
+      role="list"
+      aria-label={etiqueta}
+      sx={{ containerType: 'inline-size', display: 'flex', alignItems: 'center', minHeight: 28, minWidth: 0, ...entrada(0) }}
+    >
+      {etapas.map((e, i) => {
+        const siguiente = etapas[i + 1]
+        const recorrida = e.hecho || (Boolean(e.opcional) && Boolean(siguiente?.hecho || siguiente?.actual))
+        const observado = e.estado === 'observado'
+        const destacado = e.actual || observado
+        const accion = alPulsar?.(e)
+        const ayuda = ayudaDe ? ayudaDe(e) : ayudaDePaso(e, datos)
+        return (
+          <Box key={e.clave} role="listitem" sx={{ display: 'flex', alignItems: 'center', flex: i < etapas.length - 1 ? '1 1 auto' : '0 0 auto', minWidth: 0, [ANGOSTA]: { flex: i < etapas.length - 1 ? (e === nombrada ? '1 1 auto' : '1 0 auto') : '0 0 auto' } }}>
+            <Box
+              component={accion ? 'button' : 'span'}
+              type={accion ? 'button' : undefined}
+              onClick={accion}
+              title={ayuda}
+              aria-label={ayuda}
+              aria-current={e.actual ? 'step' : undefined}
+              sx={{
+                all: 'unset',
+                boxSizing: 'border-box',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 0.75,
+                minHeight: 24,
+                flex: '0 0 auto',
+                borderRadius: 12,
+                cursor: accion ? 'pointer' : 'default',
+                fontSize: 13,
+                lineHeight: 1,
+                whiteSpace: 'nowrap',
+                color: destacado ? 'text.primary' : e.hecho ? 'text.secondary' : GRIS_TEXTO,
+                fontWeight: destacado ? 600 : 400,
+                transition: `color ${DURA.paso}ms`,
+                '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
+                ...(accion ? { '&:hover .linea-nombre': { textDecoration: 'underline', textUnderlineOffset: '3px' } } : {}),
+                // El punto de lo que no toca ahora: en la línea angosta reemplaza al círculo numerado.
+                '& .linea-punto': {
+                  display: 'none', width: 8, height: 8, borderRadius: '50%', boxSizing: 'border-box',
+                  border: '1.5px solid', borderColor: e.hecho ? 'primary.main' : GRIS,
+                  bgcolor: e.hecho ? 'primary.main' : 'transparent', opacity: e.hecho ? 0.55 : 1,
+                  borderStyle: e.opcional && !e.hecho ? 'dashed' : 'solid',
+                },
+                [ANGOSTA]: e === nombrada
+                  ? { flex: '0 1 auto', minWidth: 0, '& .linea-nombre': { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }
+                  : destacado
+                    ? { '& .linea-nombre': { display: 'none' } }
+                    : { minWidth: 16, '& .linea-numero, & .linea-nombre': { display: 'none' }, '& .linea-punto': { display: 'block' } },
+                [QUIETO]: { transition: 'none' },
+              }}
+            >
+              <Box component="span" className="linea-numero" sx={{ display: 'inline-flex' }}><NumeroPaso paso={e} /></Box>
+              <Box component="span" className="linea-punto" />
+              <Box component="span" className="linea-nombre">
+                {nombre(e)}
+                {observado && <Box component="span" sx={{ color: AMBAR }}> · observado</Box>}
+              </Box>
+            </Box>
+            {i < etapas.length - 1 && (
+              <Box aria-hidden sx={{ flex: '1 1 0', minWidth: 8, height: '1px', mx: 0.75, bgcolor: GRIS_LINEA, position: 'relative', [ANGOSTA]: { mx: 0.25 } }}>
+                <Box sx={{
+                  position: 'absolute', inset: 0, bgcolor: 'primary.main', opacity: 0.55, transformOrigin: 'left center',
+                  transform: recorrida ? 'scaleX(1)' : 'scaleX(0)', transition: `transform ${DURA.entrada}ms ${CURVA}`,
+                  [QUIETO]: { transition: 'none' },
+                }} />
+              </Box>
+            )}
+          </Box>
+        )
+      })}
+      {/* Sin paso pendiente no hay nombre que mostrar en la línea angosta: se dice que terminó. */}
+      {completo && (
+        <Box component="span" sx={{ display: 'none', ml: 1, fontSize: 13, fontWeight: 600, color: 'text.primary', whiteSpace: 'nowrap', [ANGOSTA]: { display: 'inline' } }}>
+          Completo
+        </Box>
       )}
     </Box>
   )

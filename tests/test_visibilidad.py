@@ -51,3 +51,20 @@ def test_solo_su_autor_lo_vuelve_privado_y_solo_en_borrador_sin_numero():
 
 def test_lo_publico_para_otros_modulos():
     assert vis.es_publico(_doc()) and not vis.es_publico(_doc(privado=True)) and not vis.es_publico(_doc(oculto=True))
+
+
+def test_privado_compartido_con_algunos():
+    """2026-12-11: el autor suma personas; para ellas el borrador se ve y nada más cambia."""
+    TERCERA = SimpleNamespace(id=9, rol="asesor")
+    d = _doc(privado=True, privado_con=[8, 8, 7, "x", True])
+    assert vis.compartido_con(d) == [8]  # sin repetir, sin el autor, solo ids
+    assert vis.visible_para(d, OTRA) and vis.lo_ve(d, OTRA)
+    assert not vis.visible_para(d, TERCERA)
+    assert not vis.visible_para(d, ADMIN)
+    # Solo el autor elige con quién, y un invitado no puede mostrarlo a todos por serlo.
+    assert vis.puede_compartir(d, AUTORA) and not vis.puede_compartir(d, OTRA)
+    assert not vis.es_suyo(d, OTRA)
+    # Sigue sin ser público para los demás módulos, y con número lo ven todos.
+    assert not vis.es_publico(d)
+    assert vis.visible_para(_doc(privado=True, privado_con=[8], numero=4, estado="APROBADO"), TERCERA)
+    assert vis.compartido_con(_doc()) == []

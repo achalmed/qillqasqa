@@ -69,7 +69,9 @@ import { EVENTO_RELACIONES } from './RelacionesDocumento'
 import type { ArchivoVisor } from '@qillqa/tiqsi'
 import { pdfEnLinea } from '@qillqa/tiqsi/estilo'
 import { apiPdf, avisoSiCorresponde } from './qillqasqa/apoyo'
-import { BotonAgendaDocumento, VisorAvanzado } from './qillqasqa/piezas'
+import { BotonAgendaDocumento, VisorAvanzado, VisorIncrustado, hayVisorIncrustado } from './qillqasqa/piezas'
+import SelloEstado from './SelloEstado'
+import type { Sello } from '../lineaPasos'
 import type { CargosDeCopias } from './GestionEntrega'
 
 export interface AdjVista {
@@ -158,9 +160,11 @@ const VisorDocumento = forwardRef<
     alCargarManual?: (nombre: string, archivo: File) => Promise<RespuestaVigencia | void>
     /** Referencias escritas en el formulario (una por línea). */
     referencias?: string[]
+    /** El sello de estado sobre el documento (componentes/SelloEstado.tsx); sin él, nada. */
+    sello?: Sello | null
   }
 >(function VisorDocumento(
-  { documentoId, urlPrincipal, titulo = 'Vista previa', placeholder, alAvisar, manuales = [], alCargarManual, referencias = [] },
+  { documentoId, urlPrincipal, titulo = 'Vista previa', placeholder, alAvisar, manuales = [], alCargarManual, referencias = [], sello = null },
   ref,
 ) {
   const [archivos, setArchivos] = useState<AdjVista[]>([])
@@ -470,6 +474,10 @@ const VisorDocumento = forwardRef<
     <Box sx={{ flex: 1, minHeight: { xs: 280, md: 0 }, display: 'flex', flexDirection: 'column', bgcolor: PALETA.superficieTenue, borderRadius: 2 }}>{hijo}</Box>
   )
   let contenido: ReactNode
+  // Lo que se ve dentro de la ficha con el visor de una sola barra (2026-12-11, Edison: «fusionemos en una sola barra
+  // horizontal todas las funcionalidades de PDF»): un PDF o una imagen, en la computadora y con el anfitrión. Vacío, lo de
+  // antes: el lector del navegador (sola) o «Abrir PDF» (el celular).
+  let incrustar = ''
   if (vista.startsWith('vacio:')) {
     const p = vista.slice(6)
     contenido = marco(
@@ -568,7 +576,8 @@ const VisorDocumento = forwardRef<
     )
   } else {
     const url = vista === 'doc' ? urlPrincipal : urlVista
-    contenido = url && esImagen ? (
+    if (url && hayVisorIncrustado() && pdfEnLinea()) incrustar = url
+    contenido = incrustar ? null : url && esImagen ? (
       <Box sx={{ flex: 1, overflow: 'auto', borderRadius: 1, bgcolor: PALETA.superficieMedia, display: 'flex', justifyContent: 'center', alignItems: 'flex-start', p: 1 }}>
         <Box component="img" src={url} alt={activo?.nombre ?? ''} onDoubleClick={() => setCompleto(true)} title="Doble clic: visor completo" sx={{ maxWidth: '100%', height: 'auto', cursor: 'zoom-in' }} />
       </Box>
@@ -615,6 +624,8 @@ const VisorDocumento = forwardRef<
         ? urlPrincipal
         : urlVista
       : ''
+  // El sello solo acompaña al documento mismo y con algo a la vista (no a un adjunto, un cargo ni una ficha vacía).
+  const selloVisible = Boolean(sello) && pestanaVisible === 'documento' && Boolean(urlMostrada)
   // Todos los archivos del documento para la lista del visor completo (como Outlook): las mismas
   // fichas de las pestañas, sin las que aún no tienen archivo (2026-10-08).
   const rutaDe = (v: string): string | null => {
@@ -647,6 +658,22 @@ const VisorDocumento = forwardRef<
     }),
   )
   const nombreVisor = nombreActual() || (vista === 'doc' && titulo !== 'Vista previa' ? titulo : actual?.rotulo) || 'Documento'
+  // Copiar como imagen y Tareas y Agenda (2026-10-06: un encargo nacido del documento queda vinculado a él). Van en la barra
+  // del visor; sin visor (una ficha vacía, el celular), junto a las pestañas.
+  const accionesDelModulo = (
+    <>
+      {puedeDescargar && !noVisualizable && !vista.startsWith('e:') && (
+        <BotonCopiar
+          documentoId={vista.startsWith('d:') ? vista.slice(2) : documentoId}
+          archivo={vista === 'exp' ? 'expediente' : archivoId !== null ? String(archivoId) : 'documento'}
+          esImagen={esImagen}
+          que={(actual?.rotulo ?? 'el documento').toLowerCase()}
+          alAvisar={alAvisar}
+        />
+      )}
+      <BotonAgendaDocumento documentoId={documentoId} texto={titulo !== 'Vista previa' ? titulo : 'este documento'} recarga={urlPrincipal} alAvisar={alAvisar} />
+    </>
+  )
 
   return (
     <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -671,25 +698,15 @@ const VisorDocumento = forwardRef<
             title={exp.existe ? `Expediente: ${resumenExpediente(exp)}` : 'Documento + adjuntos en un solo PDF (aún no armado)'}
           />
         </Tabs>
-        {puedeDescargar && !noVisualizable && !vista.startsWith('e:') && (
-          <BotonCopiar
-            documentoId={vista.startsWith('d:') ? vista.slice(2) : documentoId}
-            archivo={vista === 'exp' ? 'expediente' : archivoId !== null ? String(archivoId) : 'documento'}
-            esImagen={esImagen}
-            que={(actual?.rotulo ?? 'el documento').toLowerCase()}
-            alAvisar={alAvisar}
-          />
-        )}
-        {/* Tareas y Agenda (2026-10-06): un encargo nacido del documento queda vinculado a él. */}
-        <BotonAgendaDocumento documentoId={documentoId} texto={titulo !== 'Vista previa' ? titulo : 'este documento'} recarga={urlPrincipal} alAvisar={alAvisar} />
-        {urlMostrada && (
+        {!incrustar && accionesDelModulo}
+        {!incrustar && urlMostrada && (
           <Tooltip title="Abrir en el visor completo">
             <IconButton size="small" onClick={() => setCompleto(true)} aria-label="Abrir en el visor completo">
               <OpenInFullIcon fontSize="small" />
             </IconButton>
           </Tooltip>
         )}
-        {puedeDescargar && (
+        {!incrustar && puedeDescargar && (
           <Tooltip title={`Descargar: ${actual?.rotulo ?? 'documento'}`}>
             <IconButton size="small" onClick={() => void descargarActual()} aria-label="Descargar lo que se muestra">
               <DownloadIcon fontSize="small" />
@@ -698,7 +715,7 @@ const VisorDocumento = forwardRef<
         )}
       </Box>
 
-      {(fichas.length > 1 || (fichas.length === 1 && pestanaVisible !== 'documento') || (vista === 'exp' && exp.existe) || (pestanaVisible === 'respuesta' && fichas.length > 0)) && (
+      {(fichas.length > 1 || (fichas.length === 1 && pestanaVisible !== 'documento') || (vista === 'exp' && exp.existe) || (pestanaVisible === 'respuesta' && fichas.length > 0) || selloVisible) && (
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, mb: 0.75 }}>
           {fichas.map((p, i) => (
             <Chip
@@ -736,6 +753,8 @@ const VisorDocumento = forwardRef<
                   aquí: ambos están en el panel «Expediente»; queda el chip. */}
             </>
           )}
+          {/* El sello de estado, en la esquina del visor y fuera de la hoja: no tapa el PDF ni sus controles (2026-12-13). */}
+          {selloVisible && sello && <SelloEstado sello={sello} />}
         </Box>
       )}
       {pestanaVisible === 'respuesta' && control && control.destinatarios.length > 1 && (() => {
@@ -747,7 +766,12 @@ const VisorDocumento = forwardRef<
           </Typography>
         )
       })()}
-      {contenido}
+      {incrustar ? (
+        <VisorIncrustado url={incrustar} nombre={nombreVisor} clave={vista} acciones={accionesDelModulo}
+          alDescargar={() => void descargarActual()} alAmpliar={() => setCompleto(true)}
+          // En pantallas angostas la página se desplaza entera (no hay alto fijo que reparta flex): el visor necesita alto propio.
+          sx={{ minHeight: { xs: '75dvh', md: 0 } }} />
+      ) : contenido}
       <DialogoSubirRespuesta
         documentoId={documentoId}
         abierto={subirRespuesta}

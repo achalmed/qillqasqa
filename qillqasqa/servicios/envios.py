@@ -146,7 +146,7 @@ def copias_como_destinos(campos: dict | None) -> list:
     from qillqasqa.servicios import copias as svc_copias
 
     salida = []
-    for c in svc_copias.con_cargo(str((campos or {}).get("con_copia") or "")):
+    for c in svc_copias.con_cargo(svc_copias.del_documento(campos)):
         nombre = c["nombre"] if c["nombre"] and not svc_matriz.parece_organizacion(c["nombre"]) else ""
         cargo = c["cargo"] if nombre else (c["cargo"] or c["nombre"])
         institucion = cargo if nombre else (c["nombre"] or c["cargo"])
@@ -205,6 +205,9 @@ async def destinos(sesion: AsyncSession, doc: Documento, usuario: Usuario) -> li
             "whatsapp": whatsapp, "correos": correos,
             "mesa_partes": bool(dd.get("mesa_partes")),
             "canal": (inst or {}).get("recepcion_canal") or "",
+            # Su ficha de institución en el Directorio (para buscar lo enviado antes a esa entidad).
+            "institucion_ficha": ({"id": inst["id"], "nombre": inst.get("nombre") or "", "siglas": inst.get("siglas") or ""}
+                                  if inst and inst.get("id") else None),
         })
     return salida
 
@@ -238,6 +241,15 @@ async def preparacion(sesion: AsyncSession, doc: Documento, usuario: Usuario) ->
     formas = firmas(cuenta) if cuenta else []
     firma = msj.firma_de(formas, prefs["firma"])
     lista = await destinos(sesion, doc, usuario)
+    # La vía que ya se usó con cada destinatario, y si por ella respondió (2026-12-13): la ventana la propone primero.
+    from qillqasqa.servicios import documentos_contrato
+
+    for d in lista:
+        persona = d["personas"][0] if len(d["personas"]) == 1 else None
+        try:
+            d["previa"] = await documentos_contrato.via_previa(persona=persona, institucion=d.get("institucion_ficha"), excepto=doc.id)
+        except Exception:  # noqa: BLE001 — sin ese dato la ventana propone como antes
+            d["previa"] = None
     campos = doc.campos or {}
     asunto = asunto_de(doc.tipo, campos) or ""
     propuesto = msj.proposito(texto_plano(doc.cuerpo), asunto)

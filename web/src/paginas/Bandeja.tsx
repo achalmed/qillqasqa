@@ -19,7 +19,6 @@ import { abreVisorRapido } from '../visorRapido'
 import { pulsacionLarga, SX_SIN_SELECCION } from '../pulsacionLarga'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import Typography from '@mui/material/Typography'
-import ButtonBase from '@mui/material/ButtonBase'
 import PersonOutlineIcon from '@mui/icons-material/PersonOutline'
 import Container from '@mui/material/Container'
 import Button from '@mui/material/Button'
@@ -65,6 +64,7 @@ import AttachFileIcon from '@mui/icons-material/AttachFile'
 import MoreVertIcon from '@mui/icons-material/MoreVert'
 import TuneIcon from '@mui/icons-material/Tune'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
+import VerticalSplitOutlinedIcon from '@mui/icons-material/VerticalSplitOutlined'
 import EditNoteIcon from '@mui/icons-material/EditNote'
 import SwapHorizIcon from '@mui/icons-material/SwapHoriz'
 import AssignmentTurnedInIcon from '@mui/icons-material/AssignmentTurnedIn'
@@ -88,7 +88,8 @@ import BarraSinConexion from '../componentes/BarraSinConexion'
 import BotonPaso from '../componentes/BotonPaso'
 import type { Etapa } from '../flujo'
 import PanelSeguimiento, { ChipTramite, faltaTramite, type Tramite, type MiembroEquipo } from '../componentes/PanelSeguimiento'
-import { PALETA, api, esSinServidor, subirArchivo, descargarArchivo, avisar, confirmar, Marco, ElegirEntrada, TablaDesplazable } from '@qillqa/tiqsi'
+import { PALETA, api, esSinServidor, subirArchivo, descargarArchivo, avisar, confirmar, servicio, Marco, ElegirEntrada, TablaDesplazable,
+  FICHA, FilaTeselas, FranjaTitulo, LineaContexto, Tesela, VacioFicha, entrada, filaVelo, parteDe } from '@qillqa/tiqsi'
 import { EstadoDocumento } from '../componentes/EstadoDocumento'
 import { BotonActualizar, MarcaCopiaTelegram } from '@qillqa/tiqsi/estilo'
 import type { CopiaTelegram } from '@qillqa/tiqsi/copias-telegram'
@@ -105,7 +106,12 @@ import DialogoCargo, { type DatosCargo } from '../componentes/DialogoCargo'
 import DialogoRevision from '../componentes/DialogoRevision'
 import DialogoDuplicar from '../componentes/DialogoDuplicar'
 import { alCambiarDocumentos, avisarCambioDocumentos } from '../canalDocumentos'
+import QuienLoVe, { pedirEquipo } from '../componentes/QuienLoVe'
+import GroupAddOutlinedIcon from '@mui/icons-material/GroupAddOutlined'
+import { detalleQuienLoVe, rotuloQuienLoVe } from '../quienLoVe'
+import { miId } from '../sesion.ts'
 import { esMio } from '../encargo'
+import { destinatariosConConstancia } from '../canalesEntrega'
 import { avisoFaltan, enumerar } from '../minimos'
 import { FiltroEtiquetas, MarcasEtiquetas } from '../componentes/Etiquetas'
 import { autosDisponibles, pasaEtiquetas, type ElegidaFiltro, type EtiquetaAuto } from '../etiquetas'
@@ -119,6 +125,11 @@ interface Recepcion {
   id: number
   etiqueta: string
 }
+
+/** Cuántos destinatarios tienen ya algún cargo. No cuántos cargos hay: el mismo destinatario puede tener el de la mesa
+ *  de partes, el del correo y el de WhatsApp (2026-12-11, `canalesEntrega.ts`). */
+const conCargo = (doc: { destinatarios: string[]; recepciones: Recepcion[] }) =>
+  destinatariosConConstancia(doc.destinatarios, doc.recepciones.map((r) => ({ ...r, nombre: '' })), [])
 
 type Pieza = 'pdf' | 'firmado' | 'cargos' | 'expediente'
 const textoPiezas = (p: Set<Pieza>) =>
@@ -164,6 +175,8 @@ interface ResumenDocumento {
   oculto: boolean
   /** Borrador que solo ven su autor y su responsable (2026-10-29, servicios/visibilidad.py). */
   privado?: boolean
+  /** Con quién lo comparte su autor mientras es privado (2026-12-11): ids de cuentas. */
+  privado_con?: number[]
   /** Sus etiquetas, ids del catálogo (2026-10-29). */
   etiquetas?: number[]
   /** Las automáticas (destinatario, siglas, provincia, actividad), con `apagada` si se apagaron. */
@@ -380,67 +393,86 @@ const ETAPAS_BANDEJA: { estado: string; texto: string; ayuda: string }[] = [
 ]
 
 /**
- * La bandeja por etapas, como PESTAÑAS (Edison 2026-10-01: «hay mucha
- * duplicidad y esas cajas no van»): Todos y cada etapa con su número, en una
- * línea; la elegida subrayada. «A mi cargo» a la derecha, como interruptor.
- * Sustituye al desplegable «Estado» de la barra (los estados poco comunes,
+ * La bandeja por etapas (Edison 2026-10-01: «hay mucha duplicidad»): Todos y cada etapa con su número, en una
+ * línea, y «A mi cargo» con su menú. Fueron pestañas hasta el 2026-12-13; hoy son las teselas del mosaico, con las
+ * mismas cuentas y los mismos manejadores. Sustituye al desplegable «Estado» de la barra (los estados poco comunes,
  * como Archivado, siguen en «Más filtros»).
  */
-function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
+/** Lo que «A mi cargo» deja ver (2026-12-11): todo lo mío, o solo lo que me toca revisar o firmar. */
+type Enfoque = 'todo' | 'revisar' | 'firmar'
+const ESTADO_ENFOQUE: Record<Exclude<Enfoque, 'todo'>, string> = { revisar: 'EN_REVISION', firmar: 'APROBADO' }
+
+function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios, alEnfocar, alPartir }: {
   documentos: ResumenDocumento[]; estado: string; soloMios: boolean; alElegir: (estado: string) => void; alMios: () => void
+  /** Solo lo mío, y de eso lo que toca revisar o firmar: sale de la lista al avanzar. */
+  alEnfocar: (e: Enfoque) => void
+  /** Partir la pantalla: Tareas a un lado y, al otro, esta bandeja con lo que toca. Sin él, no se ofrece. */
+  alPartir?: (e: Enfoque) => void
 }) {
   const visibles = documentos.filter((d) => !d.oculto)
-  const n = (e: string) => visibles.filter((d) => d.estado === e).length
-  const mios = visibles.filter(esMio).length
-  const pestanas = [
-    { clave: 'TODOS', texto: 'Todos', ayuda: 'Todos los documentos', cuenta: visibles.length, color: '' },
-    ...ETAPAS_BANDEJA.map((e) => ({ clave: e.estado, texto: e.texto, ayuda: e.ayuda, cuenta: n(e.estado), color: COLOR_ESTADO[e.estado] ?? PALETA.borrador })),
+  const losMios = visibles.filter(esMio)
+  // Con «A mi cargo» puesto, las etapas cuentan lo mío: la cifra de una tesela es la de las filas que deja su filtro.
+  const base = soloMios ? losMios : visibles
+  const n = (e: string) => base.filter((d) => d.estado === e).length
+  const mios = losMios.length
+  const porRevisar = losMios.filter((d) => d.estado === 'EN_REVISION').length
+  const porFirmar = losMios.filter((d) => d.estado === 'APROBADO').length
+  const [ancla, setAncla] = useState<HTMLElement | null>(null)
+  const enfoque: Enfoque | null = !soloMios ? null : estado === 'EN_REVISION' ? 'revisar' : estado === 'APROBADO' ? 'firmar' : 'todo'
+  // Lo que toca, a la vista en el botón: no hay que abrirlo para saber si le encargaron algo.
+  const toca = [porRevisar ? `${porRevisar} por revisar` : '', porFirmar ? `${porFirmar} por firmar` : ''].filter(Boolean).join(', ')
+  const OPCIONES: { clave: Enfoque; texto: string; cuenta: number; ayuda: string }[] = [
+    { clave: 'todo', texto: 'Todo lo que está a mi cargo', cuenta: mios, ayuda: 'Lo que le encargaron y lo que procesó' },
+    { clave: 'revisar', texto: 'Por revisar', cuenta: porRevisar, ayuda: 'Salen de la lista al aprobarlos u observarlos' },
+    { clave: 'firmar', texto: 'Por firmar', cuenta: porFirmar, ayuda: 'Salen de la lista al subir el firmado' },
   ]
-  const fuera = estado !== 'TODOS' && !pestanas.some((p) => p.clave === estado)
+  const total = base.length
+  const fuera = estado !== 'TODOS' && !ETAPAS_BANDEJA.some((e) => e.estado === estado)
+  // El menú de «A mi cargo» se ancla a su tesela.
+  const refMios = useRef<HTMLDivElement>(null)
   return (
-    <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 1, mb: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}>
-      <Box role="tablist" aria-label="Etapas del documento" sx={{ flex: 1, minWidth: 0, display: 'flex', overflowX: 'auto', '&::-webkit-scrollbar': { display: 'none' } }}>
-        {pestanas.map((p) => {
-          const activa = estado === p.clave
+    <>
+      {/* El resumen por etapa en TESELAS que filtran (mosaico, 2026-12-13): las mismas cuentas y los mismos manejadores de
+          las pestañas de antes. La que manda, en tinta, es lo que está a cargo de quien mira (con lo que le toca revisar
+          o firmar); la del filtro puesto lleva el anillo, y «Todos» lo quita. En el celular se deslizan de lado. */}
+      <FilaTeselas etiqueta="Etapas del documento" sx={{ mb: { xs: 1.25, md: 1.5 } }}>
+        {/* El doble de ancha: lo que le toca cabe en su línea y, en el celular, la tinta ocupa casi todo el ancho. */}
+        <Box ref={refMios} sx={{ display: 'grid', minWidth: 0, gridColumn: 'span 2' }}>
+          <Tesela tinta activa={soloMios} etiqueta="A mi cargo" icono={<PersonOutlineIcon />} n={mios} nota={toca || undefined} orden={0}
+            titulo={toca ? `Le toca: ${toca}. Pulse para ver solo eso` : 'Los que le encargaron y, sin encargo, los que usted procesó'}
+            alPulsar={() => setAncla(refMios.current)} />
+        </Box>
+        <Tesela etiqueta="Todos" n={total} titulo={soloMios ? 'Todo lo que está a su cargo, en cualquier etapa' : 'Todos los documentos'} orden={1} alPulsar={() => alElegir('TODOS')} />
+        {ETAPAS_BANDEJA.map((e, i) => {
+          const cuenta = n(e.estado)
           return (
-            <Tooltip key={p.clave} title={p.ayuda} enterDelay={600}>
-              <ButtonBase
-                role="tab"
-                aria-selected={activa}
-                onClick={() => alElegir(p.clave)}
-                sx={{
-                  flexShrink: 0, gap: 0.75, px: { xs: 1.25, sm: 1.75 }, py: 1.1, fontSize: 14, fontWeight: activa ? 700 : 400,
-                  color: activa ? 'primary.main' : 'text.secondary',
-                  boxShadow: activa ? 'inset 0 -2px 0 currentColor' : 'none',
-                  '&:hover': { color: 'primary.main' },
-                }}
-              >
-                {p.color && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: p.color, opacity: p.cuenta ? 1 : 0.4 }} />}
-                {p.texto}
-                <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 22, px: 0.75, py: 0.1, borderRadius: 5, textAlign: 'center', fontVariantNumeric: 'tabular-nums', bgcolor: activa ? PALETA.guindaSuave : PALETA.superficieMedia, color: activa ? 'primary.main' : p.cuenta ? 'text.secondary' : PALETA.textoTenue }}>
-                  {p.cuenta}
-                </Box>
-              </ButtonBase>
-            </Tooltip>
+            <Tesela key={e.estado} etiqueta={e.texto} n={cuenta} titulo={e.ayuda} orden={i + 2} activa={estado === e.estado}
+              // El punto de color de la etapa, el mismo de las pestañas (tenue si no hay ninguno).
+              icono={<Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: COLOR_ESTADO[e.estado] ?? PALETA.borrador, opacity: cuenta ? 1 : 0.4 }} />}
+              alerta={e.estado === 'OBSERVADO' && cuenta > 0} parte={parteDe(cuenta, total)} alPulsar={() => alElegir(e.estado)} />
           )
         })}
-        {fuera && (
-          <Box sx={{ flexShrink: 0, px: 1.75, py: 1.1, fontSize: 14, fontWeight: 700, color: 'primary.main', boxShadow: 'inset 0 -2px 0 currentColor' }}>
-            {ETIQUETA_ESTADO[estado] ?? estado}
-          </Box>
+        {/* Un estado poco común elegido en «Más filtros» (Archivado…): su tesela, con el anillo; un toque lo quita. */}
+        {fuera && <Tesela etiqueta={ETIQUETA_ESTADO[estado] ?? estado} n={n(estado)} activa
+          icono={<Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: COLOR_ESTADO[estado] ?? PALETA.borrador }} />} titulo="Quitar este filtro" parte={parteDe(n(estado), total)} alPulsar={() => alElegir(estado)} />}
+      </FilaTeselas>
+      <Menu anchorEl={ancla} open={Boolean(ancla)} onClose={() => setAncla(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }} transformOrigin={{ vertical: 'top', horizontal: 'left' }} slotProps={{ paper: { sx: { mt: 0.75 } } }}>
+        {OPCIONES.map((o) => (
+          <MenuItem key={o.clave} selected={enfoque === o.clave} onClick={() => { setAncla(null); alEnfocar(o.clave) }}>
+            <ListItemText primary={o.texto} secondary={o.ayuda} />
+            <Box component="span" sx={{ ml: 2, fontSize: 13, fontWeight: 600, color: o.cuenta ? 'text.primary' : 'text.disabled', fontVariantNumeric: 'tabular-nums' }}>{o.cuenta}</Box>
+          </MenuItem>
+        ))}
+        {soloMios && <MenuItem onClick={() => { setAncla(null); alMios() }}><ListItemText primary="Ver todos los documentos" /></MenuItem>}
+        {alPartir && <Divider />}
+        {alPartir && (
+          <MenuItem onClick={() => { setAncla(null); alPartir(porFirmar && !porRevisar ? 'firmar' : porRevisar && !porFirmar ? 'revisar' : enfoque ?? 'todo') }}>
+            <ListItemIcon><VerticalSplitOutlinedIcon fontSize="small" /></ListItemIcon>
+            <ListItemText primary="Trabajar enfocado" secondary="Parte la pantalla: sus tareas a un lado y, al otro, solo estos documentos" />
+          </MenuItem>
         )}
-      </Box>
-      <Tooltip title="Los que le encargaron y, sin encargo, los que usted procesó">
-        <Chip
-          icon={<PersonOutlineIcon />}
-          label={`A mi cargo · ${mios}`}
-          onClick={alMios}
-          color={soloMios ? 'primary' : 'default'}
-          variant={soloMios ? 'filled' : 'outlined'}
-          sx={{ mb: 0.75, flexShrink: 0, fontWeight: 600, bgcolor: soloMios ? undefined : 'background.paper' }}
-        />
-      </Tooltip>
-    </Box>
+      </Menu>
+    </>
   )
 }
 
@@ -449,6 +481,12 @@ function EtapasBandeja({ documentos, estado, soloMios, alElegir, alMios }: {
  * botones»). La misma bandeja, con lo que la cuenta tiene en curso (sus documentos sin número, también los vacíos;
  * `GET /api/documentos/mis-borradores`), sin las etapas ni las otras vistas, y con quién ve cada uno a la mano.
  */
+/** El buscador de la lista, ligero: una cápsula con velo y sin borde hasta que se escribe en él (mosaico, 2026-12-13). */
+const SX_BUSCADOR = {
+  '& .MuiOutlinedInput-root': { borderRadius: '999px', bgcolor: 'action.hover' },
+  '& .MuiOutlinedInput-root:not(.Mui-focused):not(:hover) .MuiOutlinedInput-notchedOutline': { borderColor: 'transparent' },
+} as const
+
 /** Los nombres del orden de la bandeja, para el botón y su menú. */
 const NOMBRE_ORDEN = { relevancia: 'Lo más parecido a lo buscado', reciente: 'Fecha de cambio', numero: 'N.° de documento', tipo: 'Tipo de documento' } as const
 
@@ -494,6 +532,9 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   // 2026-10-01: «la barra superior debe ser contextual»). Cuando la URL trae
   // estado, manda sobre el filtro guardado en la sesión.
   const [consulta, setConsulta] = useSearchParams()
+  // Otra pantalla pide buscar con la Bandeja ya abierta (un panel de la vista dividida): el filtro la sigue.
+  const qPedida = consulta.get('q')
+  useEffect(() => { if (qPedida) setFiltro(qPedida) }, [qPedida])
   const desdeMenu = Boolean((useLocation().state as { desdeMenu?: boolean } | null)?.desdeMenu)
   const paramEstado = estadoValido(consulta.get('estado'))
   const [filtroEstado, setFiltroEstado] = useState(
@@ -629,7 +670,16 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
 
   // El filtro cambiado a mano actualiza la URL («Todos» = sin parámetro).
   // «A mi cargo»: los documentos encargados a quien está en la sesión.
-  const [soloMios, setSoloMios] = useState(false)
+  // Viaja en la dirección (`?mios=1`): así la pantalla partida abre la bandeja ya con lo suyo (2026-12-11).
+  const [soloMios, setSoloMiosEstado] = useState(() => consulta.get('mios') === '1')
+  const ponerMios = (n: boolean) => { setSoloMiosEstado(n); cambiarConsulta({ mios: n ? '1' : null }) }
+  /** Solo lo mío y, de eso, lo que toca. En UN cambio de la dirección: dos seguidos se pisan (el segundo no ve al primero). */
+  const enfocar = (e: Enfoque) => {
+    const v = e === 'todo' ? 'TODOS' : ESTADO_ENFOQUE[e]
+    setSoloMiosEstado(true)
+    setFiltroEstado(v)
+    cambiarConsulta({ mios: '1', estado: v === 'TODOS' ? null : v })
+  }
   // Filtros de cabecera (2026-10-22): columna → valores elegidos; se recuerdan en la sesión de la pestaña.
   const [filtrosCol, setFiltrosCol] = useState<Record<string, string[]>>(() => {
     // Solo los de columnas que siguen (la de «Plazo» se quitó el 2026-10-26): uno guardado de una columna que ya no
@@ -1073,10 +1123,14 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     const siVisible = () => { if (document.visibilityState === 'visible') cargar() }
     document.addEventListener('visibilitychange', siVisible)
     const reloj = window.setInterval(siVisible, 60_000)
+    // Con la pantalla partida se trabaja en el panel de al lado: al volver a este, la lista se pone al día (lo revisado
+    // o firmado ya no está). `focus` no salta al cambiar de pestaña del navegador sin tocar la página; para eso está arriba.
+    window.addEventListener('focus', siVisible)
     const dejar = alCambiarDocumentos(cargar)
     return () => {
       document.removeEventListener('visibilitychange', siVisible)
       window.clearInterval(reloj)
+      window.removeEventListener('focus', siVisible)
       dejar()
     }
   }, [cargar])
@@ -1235,17 +1289,32 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   const alternarPrivado = async (doc: ResumenDocumento, e: React.SyntheticEvent) => {
     e.stopPropagation()
     try {
-      const r = await api<{ privado: boolean; oculto: boolean }>(`/api/documentos/${doc.id}/privado`, {
+      const r = await api<{ privado: boolean; oculto: boolean; privado_con?: number[] }>(`/api/documentos/${doc.id}/privado`, {
         method: 'PUT',
         body: JSON.stringify({ privado: !doc.privado }),
       })
-      setDocumentos((ds) => ds.map((d) => (d.id === doc.id ? { ...d, privado: r.privado, oculto: r.oculto } : d)))
+      setDocumentos((ds) => ds.map((d) => (d.id === doc.id ? { ...d, privado: r.privado, oculto: r.oculto, privado_con: r.privado_con ?? [] } : d)))
       avisarCambioDocumentos()
       setAvisoOk(r.privado ? 'Solo usted lo ve. Al numerarlo o enviarlo a revisión, lo verán todos.' : 'Lo ven todos.')
     } catch (err) {
       setErrorAccion(err instanceof Error ? err.message : 'No se pudo cambiar quién lo ve.')
     }
   }
+  // Con quién (2026-12-11): la ventanita «Quién lo ve» (componentes/QuienLoVe.tsx) elige entre todos, solo su autor o su
+  // autor y algunas personas. Se guarda el id y no la fila: la ventanita sigue a lo que el servidor va dejando.
+  const [quienVe, setQuienVe] = useState<{ id: number; ancla: HTMLElement } | null>(null)
+  const abrirQuienVe = (doc: ResumenDocumento, e: React.SyntheticEvent) => {
+    e.stopPropagation()
+    setQuienVe({ id: doc.id, ancla: e.currentTarget as HTMLElement })
+  }
+  const yo = miId()
+  // Los nombres para decir con quién se comparte: el equipo se pide solo si alguna fila lo necesita.
+  const [equipoVe, setEquipoVe] = useState<{ id: number; nombre_completo: string }[]>([])
+  const hayCompartidos = documentos.some((d) => d.privado && d.privado_con?.length)
+  useEffect(() => { if (hayCompartidos) void pedirEquipo().then(setEquipoVe) }, [hayCompartidos])
+  const nombresEquipo = useMemo(() => new Map(equipoVe.map((m) => [m.id, m.nombre_completo])), [equipoVe])
+  const docQuienVe = quienVe ? documentos.find((d) => d.id === quienVe.id) : undefined
+  const rotuloVe = (doc: ResumenDocumento) => rotuloQuienLoVe(doc, yo)
   // La pastilla de la fila: «Solo usted» siempre que lo sea; en «Mi área», también «Todos», y se pulsa para cambiar.
   const pastillaVisibilidad = (doc: ResumenDocumento, sx: object, corta = false) => {
     if (!doc.privado && !(area && doc.puede_privar && doc.estado === 'BORRADOR')) return null
@@ -1256,28 +1325,29 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         <Box
           component="span"
           role={doc.puede_privar ? 'button' : undefined}
-          onClick={doc.puede_privar ? (e: React.MouseEvent) => void alternarPrivado(doc, e) : undefined}
+          onClick={doc.puede_privar ? (e: React.MouseEvent) => abrirQuienVe(doc, e) : undefined}
           sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3, fontSize: 11, fontWeight: 600, lineHeight: 1, color: 'text.secondary', whiteSpace: 'nowrap', overflow: 'visible', cursor: doc.puede_privar ? 'pointer' : 'default', '&:hover': doc.puede_privar ? { color: 'text.primary' } : {}, ...sx }}
         >
           <VisibilityOffIcon sx={{ fontSize: 12 }} />
-          Solo usted
+          {rotuloVe(doc)}
         </Box>
       )
-      return doc.puede_privar ? <Tooltip title="Solo usted lo ve. Pulse para mostrarlo a todos">{texto}</Tooltip> : texto
+      const con = detalleQuienLoVe(doc, nombresEquipo)
+      return doc.puede_privar ? <Tooltip title={`${con || 'Solo usted lo ve.'} Pulse para elegir quién lo ve`}>{texto}</Tooltip> : con ? <Tooltip title={con}>{texto}</Tooltip> : texto
     }
     const chip = (
       <Chip
         size="small"
-        label={doc.privado ? 'Solo usted' : 'Todos'}
+        label={rotuloVe(doc)}
         variant="outlined"
         icon={doc.privado ? <VisibilityOffIcon sx={{ fontSize: '14px !important' }} /> : <VisibilityIcon sx={{ fontSize: '14px !important' }} />}
-        onClick={doc.puede_privar ? (e) => void alternarPrivado(doc, e) : undefined}
+        onClick={doc.puede_privar ? (e) => abrirQuienVe(doc, e) : undefined}
         // 24 px cuando se pulsa (WCAG 2.5.8, 2026-11-13: medía 20); de solo lectura conserva los 20.
         sx={{ height: doc.puede_privar ? 24 : 20, fontSize: 11, flexShrink: 0, ...sx }}
       />
     )
     return doc.puede_privar
-      ? <Tooltip title={doc.privado ? 'Encender: que lo vean todos' : 'Apagar: solo usted lo verá'}>{chip}</Tooltip>
+      ? <Tooltip title={`${detalleQuienLoVe(doc, nombresEquipo)} Elegir quién lo ve`.trim()}>{chip}</Tooltip>
       : chip
   }
 
@@ -1304,7 +1374,16 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           onChange={(e) => void alternarPrivado(doc, e)}
           inputProps={{ 'aria-label': doc.privado ? 'Mostrar a todos' : 'Solo yo' }}
         />
-        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{doc.privado ? 'Solo usted' : 'Todos'}</Typography>
+        {doc.puede_privar && doc.privado ? (
+          <Tooltip title={`${detalleQuienLoVe(doc, nombresEquipo)} Elegir con quién lo comparte`.trim()}>
+            <Box component="button" type="button" onClick={(e: React.MouseEvent) => abrirQuienVe(doc, e)}
+              sx={{ border: 0, bgcolor: 'transparent', cursor: 'pointer', p: 0, minHeight: 24, fontFamily: 'inherit', fontSize: 12, color: 'text.secondary', whiteSpace: 'nowrap', textDecoration: 'underline dotted', textUnderlineOffset: 3, '&:hover': { color: 'text.primary' } }}>
+              {rotuloVe(doc)}
+            </Box>
+          </Tooltip>
+        ) : (
+          <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{rotuloVe(doc)}</Typography>
+        )}
       </Box>
     )
   }
@@ -1566,7 +1645,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         </Tooltip>
       )
     }
-    const n = doc.recepciones.length
+    const n = conCargo(doc)
     const m = doc.destinatarios.length
     return (
       <Tooltip title="Constancias de recepción por destinatario">
@@ -1726,40 +1805,33 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     documentos.length === 0
       ? 'Aún no hay documentos. Cree el primero con «Nuevo documento».'
       : 'Ningún documento coincide con la búsqueda.'
+  // Las cifras de la franja: las mismas cuentas de las teselas (lo que se ve, sin lo oculto).
+  const cuentas = useMemo(() => {
+    const v = documentos.filter((d) => !d.oculto)
+    const n = (e: string) => v.filter((d) => d.estado === e).length
+    return { total: v.length, observados: n('OBSERVADO'), porFirmar: n('APROBADO'), porEnviar: n('FIRMADO') }
+  }, [documentos])
 
   // --- Lista de tarjetas (celular y tableta) ----------------------------
   // La fila de la tabla tiene 18 columnas: en 360 px no cabe ni girando el
   // teléfono. La tarjeta muestra lo que se mira de un vistazo (número, tipo,
   // asunto, destinatario, estado, fecha, firma, seguimiento, trámite) y deja
   // el resto de acciones de la fila en el menú ⋮, sin perder ninguna.
+  // Cargando, sin servidor o sin nada que mostrar: la misma presencia en la tabla y en las tarjetas (mosaico, 2026-12-13).
   const avisoLista = (): React.ReactNode => {
     if (estado === 'cargando') {
-      return (
-        <Box sx={{ textAlign: 'center', py: 4 }}>
-          <CircularProgress size={28} />
-        </Box>
-      )
+      return <VacioFicha icono={<CircularProgress size={24} color="inherit" />} titulo="Cargando los documentos…" />
     }
     if (estado === 'error') {
       return (
-        <Alert
-          severity="error"
-          action={
-            <Button color="inherit" size="small" onClick={cargar}>
-              Reintentar
-            </Button>
-          }
-        >
-          No se pudieron cargar los documentos.
-        </Alert>
+        <VacioFicha icono={<InboxOutlinedIcon />} titulo="No se pudieron cargar los documentos."
+          accion={<Button variant="outlined" color="inherit" size="small" onClick={cargar}>Reintentar</Button>} />
       )
     }
     if (visibles.length === 0) {
-      return (
-        <Typography color="text.secondary" sx={{ textAlign: 'center', py: 3, px: 1 }}>
-          {textoVacio}
-        </Typography>
-      )
+      return documentos.length === 0
+        ? <VacioFicha icono={<InboxOutlinedIcon />} titulo="Aún no hay documentos" texto="Cree el primero con «Nuevo documento»." />
+        : <VacioFicha icono={<SearchIcon />} titulo={textoVacio} />
     }
     return null
   }
@@ -1818,6 +1890,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           pl: 0.25,
           pr: 0.25,
           minWidth: 0,
+          borderRadius: '16px',
           opacity: doc.oculto ? 0.6 : 1,
           borderColor: doc.id === ultimoDoc ? 'primary.main' : 'divider',
           borderLeftWidth: doc.id === ultimoDoc ? 3 : 1,
@@ -1844,6 +1917,9 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           role="button"
           tabIndex={0}
           aria-label={`Abrir ${doc.numero_completo}`}
+          // Entre paneles (2026-12-11): la tarjeta declara a dónde lleva; con eso se arrastra a otro panel, se abre
+          // al lado con Alt + clic y, con los paneles enlazados, el clic la abre en el de al lado (qillqa: entrePaneles.ts).
+          data-ruta={`/documentos/${doc.id}`}
           onClick={() => tocar(doc.id)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tocar(doc.id) } }}
           {...pulsacionLarga(abreVisorRapido(doc.estado) ? () => abrir(doc.id) : undefined)}
@@ -1982,6 +2058,11 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           <ListItemIcon><OpenInNewIcon fontSize="small" /></ListItemIcon>
           <ListItemText primary="Abrir el documento" />
         </MenuItem>,
+        // Al lado (2026-12-11): en el otro panel de la vista dividida, o dividiendo la ventana (qillqa: entrePaneles.ts).
+        <MenuItem key="al-lado" onClick={() => { cerrar(); window.dispatchEvent(new CustomEvent('qillqa:abrir-al-lado', { detail: { ruta: `/documentos/${doc.id}` } })) }}>
+          <ListItemIcon><VerticalSplitOutlinedIcon fontSize="small" /></ListItemIcon>
+          <ListItemText primary="Abrir al lado" secondary="En el otro panel; también con Alt + clic o arrastrándolo" />
+        </MenuItem>,
         ...(esEquipo && doc.origen !== 'manual' ? [
           <MenuItem key="duplicar" onClick={() => { cerrar(); void duplicar(doc.id) }}>
             <ListItemIcon><ContentCopyOutlinedIcon fontSize="small" /></ListItemIcon>
@@ -2048,7 +2129,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
             <ListItemIcon><UploadFileIcon fontSize="small" /></ListItemIcon>
             <ListItemText
               primary="Constancias de recepción…"
-              secondary={`${doc.recepciones.length} de ${doc.destinatarios.length} destinatarios`}
+              secondary={`${conCargo(doc)} de ${doc.destinatarios.length} destinatarios`}
             />
           </MenuItem>,
         )
@@ -2117,6 +2198,14 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
             />
           </MenuItem>,
         )
+        if (doc.puede_privar) {
+          items.push(
+            <MenuItem key="compartir" onClick={() => { const ancla = menuFila!.el; cerrar(); setQuienVe({ id: doc.id, ancla }) }}>
+              <ListItemIcon><GroupAddOutlinedIcon fontSize="small" /></ListItemIcon>
+              <ListItemText primary="Compartir con algunos" secondary="Solo las personas que marque lo ven y lo editan" />
+            </MenuItem>,
+          )
+        }
       }
       if (esAdmin || puedeEliminar(doc)) items.push(<Divider key="div-admin" />)
       if (esAdmin) {
@@ -2155,50 +2244,18 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     )
   }
 
+  // Con algo que mostrar: cargando, error y vacío los pinta `avisoLista` en lugar de la tabla.
   const cuerpoTabla = () => {
-    if (estado === 'cargando') {
-      return (
-        <TableRow>
-          <TableCell colSpan={columnasVisibles.length} align="center" sx={{ py: 4 }}>
-            <CircularProgress size={28} />
-          </TableCell>
-        </TableRow>
-      )
-    }
-    if (estado === 'error') {
-      return (
-        <TableRow>
-          <TableCell colSpan={columnasVisibles.length} align="center" sx={{ py: 3 }}>
-            <Alert
-              severity="error"
-              action={
-                <Button color="inherit" size="small" onClick={cargar}>
-                  Reintentar
-                </Button>
-              }
-              sx={{ justifyContent: 'center' }}
-            >
-              No se pudieron cargar los documentos.
-            </Alert>
-          </TableCell>
-        </TableRow>
-      )
-    }
-    if (visibles.length === 0) {
-      return (
-        <TableRow>
-          <TableCell colSpan={columnasVisibles.length} align="center">
-            {textoVacio}
-          </TableCell>
-        </TableRow>
-      )
-    }
     const filaDe = (doc: ResumenDocumento) => (
       <TableRow
         key={doc.id}
         hover
         selected={doc.id === ultimoDoc}
-        sx={{ cursor: 'pointer', opacity: doc.oculto ? 0.55 : 1, ...(tramoSinNumero(doc) ? { bgcolor: FONDO_SIN_NUMERO } : {}) }}
+        sx={{ cursor: 'pointer', opacity: doc.oculto ? 0.55 : 1, ...filaVelo, ...(tramoSinNumero(doc) ? { bgcolor: FONDO_SIN_NUMERO } : {}) }}
+        // Entre paneles (2026-12-11): la fila declara su destino (Alt + clic y paneles enlazados); se arrastra por el
+        // tipo o el número, no entera, porque lleva campos en los que se escribe.
+        data-ruta={`/documentos/${doc.id}`}
+        data-arrastre="no"
         onClick={() => tocar(doc.id)}
       >
         {ver('n') && (
@@ -2261,7 +2318,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           </TableCell>
         )}
         {ver('tipo') && (
-          <TableCell sx={{ overflow: 'hidden' }}>
+          <TableCell data-ruta={`/documentos/${doc.id}`} sx={{ overflow: 'hidden' }}>
             {/* El tipo, entero: «Moción de orden del día» se cortaba (2026-10-29). */}
             <Box sx={{ whiteSpace: 'normal', lineHeight: 1.3 }}>{doc.tipo_nombre}</Box>
             {/* En la mini bandeja no hay columna de número: el identificador va bajo el tipo. */}
@@ -2269,7 +2326,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           </TableCell>
         )}
         {ver('numero') && (
-          <TableCell sx={{ overflow: 'hidden' }}>
+          <TableCell data-ruta={`/documentos/${doc.id}`} sx={{ overflow: 'hidden' }}>
             {/* El origen (Archivo/Plataforma) ya no ocupa un chip: va en el
                 tooltip (pedido 2026-08-24: vista limpia, sin etiquetas). */}
             <Tooltip
@@ -2531,7 +2588,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
       onKeyDown={(e) => {
         if (e.key === 'Enter') setModoBusqueda(true)
       }}
-      sx={celular ? undefined : { flexGrow: 1, minWidth: 240 }}
+      sx={{ ...(celular ? {} : { flexGrow: 1, flexBasis: 280, minWidth: 240 }), ...SX_BUSCADOR }}
       inputProps={{ enterKeyHint: 'search', 'aria-label': 'Buscar documentos' }}
       InputProps={{
         startAdornment: (
@@ -2581,7 +2638,9 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   const botonMasFiltros = (
     <Button
       size="small"
-      variant={panelAvanzado ? 'contained' : 'outlined'}
+      variant="outlined"
+      color="inherit"
+      sx={panelAvanzado ? { borderColor: 'text.primary', bgcolor: 'action.selected' } : undefined}
       endIcon={<ArrowDropDownIcon />}
       onClick={alternarPanelAvanzado}
       aria-expanded={panelAvanzado}
@@ -2637,14 +2696,14 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   const botonFiltros = (
     <Button
       size="small"
-      variant={filtrosAbiertos ? 'contained' : 'outlined'}
-      color={filtrosAbiertos ? 'primary' : 'inherit'}
+      variant="outlined"
+      color="inherit"
       startIcon={<TuneIcon />}
-      endIcon={nFiltros ? <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 18, px: 0.5, borderRadius: 999, bgcolor: filtrosAbiertos ? 'rgba(255,255,255,.2)' : 'action.selected', textAlign: 'center' }}>{nFiltros}</Box> : undefined}
+      endIcon={nFiltros ? <Box component="span" sx={{ fontSize: 12, fontWeight: 600, minWidth: 18, px: 0.5, borderRadius: 999, bgcolor: 'action.selected', textAlign: 'center' }}>{nFiltros}</Box> : undefined}
       onClick={() => setFiltrosAbiertos((v) => !v)}
       aria-expanded={filtrosAbiertos}
       aria-label={nFiltros ? `Filtros (${nFiltros} puestos)` : 'Filtros'}
-      sx={{ flexShrink: 0 }}
+      sx={{ flexShrink: 0, ...(filtrosAbiertos ? { borderColor: 'text.primary', bgcolor: 'action.selected' } : {}) }}
     >
       Filtros
     </Button>
@@ -2652,7 +2711,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
 
   // Selección para descargar. En la lista de tarjetas va DEBAJO y pegada al
   // borde inferior (sobre la barra del celular): quien marca bajando por la
-  // lista la tiene siempre a la mano.
+  // lista la tiene siempre a la mano. En la tabla, flota abajo al centro.
   const barraSeleccion = seleccion.size > 0 && (
     <Paper
       variant="outlined"
@@ -2664,7 +2723,22 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         px: 1.5,
         py: 1,
         mb: 1,
-        bgcolor: tarjetas ? 'background.paper' : 'action.hover',
+        bgcolor: 'background.paper',
+        // En la tabla FLOTA abajo, al centro, apenas se marca algo (2026-12-11, Edison: «arriba salen las opciones,
+        // pero subir hasta ahí toma tiempo; que aparezcan aquí, solo cuando seleccione»): no hay que volver al inicio
+        // de la lista y la tabla no salta al aparecer.
+        ...(!tarjetas && {
+          position: 'fixed',
+          bottom: 16,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: 'max-content',
+          maxWidth: 'calc(100vw - 32px)',
+          zIndex: 1100,
+          mb: 0,
+          boxShadow: 6,
+          borderRadius: 3,
+        }),
         ...(tarjetas && {
           position: 'sticky',
           bottom: { xs: 'calc(66px + env(safe-area-inset-bottom))', sm: 8 },
@@ -2751,6 +2825,10 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     />
   )
 
+  // La lista va en tabla (con su ficha) salvo en tarjetas y en las otras vistas.
+  const enTabla = !tarjetas && !(vista !== 'lista' && estado === 'ok')
+  const sinTabla = estado !== 'ok' || documentos.length === 0
+
   return (
     <Marco modulo="documentos">
       <Container maxWidth="xl" sx={{ mt: { xs: 1.5, sm: 2.5 }, mb: 2, px: { xs: 1.5, sm: 2, md: 3 } }}>
@@ -2798,31 +2876,53 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           alSubir={(d) => void subirCargo(d)}
           alCancelar={() => setCargoBandeja(null)}
         />
-        {/* La ruta del proceso, plegable: quien entra por primera vez ve por
-            dónde empezar y en qué orden va todo (Edison 2026-09-05). */}
-        {/* La bandeja por ETAPAS: cuánto hay en cada una y qué es mío; un
-            toque filtra (Edison 2026-10-01: «hacer intuitiva la bandeja»). */}
+        {/* LA FRANJA (mosaico, 2026-12-13): el nombre del módulo en grande, las cifras que la bandeja ya cuenta (cada una
+            lleva a su etapa) y, a la derecha, lo que se HACE: «Nuevo documento», la única acción rellena de la pantalla. */}
         {area ? (
-          <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-            <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-              <Typography component="h2" sx={{ fontWeight: 600, fontSize: { xs: 16, sm: 20 } }}>Mi área de trabajo</Typography>
-              <Typography variant="body2" color="text.secondary" title="Lo privado solo lo ve usted; al numerarlo o enviarlo a revisión, lo ven todos.">
-                Sus documentos sin número{documentos.length ? ` (${documentos.length}${documentos.some((d) => d.privado) ? `, ${documentos.filter((d) => d.privado).length} solo usted` : ''})` : ''}.
-              </Typography>
-            </Box>
+          <FranjaTitulo titulo="Mi área de trabajo" sx={{ mb: { xs: 1.25, md: 1.5 } }}
+            contexto={(
+              <Box title="Lo privado solo lo ve usted; al numerarlo o enviarlo a revisión, lo ven todos.">
+                <LineaContexto partes={[
+                  { n: documentos.length, texto: 'documentos sin número', uno: 'documento sin número', siempre: true },
+                  { n: documentos.filter((d) => d.privado).length, texto: 'solo los ve usted', uno: 'solo lo ve usted' },
+                ]} />
+              </Box>
+            )}>
+            {botonNuevo}
             {/* La otra mitad del área (2026-10-30): la matriz de seguimiento, al pie. */}
             <Button size="small" color="inherit" endIcon={<ExpandMoreIcon />} sx={{ flexShrink: 0, textTransform: 'none', whiteSpace: 'nowrap' }}
               onClick={() => document.getElementById('seguimiento-envios')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
               Seguimiento de envíos
             </Button>
-          </Box>
+          </FranjaTitulo>
         ) : (
+          <FranjaTitulo titulo="Gestión documental" sx={{ mb: { xs: 1.25, md: 1.5 } }}
+            vacio={estado === 'cargando' ? 'Cargando los documentos…' : estado === 'error' ? 'No se pudieron cargar los documentos.' : 'Aún no hay documentos.'}
+            contexto={[
+              { n: cuentas.total, texto: 'documentos', uno: 'documento' },
+              { n: cuentas.observados, texto: 'observados', uno: 'observado', alerta: true, alPulsar: () => elegirEstado('OBSERVADO') },
+              { n: cuentas.porFirmar, texto: 'por firmar', alPulsar: () => elegirEstado('APROBADO') },
+              { n: cuentas.porEnviar, texto: 'por enviar', alPulsar: () => elegirEstado('FIRMADO') },
+            ]}>
+            {botonNuevo}
+            {botonSeguimiento}
+          </FranjaTitulo>
+        )}
+        {/* La bandeja por ETAPAS: cuánto hay en cada una y qué es mío; un
+            toque filtra (Edison 2026-10-01: «hacer intuitiva la bandeja»). */}
+        {!area && (
           <EtapasBandeja
             documentos={documentos}
             estado={filtroEstado}
             soloMios={soloMios}
             alElegir={(v) => elegirEstado(v === 'TODOS' || filtroEstado === v ? 'TODOS' : v)}
-            alMios={() => setSoloMios((x) => !x)}
+            alMios={() => ponerMios(!soloMios)}
+            alEnfocar={enfocar}
+            alPartir={servicio('pantalla.sePuedePartir')?.() ? (e) => {
+              const destino = `/documentos?mios=1${e === 'todo' ? '' : `&estado=${ESTADO_ENFOQUE[e]}`}`
+              // Ya en un panel, Tareas se abre al lado y esta bandeja se queda con lo que toca.
+              if (servicio('pantalla.partir')?.('/tareas', destino) === 'lado') enfocar(e)
+            } : undefined}
           />
         )}
         <Box sx={{ minWidth: 0, '& .MuiCollapse-wrapperInner > .MuiBox-root': { overflowX: 'auto' } }}>
@@ -2831,102 +2931,6 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         <DialogoRepartirSeguimiento abierto={repartir !== null} textoInicial={repartir?.texto}
           documentos={documentos.filter((d) => d.numero !== null).map((d) => ({ id: d.id, numero_completo: d.numero_completo, asunto: d.asunto }))}
           alCerrar={() => setRepartir(null)} alAplicado={() => cargar()} />
-        {celular ? (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1.5 }}>
-            {campoBuscar}
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-              {botonNuevo}
-              {!area && botonSeguimiento}
-              {!area && botonFiltros}
-              {botonRefrescar}
-            </Box>
-            <Collapse in={filtrosAbiertos}>
-              <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1, pt: 0.5 }}>
-                {selectTipo}
-                <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                  <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
-                </Box>
-                <Box sx={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', '& > .MuiButton-root': { flex: 1 } }}>
-                  {botonOrden}
-                </Box>
-                <Box sx={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
-                  {botonMasFiltros}
-                  {botonReconocer}
-                </Box>
-              </Box>
-            </Collapse>
-          </Box>
-        ) : (
-          // Gestalt (proximidad, 2026-11-12): lo que se HACE a la izquierda y lo que sirve para ENCONTRAR a la derecha, con
-          // más aire entre los dos grupos que dentro de cada uno; si no caben, cada grupo baja entero a su línea.
-          <Box sx={{ mb: 2 }}>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 4, rowGap: 1.5 }}>
-            <Box role="group" aria-label="Crear" sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
-              {botonNuevo}
-              {!area && botonSeguimiento}
-            </Box>
-            <Box role="group" aria-label="Buscar, filtrar y ordenar" sx={{ display: 'flex', gap: 1, alignItems: 'center', flex: '1 1 420px', minWidth: 0 }}>
-            {campoBuscar}
-            {/* «Mi área», la mini bandeja (Edison 2026-10-29): nuevo, buscar y refrescar; nada más. */}
-            {area ? botonRefrescar : <>
-            {botonFiltros}
-            {botonOrden}
-            {botonRefrescar}
-            </>}
-            {/* Lo de menos uso, junto en un menú: la barra cabe en una línea. La papelera, para el equipo; lo demás,
-                del administrador. */}
-            {esEquipo && !area && (
-              <>
-                <Tooltip title={esAdmin ? 'Papelera y herramientas del administrador' : 'Papelera'}>
-                  <IconButton size="small" onClick={(e) => setMenuAdmin(e.currentTarget)} aria-label="Más opciones de la bandeja">
-                    <MoreVertIcon fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Menu anchorEl={menuAdmin} open={menuAdmin !== null} onClose={() => setMenuAdmin(null)}>
-                  <MenuItem onClick={() => { setMenuAdmin(null); setPapelera(true) }}>
-                    <ListItemIcon><RestoreFromTrashOutlinedIcon fontSize="small" /></ListItemIcon>
-                    <ListItemText primary="Papelera" secondary="Lo eliminado de los últimos 30 días" />
-                  </MenuItem>
-                  {esAdmin && (
-                  <MenuItem onClick={() => { setMenuAdmin(null); void reconocer() }}>
-                    <ListItemIcon><TravelExploreIcon fontSize="small" /></ListItemIcon>
-                    <ListItemText primary="Reconocer archivos" secondary="«…[R].pdf» y constancias ya existentes; autocompletar folios" />
-                  </MenuItem>
-                  )}
-                  {esAdmin && !tarjetas && (
-                    <MenuItem onClick={() => { setMenuAdmin(null); setDlgColumnas(true) }}>
-                      <ListItemIcon><ViewColumnIcon fontSize="small" /></ListItemIcon>
-                      <ListItemText primary="Columnas" secondary="Ancho y líneas de cada columna" />
-                    </MenuItem>
-                  )}
-                </Menu>
-              </>
-            )}
-            {hayCambiosColumnas && !tarjetas && !area && (
-              <Tooltip title="Guardar el ancho y las líneas actuales como predeterminado para todos">
-                <Button
-                  size="small"
-                  variant="contained"
-                  startIcon={<SaveIcon />}
-                  onClick={guardarColumnas}
-                >
-                  Guardar columnas
-                </Button>
-              </Tooltip>
-            )}
-            </Box>
-          </Box>
-          {!area && (
-            <Collapse in={filtrosAbiertos}>
-              <Box role="group" aria-label="Filtros" sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', pt: 1.5 }}>
-                {selectTipo}
-                <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
-                {botonMasFiltros}
-              </Box>
-            </Collapse>
-          )}
-          </Box>
-        )}
         <DialogoPapelera abierto={papelera} alCerrar={() => setPapelera(false)} alRestaurado={(id) => { setPapelera(false); cargar(); abrir(id) }} />
         <ElegirEntrada
           ancla={anclaNuevo}
@@ -2989,248 +2993,355 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           }}
           alAvisar={(tipo, texto) => (tipo === 'error' ? setErrorAccion(texto) : setAvisoOk(texto))}
         />
-        {panelAvanzado && (
-          <Box
-            sx={{
-              display: 'flex',
-              gap: { xs: 1.25, sm: 2 },
-              mb: 2,
-              flexWrap: 'wrap',
-              alignItems: 'center',
-              ...(celular && { p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }),
-            }}
-          >
-            {celular && (
-              <Typography variant="subtitle2" sx={{ width: '100%' }}>
-                Búsqueda avanzada
-              </Typography>
-            )}
-            {/* Estado: los de las pestañas y los poco comunes (Archivado,
-                Observado posterior). */}
-            <Box sx={{ width: { xs: '100%', sm: 190 } }}>{selectEstado}</Box>
-            <TextField
-              size="small"
-              label="Año"
-              placeholder="2026"
-              value={anio}
-              onChange={(e) => setAnio(e.target.value)}
-              inputProps={{ inputMode: 'numeric' }}
-              sx={{ width: { xs: 'calc(35% - 6px)', sm: 110 } }}
-            />
-            <TextField
-              size="small"
-              label="Destinatario / institución"
-              value={destinatario}
-              onChange={(e) => setDestinatario(e.target.value)}
-              sx={{ width: { xs: 'calc(65% - 6px)', sm: 240 } }}
-            />
-            <TextField
-              select
-              size="small"
-              label="Firma"
-              value={firma}
-              onChange={(e) => setFirma(e.target.value)}
-              sx={{ width: { xs: 'calc(50% - 6px)', sm: 190 } }}
-            >
-              <MenuItem value="">Todas</MenuItem>
-              <MenuItem value="firmado">Firmados</MenuItem>
-              <MenuItem value="pendiente">Pendientes de firma</MenuItem>
-            </TextField>
-            <TextField
-              select
-              size="small"
-              label="Vínculo"
-              value={vinculo}
-              onChange={(e) => setVinculo(e.target.value)}
-              sx={{ width: { xs: 'calc(50% - 6px)', sm: 170 } }}
-            >
-              <MenuItem value="">Todos</MenuItem>
-              <MenuItem value="respondido">Respondidos</MenuItem>
-              <MenuItem value="relacionado">Relacionados</MenuItem>
-            </TextField>
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={<SearchIcon />}
-              onClick={() => setModoBusqueda(true)}
-              disabled={buscando}
-              fullWidth={celular}
-            >
-              Buscar en todo
-            </Button>
-            {/* 2026-10-06: quitada la nota bajo «Buscar en todo» (lo dice el campo de búsqueda). */}
-            {celular && (
-              <Button size="small" onClick={alternarPanelAvanzado} sx={{ ml: 'auto' }}>
-                Cerrar
-              </Button>
-            )}
-          </Box>
-        )}
-        {modoBusqueda && (
-          <Box sx={{ mb: 2, display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Typography variant="body2" color="primary">
-              {buscando
-                ? 'Buscando…'
-                : `Búsqueda avanzada: ${busqueda?.length ?? 0} resultado(s)`}
-            </Typography>
-            {!buscando && notaDeBusqueda(busqueda ?? [], filtro) && (
-              <Typography variant="body2" color={avisaLaBusqueda(busqueda ?? []) ? 'warning.main' : 'text.secondary'}>
-                {notaDeBusqueda(busqueda ?? [], filtro)}
-              </Typography>
-            )}
-            <Button size="small" onClick={limpiarBusqueda}>
-              Limpiar
-            </Button>
-          </Box>
-        )}
         <AvisoSync />
         {!tarjetas && barraSeleccion}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1, minHeight: 24 }}>
-          {/* En las tarjetas no hay cabecera: la casilla de «toda la
-              página» se pone junto al conteo. */}
-          {tarjetas && !area && estado === 'ok' && paginados.length > 0 && (
-            <Box sx={{ ml: '3px' }}>{cabeceraSeleccion()}</Box>
-          )}
-          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-            <Typography variant="body2" color="text.secondary">
-              {estado === 'ok' && `${visibles.length} de ${documentos.length} documento(s)`}
-            </Typography>
-            {!area && <GuiaFlujo />}
-            {/* Los filtros de cabecera a la vista en todas las vistas (en Por etapa o Seguimiento no hay cabeceras):
-                uno por columna, con su ✕. */}
-            {Object.entries(filtrosCol).map(([clave, elegidos]) => (
-              <Chip
-                key={clave}
-                size="small"
-                variant="outlined"
-                label={`${clave === 'autor' ? 'Procesado por' : COLMAP[clave]?.label ?? clave}: ${elegidos.length > 2 ? `${elegidos.slice(0, 2).join(', ')} +${elegidos.length - 2}` : elegidos.join(', ')}`}
-                onDelete={() => ponerFiltroCol(clave, [])}
-                sx={{ height: 22, fontSize: 12, maxWidth: 320 }}
-              />
-            ))}
-          </Box>
-          {/* La forma de ver, UN botón con su nombre (2026-11-12): antes cinco iconos sin rótulo bajo 1200 px, que había que
-              reconocer o probar; el menú dice qué muestra cada una. */}
-          {!area && (() => {
-            const actual = VISTAS_BANDEJA.find(([v]) => v === vista) ?? VISTAS_BANDEJA[0]
-            const IconoActual = actual[2]
-            return (
+        {/* LA LISTA EN SU FICHA (mosaico, 2026-12-13): la barra para encontrar, el conteo y la tabla densa de siempre, en
+            una sola superficie de radio grande. `clip` y no `hidden`: las cabeceras y la franja de desplazamiento siguen a
+            la página con `sticky`. En las otras vistas la ficha es solo la barra; en tarjetas (celular y tableta) no hay
+            ficha de lista: cada documento es la suya. */}
+        <Box sx={enTabla ? { ...FICHA, overflow: 'clip', ...entrada(2) } : undefined}>
+          <Box sx={tarjetas ? { mb: 1 } : enTabla ? { px: { md: 2, lg: 2.5 }, pt: 1.75, pb: 1.25, borderBottom: '1px solid', borderColor: 'divider' } : { ...FICHA, px: { md: 2, lg: 2.5 }, pt: 1.75, pb: 1.25, mb: 1.5 }}>
+            {/* La barra para ENCONTRAR, ligera y pegada a la lista (2026-12-13; lo que se HACE subió a la franja). En el
+                celular: el buscador con «Filtros» y «Actualizar» en una línea, y lo demás plegado. */}
+            {celular ? (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                  {campoBuscar}
+                  {!area && botonFiltros}
+                  {botonRefrescar}
+                </Box>
+                <Collapse in={filtrosAbiertos}>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1, pt: 0.5 }}>
+                    {selectTipo}
+                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                      <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
+                    </Box>
+                    <Box sx={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', '& > .MuiButton-root': { flex: 1 } }}>
+                      {botonOrden}
+                    </Box>
+                    <Box sx={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+                      {botonMasFiltros}
+                      {botonReconocer}
+                    </Box>
+                  </Box>
+                </Collapse>
+              </Box>
+            ) : (
+              <Box>
+              <Box role="group" aria-label="Buscar, filtrar y ordenar" sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center', minWidth: 0 }}>
+            {campoBuscar}
+            {/* «Mi área», la mini bandeja (Edison 2026-10-29): nuevo, buscar y refrescar; nada más. */}
+            {area ? botonRefrescar : <>
+            {botonFiltros}
+            {botonOrden}
+            {botonRefrescar}
+            </>}
+            {/* Lo de menos uso, junto en un menú: la barra cabe en una línea. La papelera, para el equipo; lo demás,
+                del administrador. */}
+            {esEquipo && !area && (
               <>
-                <Button size="small" color="inherit" startIcon={<IconoActual />} endIcon={<ArrowDropDownIcon />}
-                  onClick={(e) => setMenuVista(e.currentTarget)} aria-label={`Vista: ${actual[1]}`}
-                  sx={{ flexShrink: 0, color: 'text.secondary', whiteSpace: 'nowrap' }}>
-                  {actual[1]}
-                </Button>
-                <Menu anchorEl={menuVista} open={menuVista !== null} onClose={() => setMenuVista(null)}
-                  anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
-                  {VISTAS_BANDEJA.map(([v, t, Icono, ayuda]) => (
-                    <MenuItem key={v} selected={vista === v} onClick={() => { cambiarVista(v); setMenuVista(null) }} sx={{ alignItems: 'flex-start', maxWidth: 360, whiteSpace: 'normal' }}>
-                      <ListItemIcon sx={{ mt: 0.25 }}><Icono fontSize="small" /></ListItemIcon>
-                      <ListItemText primary={t} secondary={ayuda} />
+                <Tooltip title={esAdmin ? 'Papelera y herramientas del administrador' : 'Papelera'}>
+                  <IconButton size="small" onClick={(e) => setMenuAdmin(e.currentTarget)} aria-label="Más opciones de la bandeja">
+                    <MoreVertIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                <Menu anchorEl={menuAdmin} open={menuAdmin !== null} onClose={() => setMenuAdmin(null)}>
+                  <MenuItem onClick={() => { setMenuAdmin(null); setPapelera(true) }}>
+                    <ListItemIcon><RestoreFromTrashOutlinedIcon fontSize="small" /></ListItemIcon>
+                    <ListItemText primary="Papelera" secondary="Lo eliminado de los últimos 30 días" />
+                  </MenuItem>
+                  {esAdmin && (
+                  <MenuItem onClick={() => { setMenuAdmin(null); void reconocer() }}>
+                    <ListItemIcon><TravelExploreIcon fontSize="small" /></ListItemIcon>
+                    <ListItemText primary="Reconocer archivos" secondary="«…[R].pdf» y constancias ya existentes; autocompletar folios" />
+                  </MenuItem>
+                  )}
+                  {esAdmin && !tarjetas && (
+                    <MenuItem onClick={() => { setMenuAdmin(null); setDlgColumnas(true) }}>
+                      <ListItemIcon><ViewColumnIcon fontSize="small" /></ListItemIcon>
+                      <ListItemText primary="Columnas" secondary="Ancho y líneas de cada columna" />
                     </MenuItem>
-                  ))}
+                  )}
                 </Menu>
               </>
-            )
-          })()}
-        </Box>
-        {vista !== 'lista' && estado === 'ok' ? (
-          <VistasBandeja vista={vista} documentos={visibles} alAbrir={tocar} alAbrirCompleto={abrir} sigla={sinSiglas} />
-        ) : tarjetas ? (
-          <>
-            {avisoLista() ?? (
-              <Box
-                component="section"
-                aria-label="Documentos"
-                sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}
-              >
-                {conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) =>
-                  x.tipo === 'seccion' ? lineaSeccion(x.clave, x.n, i, true) : x.tipo === 'dia' ? lineaDia(x.clave, i, true) : tarjeta(x.fila))}
+            )}
+            {hayCambiosColumnas && !tarjetas && !area && (
+              <Tooltip title="Guardar el ancho y las líneas actuales como predeterminado para todos">
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={<SaveIcon />}
+                  onClick={guardarColumnas}
+                >
+                  Guardar columnas
+                </Button>
+              </Tooltip>
+            )}
+              </Box>
+              {!area && (
+                <Collapse in={filtrosAbiertos}>
+                  <Box role="group" aria-label="Filtros" sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', pt: 1.5 }}>
+                    {selectTipo}
+                    <FiltroEtiquetas elegidas={filtroEtiquetas} automaticas={automaticasBandeja} alCambiar={ponerFiltroEtiquetas} />
+                    {botonMasFiltros}
+                  </Box>
+                </Collapse>
+              )}
               </Box>
             )}
-            {barraSeleccion}
-            {visibles.length > 0 && (
-              <Paper variant="outlined" sx={{ mt: 1 }}>
-                {paginacion}
-              </Paper>
+            {panelAvanzado && (
+              <Box
+                sx={{
+                  display: 'flex',
+                  gap: { xs: 1.25, sm: 2 },
+                  mt: 1.5,
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  ...(celular && { p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '16px', bgcolor: 'background.paper' }),
+                }}
+              >
+                {celular && (
+                  <Typography variant="subtitle2" sx={{ width: '100%' }}>
+                    Búsqueda avanzada
+                  </Typography>
+                )}
+                {/* Estado: los de las pestañas y los poco comunes (Archivado,
+                    Observado posterior). */}
+                <Box sx={{ width: { xs: '100%', sm: 190 } }}>{selectEstado}</Box>
+                <TextField
+                  size="small"
+                  label="Año"
+                  placeholder="2026"
+                  value={anio}
+                  onChange={(e) => setAnio(e.target.value)}
+                  inputProps={{ inputMode: 'numeric' }}
+                  sx={{ width: { xs: 'calc(35% - 6px)', sm: 110 } }}
+                />
+                <TextField
+                  size="small"
+                  label="Destinatario / institución"
+                  value={destinatario}
+                  onChange={(e) => setDestinatario(e.target.value)}
+                  sx={{ width: { xs: 'calc(65% - 6px)', sm: 240 } }}
+                />
+                <TextField
+                  select
+                  size="small"
+                  label="Firma"
+                  value={firma}
+                  onChange={(e) => setFirma(e.target.value)}
+                  sx={{ width: { xs: 'calc(50% - 6px)', sm: 190 } }}
+                >
+                  <MenuItem value="">Todas</MenuItem>
+                  <MenuItem value="firmado">Firmados</MenuItem>
+                  <MenuItem value="pendiente">Pendientes de firma</MenuItem>
+                </TextField>
+                <TextField
+                  select
+                  size="small"
+                  label="Vínculo"
+                  value={vinculo}
+                  onChange={(e) => setVinculo(e.target.value)}
+                  sx={{ width: { xs: 'calc(50% - 6px)', sm: 170 } }}
+                >
+                  <MenuItem value="">Todos</MenuItem>
+                  <MenuItem value="respondido">Respondidos</MenuItem>
+                  <MenuItem value="relacionado">Relacionados</MenuItem>
+                </TextField>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={<SearchIcon />}
+                  onClick={() => setModoBusqueda(true)}
+                  disabled={buscando}
+                  fullWidth={celular}
+                >
+                  Buscar en todo
+                </Button>
+                {/* 2026-10-06: quitada la nota bajo «Buscar en todo» (lo dice el campo de búsqueda). */}
+                {celular && (
+                  <Button size="small" onClick={alternarPanelAvanzado} sx={{ ml: 'auto' }}>
+                    Cerrar
+                  </Button>
+                )}
+              </Box>
             )}
-            {menuDeFila()}
-          </>
-        ) : (
-          <Paper>
-            {/* Barra horizontal arriba y flechas a los lados (2026-11-09, Edison: sin ratón ni tres dedos, bajar hasta el pie
-                para correr la tabla demora el trabajo): TablaDesplazable de Tiqsi. La página se desplaza en vertical. */}
-            <TablaDesplazable soloHorizontal etiqueta="Documentos de la bandeja">
-            <Table sx={{ tableLayout: 'fixed', minWidth: anchoTotal }}>
-              <colgroup>
-                {columnasVisibles.map((col) => (
-                  <col key={col.key} style={{ width: `${anchos[col.key] ?? col.anchoDef}px` }} />
+            {modoBusqueda && (
+              <Box sx={{ mt: 1.25, display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  {buscando
+                    ? 'Buscando…'
+                    : `Búsqueda avanzada: ${busqueda?.length ?? 0} resultado(s)`}
+                </Typography>
+                {!buscando && notaDeBusqueda(busqueda ?? [], filtro) && (
+                  <Typography variant="body2" color={avisaLaBusqueda(busqueda ?? []) ? 'warning.main' : 'text.secondary'}>
+                    {notaDeBusqueda(busqueda ?? [], filtro)}
+                  </Typography>
+                )}
+                <Button size="small" onClick={limpiarBusqueda}>
+                  Limpiar
+                </Button>
+              </Box>
+            )}
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 1, minHeight: 24 }}>
+              {/* En las tarjetas no hay cabecera: la casilla de «toda la
+                  página» se pone junto al conteo. */}
+              {tarjetas && !area && estado === 'ok' && paginados.length > 0 && (
+                <Box sx={{ ml: '3px' }}>{cabeceraSeleccion()}</Box>
+              )}
+              <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                <Typography variant="body2" color="text.secondary">
+                  {estado === 'ok' && `${visibles.length} de ${documentos.length} documento(s)`}
+                </Typography>
+                {!area && <GuiaFlujo />}
+                {/* Los filtros de cabecera a la vista en todas las vistas (en Por etapa o Seguimiento no hay cabeceras):
+                    uno por columna, con su ✕. */}
+                {/* «A mi cargo» puesto: un filtro a la vista, que se quita de un toque (antes, la ✕ de su pastilla). */}
+                {!area && soloMios && (
+                  <Chip size="small" variant="outlined" label="A mi cargo" onDelete={() => ponerMios(false)} sx={{ height: 22, fontSize: 12 }} />
+                )}
+                {Object.entries(filtrosCol).map(([clave, elegidos]) => (
+                  <Chip
+                    key={clave}
+                    size="small"
+                    variant="outlined"
+                    label={`${clave === 'autor' ? 'Procesado por' : COLMAP[clave]?.label ?? clave}: ${elegidos.length > 2 ? `${elegidos.slice(0, 2).join(', ')} +${elegidos.length - 2}` : elegidos.join(', ')}`}
+                    onDelete={() => ponerFiltroCol(clave, [])}
+                    sx={{ height: 22, fontSize: 12, maxWidth: 320 }}
+                  />
                 ))}
-              </colgroup>
-              <TableHead>
-                <TableRow>
-                  {columnasVisibles.map((col) => (
-                    <TableCell
-                      key={col.key}
-                      align={col.align}
-                      sx={{
-                        position: 'relative',
-                        // La cabecera puede partirse en 2 líneas («N.º de
-                        // documento», «Institución destino»): aprovecha el
-                        // ancho sin ensanchar la columna.
-                        whiteSpace: 'normal',
-                        lineHeight: 1.25,
-                        overflow: 'hidden',
-                        userSelect: 'none',
-                        pr: esAdmin && !col.fija ? 1.5 : undefined,
-                        px: col.fija ? 0.25 : undefined,
-                      }}
-                    >
-                      {col.key === 'sel' ? (
-                        cabeceraSeleccion()
-                      ) : col.key === 'seguimiento' ? (
-                        <Tooltip title="Seguimiento: observaciones, encargo y ruta del trámite">
-                          <FactCheckIcon sx={{ fontSize: 18, verticalAlign: 'middle', opacity: 0.6 }} aria-label="Seguimiento" />
-                        </Tooltip>
-                      ) : col.key === 'autor' ? (
-                        <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
-                          <FiltroColumna titulo="Procesado por" valores={valoresColumna.autor ?? []} elegidos={filtrosCol.autor ?? []} alCambiar={(v) => ponerFiltroCol('autor', v)} />
-                        </Box>
-                      ) : (
-                        <>
-                          {col.label}
-                          {FILTRABLES.has(col.key) && (
-                            <FiltroColumna titulo={col.label} valores={valoresColumna[col.key] ?? []} elegidos={filtrosCol[col.key] ?? []} alCambiar={(v) => ponerFiltroCol(col.key, v)} />
+              </Box>
+              {/* La forma de ver, UN botón con su nombre (2026-11-12): antes cinco iconos sin rótulo bajo 1200 px, que había que
+                  reconocer o probar; el menú dice qué muestra cada una. */}
+              {!area && (() => {
+                const actual = VISTAS_BANDEJA.find(([v]) => v === vista) ?? VISTAS_BANDEJA[0]
+                const IconoActual = actual[2]
+                return (
+                  <>
+                    <Button size="small" color="inherit" startIcon={<IconoActual />} endIcon={<ArrowDropDownIcon />}
+                      onClick={(e) => setMenuVista(e.currentTarget)} aria-label={`Vista: ${actual[1]}`}
+                      sx={{ flexShrink: 0, color: 'text.secondary', whiteSpace: 'nowrap' }}>
+                      {actual[1]}
+                    </Button>
+                    <Menu anchorEl={menuVista} open={menuVista !== null} onClose={() => setMenuVista(null)}
+                      anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+                      {VISTAS_BANDEJA.map(([v, t, Icono, ayuda]) => (
+                        <MenuItem key={v} selected={vista === v} onClick={() => { cambiarVista(v); setMenuVista(null) }} sx={{ alignItems: 'flex-start', maxWidth: 360, whiteSpace: 'normal' }}>
+                          <ListItemIcon sx={{ mt: 0.25 }}><Icono fontSize="small" /></ListItemIcon>
+                          <ListItemText primary={t} secondary={ayuda} />
+                        </MenuItem>
+                      ))}
+                    </Menu>
+                  </>
+                )
+              })()}
+            </Box>
+          </Box>
+            {vista !== 'lista' && estado === 'ok' ? (
+              <VistasBandeja vista={vista} documentos={visibles} alAbrir={tocar} alAbrirCompleto={abrir} sigla={sinSiglas} />
+            ) : tarjetas ? (
+              <>
+                {avisoLista() ?? (
+                  <Box
+                    component="section"
+                    aria-label="Documentos"
+                    sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}
+                  >
+                    {conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) =>
+                      x.tipo === 'seccion' ? lineaSeccion(x.clave, x.n, i, true) : x.tipo === 'dia' ? lineaDia(x.clave, i, true) : tarjeta(x.fila))}
+                  </Box>
+                )}
+                {barraSeleccion}
+                {visibles.length > 0 && (
+                  <Paper variant="outlined" sx={{ mt: 1, borderRadius: '16px' }}>
+                    {paginacion}
+                  </Paper>
+                )}
+                {menuDeFila()}
+              </>
+            ) : (
+              <>
+                {/* Barra horizontal arriba y flechas a los lados (2026-11-09, Edison: sin ratón ni tres dedos, bajar hasta el pie
+                    para correr la tabla demora el trabajo): TablaDesplazable de Tiqsi. La página se desplaza en vertical. */}
+                {/* Cargando, con error o sin ningún documento, el aviso ocupa el lugar de la tabla. Si son los filtros los que
+                    no dejan nada, las cabeceras siguen (con sus filtros de columna a la mano) y el aviso va debajo. */}
+                {sinTabla ? avisoLista() : (
+                <TablaDesplazable soloHorizontal etiqueta="Documentos de la bandeja">
+                <Table sx={{ tableLayout: 'fixed', minWidth: anchoTotal }}>
+                  <colgroup>
+                    {columnasVisibles.map((col) => (
+                      <col key={col.key} style={{ width: `${anchos[col.key] ?? col.anchoDef}px` }} />
+                    ))}
+                  </colgroup>
+                  <TableHead>
+                    <TableRow>
+                      {columnasVisibles.map((col) => (
+                        <TableCell
+                          key={col.key}
+                          align={col.align}
+                          sx={{
+                            position: 'relative',
+                            // La cabecera puede partirse en 2 líneas («N.º de
+                            // documento», «Institución destino»): aprovecha el
+                            // ancho sin ensanchar la columna.
+                            whiteSpace: 'normal',
+                            lineHeight: 1.25,
+                            overflow: 'hidden',
+                            userSelect: 'none',
+                            pr: esAdmin && !col.fija ? 1.5 : undefined,
+                            px: col.fija ? 0.25 : undefined,
+                          }}
+                        >
+                          {col.key === 'sel' ? (
+                            cabeceraSeleccion()
+                          ) : col.key === 'seguimiento' ? (
+                            <Tooltip title="Seguimiento: observaciones, encargo y ruta del trámite">
+                              <FactCheckIcon sx={{ fontSize: 18, verticalAlign: 'middle', opacity: 0.6 }} aria-label="Seguimiento" />
+                            </Tooltip>
+                          ) : col.key === 'autor' ? (
+                            <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center' }}>
+                              <FiltroColumna titulo="Procesado por" valores={valoresColumna.autor ?? []} elegidos={filtrosCol.autor ?? []} alCambiar={(v) => ponerFiltroCol('autor', v)} />
+                            </Box>
+                          ) : (
+                            <>
+                              {col.label}
+                              {FILTRABLES.has(col.key) && (
+                                <FiltroColumna titulo={col.label} valores={valoresColumna[col.key] ?? []} elegidos={filtrosCol[col.key] ?? []} alCambiar={(v) => ponerFiltroCol(col.key, v)} />
+                              )}
+                            </>
                           )}
-                        </>
-                      )}
-                      {esAdmin && !col.fija && (
-                        <Tooltip title="Arrastra para ajustar el ancho">
-                          <Box
-                            onMouseDown={iniciarRedim(col.key)}
-                            onClick={(e) => e.stopPropagation()}
-                            sx={{
-                              position: 'absolute',
-                              top: 0,
-                              right: 0,
-                              height: '100%',
-                              width: '10px',
-                              cursor: 'col-resize',
-                              '&:hover': { bgcolor: 'primary.main', opacity: 0.35 },
-                            }}
-                          />
-                        </Tooltip>
-                      )}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              </TableHead>
-              <TableBody>{cuerpoTabla()}</TableBody>
-            </Table>
-            </TablaDesplazable>
-            {paginacion}
-          </Paper>
-        )}
+                          {esAdmin && !col.fija && (
+                            <Tooltip title="Arrastra para ajustar el ancho">
+                              <Box
+                                onMouseDown={iniciarRedim(col.key)}
+                                onClick={(e) => e.stopPropagation()}
+                                sx={{
+                                  position: 'absolute',
+                                  top: 0,
+                                  right: 0,
+                                  height: '100%',
+                                  width: '10px',
+                                  cursor: 'col-resize',
+                                  '&:hover': { bgcolor: 'primary.main', opacity: 0.35 },
+                                }}
+                              />
+                            </Tooltip>
+                          )}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>{cuerpoTabla()}</TableBody>
+                </Table>
+                </TablaDesplazable>
+                )}
+                {!sinTabla && visibles.length === 0 && avisoLista()}
+                {!sinTabla && paginacion}
+              </>
+            )}
+        </Box>
         <Menu
           anchorEl={menuEstado?.el ?? null}
           open={menuEstado !== null}
@@ -3286,6 +3397,15 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         {/* La mitad de abajo de «Mi área»: documentos y contactos lado a lado, para relacionarlos (2026-10-30). */}
         {area && <EspacioSeguimiento alAbrir={(id) => abrir(id)} alCambiar={() => cargar()} />}
       </Container>
+      {/* «Quién lo ve» de un borrador: todos, solo su autor o algunos (2026-12-11). */}
+      {docQuienVe && (
+        <QuienLoVe doc={docQuienVe} ancla={quienVe?.ancla ?? null} alCerrar={() => setQuienVe(null)}
+          alFallar={(m) => setErrorAccion(m)}
+          alCambiar={(r) => {
+            setDocumentos((ds) => ds.map((d) => (d.id === docQuienVe.id ? { ...d, privado: r.privado, oculto: r.oculto, privado_con: r.privado_con } : d)))
+            avisarCambioDocumentos()
+          }} />
+      )}
       <Snackbar
         open={errorAccion !== ''}
         autoHideDuration={5000}

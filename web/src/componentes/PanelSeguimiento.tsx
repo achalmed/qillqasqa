@@ -68,6 +68,7 @@ import VentanaSeguimiento from './seguimiento/VentanaSeguimiento'
 import { ComentariosContext, MarcaObservacion, TarjetaComentario, fechaCorta, useComentarios, type Comentarios } from './ObservacionesSeccion'
 import { PALETA, api, BotonAyuda, pedirTexto, rol } from '@qillqa/tiqsi'
 import CopiaTelegram from '@qillqa/tiqsi/copia-telegram'
+import NotasAdhesivas from '@qillqa/tiqsi/adhesivas'
 import { abrirConExtension } from '../extensionMesa'
 import { DialogoReiterar, detallePlazo, plazoBreve, ultima, type PlazoDoc } from './CeldaPlazo'
 import { useNavigate } from 'react-router'
@@ -118,6 +119,8 @@ interface Asignacion {
   id: number
   responsable: string
   asignado_por: string
+  /** «revisor» si se le eligió al enviar el documento a revisión; vacío, un encargo cualquiera. */
+  funcion?: string
   nota: string
   creado_en: string | null
 }
@@ -267,6 +270,7 @@ function AyudaSeguimiento() {
         ))}
       </Box>
       <p><b>Responsable:</b> quien da el siguiente paso.</p>
+      <p><b>Revisor:</b> a quien se eligió al enviar el documento a revisión; lo revisa y lo aprueba o lo observa. El responsable sigue siendo quien lo envió.</p>
       <p><b>Interno / externo:</b> el interno va por el STD; el externo necesita cargo.</p>
       <p><b>Observaciones:</b> van junto al campo; con una pendiente, el documento queda «Observado».</p>
     </BotonAyuda>
@@ -281,6 +285,7 @@ export default function PanelSeguimiento({
   alCambiar,
   compacto = false,
   orientacion,
+  sinRuta = false,
 }: {
   documentoId: number
   tramite: Tramite | null
@@ -292,6 +297,8 @@ export default function PanelSeguimiento({
    *  superior, más accesible»): las observaciones ancladas a un campo se ven
    *  JUNTO al campo, así que aquí solo van las generales y un resumen. */
   compacto?: boolean
+  /** Sin la ruta de pasos: la pantalla ya la muestra arriba (la línea de pasos de la ficha, 2026-12-13). */
+  sinRuta?: boolean
   /** «Siguiente: …» bajo la ruta. Por defecto, solo fuera del editor; una
    *  pantalla cuya barra ya lleva la acción del paso lo apaga (2026-10-06). */
   orientacion?: boolean
@@ -360,6 +367,11 @@ export default function PanelSeguimiento({
   }, [cargar])
 
   useEffect(() => setResp(responsable), [responsable])
+  // En calidad de qué lo tiene: la función del encargo más reciente, si es de quien figura a cargo.
+  const esRevisor = Boolean(resp) && asignaciones[0]?.funcion === 'revisor' && asignaciones[0]?.responsable === resp
+  // A quien se le encargó FIRMARLO (2026-12-11): su tarea «Firmar y subir el firmado» la lleva Tareas y se cierra sola.
+  const esFirmante = Boolean(resp) && asignaciones[0]?.funcion === 'firmante' && asignaciones[0]?.responsable === resp
+  const paraFirma = estado === 'APROBADO'
   // El flujo es DINÁMICO (Edison 2026-09-05): cuando el editor refresca el
   // trámite tras una acción (subir firmado, cambiar estado…), la ruta se
   // actualiza sola, sin recargar la página.
@@ -434,12 +446,14 @@ export default function PanelSeguimiento({
         body: JSON.stringify({
           responsable_id: encargoA === '' ? null : encargoA,
           nota: encargoNota,
+          funcion: paraFirma ? 'firmante' : '',
         }),
       })
       setResp(r.responsable)
       setDlgEncargo(false)
       setEncargoNota('')
-      setAviso(r.responsable ? `Documento encargado a ${r.responsable}.` : 'Se quitó el responsable.')
+      setAviso(r.responsable ? (paraFirma ? `${r.responsable} lo firma: ya tiene la tarea en Tareas.` : `Documento encargado a ${r.responsable}.`) : 'Se quitó el responsable.')
+      void cargar()
       refrescar()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo asignar el responsable.')
@@ -552,7 +566,7 @@ export default function PanelSeguimiento({
               <MenuItem value="externo">Marcar externo</MenuItem>
             </TextField>
           </Stack>
-          {t.etapas?.length ? (
+          {t.etapas?.length ? sinRuta ? null : (
             <Box sx={{ maxWidth: 820, my: 0.5 }}>
               {/* En el editor (compacto) la orientación ya la da «Siguiente paso»:
                   aquí solo la ruta (Edison 2026-10-06: «aquí hay una duplicidad»). */}
@@ -623,10 +637,12 @@ export default function PanelSeguimiento({
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
         <AssignmentIndIcon fontSize="small" sx={{ opacity: 0.6 }} />
         <Typography variant="body2">
-          Responsable: <b>{resp || '— sin asignar —'}</b>
+          {/* Se le nombra por lo que hace (2026-12-11): «Revisor» si se le eligió al enviar a revisión. */}
+          {(esRevisor || esFirmante) && asignaciones[0]?.asignado_por && <>Responsable: <b>{asignaciones[0].asignado_por}</b>{' · '}</>}
+          {esRevisor ? 'Revisor' : esFirmante ? 'Lo firma' : 'Responsable'}: <b>{resp || '— sin asignar —'}</b>
         </Typography>
         <Button size="small" onClick={() => { setEncargoA(''); setDlgEncargo(true) }}>
-          {resp ? 'Cambiar' : 'Encargar a…'}
+          {paraFirma ? (esFirmante ? 'Cambiar' : 'Asignar quien firma') : resp ? 'Cambiar' : 'Encargar a…'}
         </Button>
         {asignaciones.length > 0 && (
           <Button size="small" onClick={() => setVerHistorial((v) => !v)}>
@@ -638,12 +654,17 @@ export default function PanelSeguimiento({
         <Box sx={{ mt: 1, pl: 3 }}>
           {asignaciones.map((a) => (
             <Typography key={a.id} variant="caption" sx={{ display: 'block', color: 'text.secondary' }}>
-              {fecha(a.creado_en)} · <b>{a.responsable}</b> (asignó {a.asignado_por})
+              {fecha(a.creado_en)} · <b>{a.responsable}</b>{a.funcion === 'revisor' ? ', como revisor' : a.funcion === 'firmante' ? ', para firmar' : ''} ({a.funcion === 'revisor' ? 'lo eligió' : 'asignó'} {a.asignado_por})
               {a.nota ? ` — ${a.nota}` : ''}
             </Typography>
           ))}
         </Box>
       )}
+
+      {/* Las notas adhesivas del documento (2026-12-13): apuntes de cada quien o compartidos, que no tocan el texto ni el
+          trámite. Van en el seguimiento, así las ven el editor, la vista heredada y el panel de la bandeja; las guarda
+          el anfitrión y, sin él, no aparecen. */}
+      <NotasAdhesivas entidad={`doc:${documentoId}`} sx={{ mt: 1.5 }} />
 
       {/* Lo que el documento dice en el GRUPO DE TELEGRAM, gobernado desde la ficha (2026-12-07): en qué tema está su
           copia y desde cuándo, quitarla del grupo (sin tocar nada en Qillqa) y volver a enviar el aviso con los datos
@@ -802,13 +823,14 @@ export default function PanelSeguimiento({
 
       {/* --- Diálogo: encargar el documento ---------------------------- */}
       <Dialog open={dlgEncargo} onClose={() => setDlgEncargo(false)} fullWidth maxWidth="xs" fullScreen={celular}>
-        <DialogTitle>Encargar el documento</DialogTitle>
+        <DialogTitle>{paraFirma ? 'Asignar quien firma' : 'Encargar el documento'}</DialogTitle>
         <DialogContent>
           <TextField
             select
             fullWidth
             size="small"
-            label="Responsable"
+            label={paraFirma ? 'Quien firma' : 'Responsable'}
+            helperText={paraFirma ? 'Tendrá la tarea «Firmar y subir el firmado» en Tareas; se cierra sola cuando suba el firmado.' : undefined}
             value={encargoA}
             onChange={(e) => setEncargoA(e.target.value === '' ? '' : Number(e.target.value))}
             sx={{ mt: 1, mb: 2 }}
@@ -834,7 +856,7 @@ export default function PanelSeguimiento({
         <DialogActions>
           <Button onClick={() => setDlgEncargo(false)}>Cancelar</Button>
           <Button variant="contained" onClick={guardarEncargo}>
-            Encargar
+            {paraFirma ? 'Asignar' : 'Encargar'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -911,7 +933,7 @@ function PlazoSeguimiento({ documentoId, t, alCambiar, alError, breve = false }:
         <Button size="small" variant="outlined" color={p.situacion === 'vencido' ? 'error' : 'inherit'} onClick={() => setReiterando(true)}>Reiterar</Button>
       )}
       {p?.reiterado && ultima(p)?.id && (
-        <Button size="small" onClick={() => navegar(`/documentos/${ultima(p)!.id}`)}>Ver la reiteración</Button>
+        <Button size="small" data-ruta={`/documentos/${ultima(p)!.id}`} onClick={() => navegar(`/documentos/${ultima(p)!.id}`)}>Ver la reiteración</Button>
       )}
       {!breve && (p
         ? <Button size="small" color="inherit" sx={{ color: 'text.secondary' }} onClick={() => void poner(false)}>Apagar plazo</Button>

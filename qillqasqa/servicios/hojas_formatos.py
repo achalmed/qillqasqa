@@ -30,9 +30,18 @@ PAPELES: list[dict[str, str]] = [
     # modelo; los títulos de nivel 1, 3, 4 y 5 arman el bloque del título (hoja.cls: \hojaencabezado).
     {"clave": "memoria", "nombre": "Ayuda memoria",
      "descripcion": "Cabecera corrida con el nombre de la hoja, pie de la entidad y letra de lectura: para el diputado."},
+    # La hoja HORIZONTAL (2026-12-10): la matriz de la Semana de Representación se armaba como LaTeX suelto porque la
+    # hoja no tenía cómo ponerse horizontal (solo giraba cada cuadro, con su salto de página y el membrete de costado).
+    # A4 horizontal con la cabecera corrida y el pie de la ayuda memoria, la letra de los datos y los cuadros en letra
+    # pequeña (hoja.cls: «apaisado»; TABLA_DEL_PAPEL). `orientacion` le dice a la pantalla que la hoja es ancha.
+    {"clave": "apaisado", "nombre": "Apaisado, para matrices", "orientacion": "horizontal",
+     "descripcion": "La hoja horizontal, con cabecera corrida y pie de la entidad: para matrices y cuadros anchos."},
 ]
 CLAVES_PAPEL = tuple(p["clave"] for p in PAPELES)
 PAPEL_POR_OMISION = "camara"
+# La letra de los cuadros en cada papel (claves de `fmt_tabla_tamano`, latex/generador.py): en el apaisado, pequeña, para
+# que un cuadro de ocho columnas quepa; en los demás, la de siempre.
+TABLA_DEL_PAPEL = {"apaisado": "diminuto"}
 
 MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "setiembre", "octubre", "noviembre",
          "diciembre")
@@ -41,6 +50,11 @@ LINEA_FIRMA = "_" * 39
 
 def papel_valido(papel: str | None) -> str:
     return papel if papel in CLAVES_PAPEL else PAPEL_POR_OMISION
+
+
+def tabla_del_papel(papel: str | None) -> str:
+    """La clave del tamaño de letra de los cuadros en ese papel ('' = la de siempre)."""
+    return TABLA_DEL_PAPEL.get(papel_valido(papel), "")
 
 
 def papel_de(formato: str | None) -> str:
@@ -197,6 +211,26 @@ def _ayuda_memoria(perfil: dict[str, str] | None, hoy: date | None) -> list[dict
     ]
 
 
+def _matriz(perfil: dict[str, str] | None, hoy: date | None) -> list[dict]:
+    """Una matriz de trabajo (2026-12-10): el bloque del título y un cuadro ancho con el diseño de Consolidados, que se
+    numera solo. Nace en el papel apaisado."""
+    cabecera = ["", "Asunto", "Antecedente", "Respuesta recibida", "Acción propuesta", "Responsable", "Fecha"]
+    anchos = [28, 120, 150, 130, 150, 70, 52]
+    tabla = _tabla(cabecera, [["", "[Inserta aquí]", "", "", "", "", ""] for _ in range(3)])
+    tabla["attrs"] = {"numerar": True, "estilo": "datos"}
+    for celda, ancho in zip(tabla["content"][0]["content"], anchos):
+        celda["attrs"]["colwidth"] = [ancho]
+    return [
+        _encabezado(f"Cámara de Diputados · Periodo {periodo_anual(hoy)}", 4),
+        _encabezado("Matriz", 1),
+        _encabezado("[Inserta aquí: de qué es la matriz]", 3),
+        _encabezado(fecha_larga(hoy), 5),
+        _encabezado("1. [Inserta aquí: el nombre del cuadro]", 2),
+        tabla,
+        _vacio(),
+    ]
+
+
 FORMATOS: list[dict] = [
     {"clave": "blanco", "nombre": "En blanco", "titulo": "",
      "descripcion": "Una hoja vacía, en papel de la Cámara.", "armar": lambda perfil, hoy: [_vacio()]},
@@ -209,6 +243,9 @@ FORMATOS: list[dict] = [
      "descripcion": "Para el diputado: en pocas líneas, las afirmaciones con su clase y su fuente, las recomendaciones y "
                     "lo que falta. Con su propio papel: cabecera corrida y pie de la entidad.",
      "armar": _ayuda_memoria},
+    {"clave": "matriz", "nombre": "Matriz", "titulo": "Matriz", "papel": "apaisado",
+     "descripcion": "Un cuadro ancho en hoja horizontal: asuntos, antecedentes, acciones, responsables y fechas.",
+     "armar": _matriz},
 ]
 CLAVES_FORMATO = tuple(x["clave"] for x in FORMATOS)
 

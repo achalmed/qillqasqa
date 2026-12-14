@@ -21,7 +21,7 @@ import OpenInFullIcon from '@mui/icons-material/OpenInFull'
 import { PALETA } from '@qillqa/tiqsi'
 import { pdfEnLinea } from '@qillqa/tiqsi/estilo'
 import { apiPdf } from './qillqasqa/apoyo'
-import { VisorAvanzado } from './qillqasqa/piezas'
+import { VisorAvanzado, VisorIncrustado, hayVisorIncrustado } from './qillqasqa/piezas'
 
 const esPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)
 const esImagen = (f: File) => f.type.startsWith('image/') || /\.(jpe?g|png)$/i.test(f.name)
@@ -96,6 +96,9 @@ export default function VentanaDocumento({
 
   const vista = !hayDocumento ? null : fallo ? (
     <Typography variant="body2" color="text.secondary" sx={{ p: 1.5 }}>No se pudo abrir el documento.</Typography>
+  ) : conVista && url && hayVisorIncrustado() ? (
+    // En la computadora, el visor de una sola barra (2026-12-11): buscar, hoja, zoom y girar, sin la barra del lector del navegador.
+    <VisorIncrustado url={url} nombre={nombre} sx={{ borderRadius: 2 }} />
   ) : imagen && url ? (
     <Box sx={{ flex: 1, minHeight: 0, maxHeight: conVista ? undefined : '45dvh', overflow: 'auto', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', p: 1, bgcolor: PALETA.superficieMedia, borderRadius: 2 }}>
       <Box component="img" src={url} alt={nombre} sx={{ maxWidth: '100%', height: 'auto' }} />

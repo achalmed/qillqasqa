@@ -73,6 +73,24 @@ export function vinculoDeEleccion(ficha: FichaElegida | undefined, nombre: strin
   }
 }
 
+/**
+ * Dónde está el destinatario en el Directorio (2026-12-13): su ficha de contacto si el documento guarda su número; si
+ * no, la de su entidad; y sin número, la búsqueda por su nombre. `null` si no hay a quién buscar o son varios.
+ */
+export function rutaDelDestinatario(valores: Record<string, string | undefined>): string | null {
+  const nombre = (valores.destinatario_nombre ?? '').trim()
+  if (!nombre || nombre.includes('\n')) return null
+  if (valores.destinatario_persona_id) return `/directorio?contacto=${valores.destinatario_persona_id}`
+  if (valores.destinatario_institucion_id) return `/directorio?pestana=instituciones&ver=${valores.destinatario_institucion_id}`
+  return `/directorio?q=${encodeURIComponent(nombre.split(' — ')[0])}`
+}
+
+/** Decir a la plataforma qué hay que ver en el módulo relacionado (la vista dividida lo lleva a su panel; `abrir`: si
+ *  ningún panel está en ese módulo, lo abre al lado). Sin vista dividida y sin `abrir`, no hace nada. */
+export function mostrarRelacionado(ruta: string | null, abrir = false): void {
+  if (ruta) window.dispatchEvent(new CustomEvent('qillqa:mostrar-relacionado', { detail: { ruta, abrir } }))
+}
+
 /** El vínculo que ya trae el documento (para no perderlo al editar otra cosa de la fila). */
 export function vinculoGuardado(valores: Record<string, string | undefined>): Vinculo {
   return Object.fromEntries((Object.keys(CAMPO) as (keyof Vinculo)[]).map((k) => [k, valores[CAMPO[k]] ?? ''])) as unknown as Vinculo

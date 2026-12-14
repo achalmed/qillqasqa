@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { mostrarRelacionado, rutaDelDestinatario } from '../viasDestinatario'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useEditor, EditorContent } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
@@ -71,7 +72,7 @@ import { unidadesDeCuerpo } from '../revisionIA'
 import EstadoVistaPrevia, { type EstadoCompilacion } from '../componentes/EstadoVistaPrevia'
 import DialogoPegarSeguimiento from '../componentes/seguimiento/DialogoPegarSeguimiento'
 import { textoDeCuerpo } from '../diferencias'
-import { ALTO_INDICE, IndiceSecciones } from '../componentes/GuiaDocumento'
+import { ALTO_INDICE, ANCHO_CARRIL_RECOGIDO, IndiceSecciones, useCarrilRecogido } from '../componentes/GuiaDocumento'
 import AnexosEditor, { parsearAnexos, type AnexosEditorHandle } from '../componentes/AnexosEditor'
 import { ETIQUETA_ESTADO } from '../estados'
 import { etapaActual, etapaDe } from '../flujo'
@@ -79,7 +80,8 @@ import { numerarCampos, subNumero } from '../numeracion'
 import { copiasOcultas } from '../formato'
 import { ArmarExpediente, EVENTO_EXPEDIENTE } from '../componentes/Expediente'
 import { conConfirmacion, esAnulaFirma, MENSAJE_NO_GUARDADO, textoAnulacion, type Anulacion } from '../vigencia'
-import { Rotulo } from '../componentes/Paso'
+import { LineaPasos, Rotulo } from '../componentes/Paso'
+import { selloDe } from '../lineaPasos'
 import DialogoRevision from '../componentes/DialogoRevision'
 import DialogoCompartir from '../componentes/DialogoCompartir'
 import AnunciarContexto from '../componentes/AnunciarContexto'
@@ -102,11 +104,15 @@ import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined'
 import ZonaBloqueada from '../componentes/ZonaBloqueada'
 import CambiarDocumento from '../componentes/CambiarDocumento'
+import SaltoDocumento from '../componentes/SaltoDocumento'
 import { AccesosDestinatario, DocumentosCitados } from '../componentes/AccesosDocumento'
+import QuienLoVe, { pedirEquipo } from '../componentes/QuienLoVe'
+import { detalleQuienLoVe, rotuloQuienLoVe } from '../quienLoVe'
+import { miId } from '../sesion.ts'
 import { confirmaNumero, firmaEnCurso, preguntaCorregir } from '../bloqueoFirma'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import { Canal, ComentariosContext, ConObservaciones, MarcaObservacion, TituloSeccion, useComentarios } from '../componentes/ObservacionesSeccion'
-import { PALETA, esSinServidor, api, ErrorApi, pedirTexto, EstadoVacio, Marco, MapaLocal, Pieza, hayPieza } from '@qillqa/tiqsi'
+import { PALETA, esSinServidor, api, ErrorApi, pedirTexto, EstadoVacio, Marco, MapaLocal, Pieza, hayPieza, BotonRecoger, PestanaPanel } from '@qillqa/tiqsi'
 import { Bloque, BotonActualizar, Titulo } from '@qillqa/tiqsi/estilo'
 import { apiPdf, copiarTextoConFormato, encolar, haceCuanto, hayColaboracion, hayServidor, leyendoDeCache, ofrecerAlVolver } from '../componentes/qillqasqa/apoyo'
 import { registrarPegado, textoDeMensaje, tipoDelBloque } from '../componentes/qillqasqa/pegar'
@@ -143,8 +149,8 @@ const SECCIONES_FORM = [
   { id: 'cuerpo', texto: 'Cuerpo' },
   { id: 'anexos', texto: 'Anexos' },
   { id: 'archivos', texto: 'Archivos y firmado' },
-  { id: 'formato', texto: 'Formato' },
   { id: 'relaciones', texto: 'Relaciones' },
+  { id: 'formato', texto: 'Formato' },
 ]
 /** Ancla de una sección: al saltar, queda debajo del índice fijo. */
 const ANCLA = { scrollMarginTop: 64 }
@@ -161,6 +167,8 @@ interface Documento {
   origen?: string
   // Quién lo ve (2026-10-29, servicios/visibilidad.py): privado = solo su autor y su responsable.
   privado?: boolean
+  /** Con quién lo comparte su autor mientras es privado (2026-12-11): ids de cuentas. */
+  privado_con?: number[]
   puede_privar?: boolean
   tipo_nombre: string
   // Quién emite (2026-10-29; componentes/CampoEmisor.tsx): null = el despacho.
@@ -211,6 +219,10 @@ function camposIguales(a: Record<string, string>, b: Record<string, string>): bo
 
 /** Ancho del divisor de las dos columnas: la cuenta del arrastre lo descuenta para centrarlo en el puntero. */
 const ANCHO_DIVISOR = 16
+
+/** El ancho de la columna que queda sola al ocultar la otra (2026-12-13, Edison: «solo es poner centrado y aumentar un
+ *  poquito, lo necesario; el ancho completo se ve feo»): centrada y un poco más ancha que cuando eran dos. */
+const ANCHO_SOLA = 960
 
 export default function EditorDocumento() {
   const { id } = useParams()
@@ -292,6 +304,16 @@ export default function EditorDocumento() {
   const [reparto, setReparto] = useState<number>(() => {
     try { const v = Number(localStorage.getItem('qillqa_reparto_editor')); return v >= 0.35 && v <= 0.8 ? v : 0.56 } catch { return 0.56 }
   })
+  // Una de las dos columnas se puede ocultar (2026-12-13, Edison, con la ficha en un cuarto de la vista dividida:
+  // «quisiera poder ocultar» la redacción o la vista previa). La oculta sigue montada, como en el celular: el editor no
+  // pierde lo escrito ni el visor su página. Se recuerda en el aparato.
+  const [columnas, setColumnas] = useState<'ambas' | 'redaccion' | 'pdf'>(() => {
+    try { const v = localStorage.getItem('qillqa_editor_columnas'); return v === 'redaccion' || v === 'pdf' ? v : 'ambas' } catch { return 'ambas' }
+  })
+  const ponerColumnas = (v: 'ambas' | 'redaccion' | 'pdf') => {
+    setColumnas(v)
+    try { localStorage.setItem('qillqa_editor_columnas', v) } catch { /* sin almacenamiento */ }
+  }
   const zonaColumnas = useRef<HTMLDivElement | null>(null)
   // Mientras se arrastra, la línea se pinta con el acento y nada se selecciona al pasar por encima: así se ve
   // dónde va a quedar (Edison, 2026-11-28: «no permite saber dónde va a quedar exactamente»).
@@ -346,6 +368,28 @@ export default function EditorDocumento() {
   }
   const [menuMas, setMenuMas] = useState<HTMLElement | null>(null)
   const [mesaPartes, setMesaPartes] = useState(false)
+  // El destinatario se ve en el Directorio (2026-12-13, Edison: «cuando haga clic en Enviar o Mesa de partes, también
+  // debería moverse el módulo Directorio a la ficha correcta»): al abrir el documento, al cambiar de destinatario y al
+  // abrir la mesa de partes, el panel que esté en el Directorio va a su ficha. Lo decide la vista dividida.
+  const rutaDest = rutaDelDestinatario({ destinatario_nombre: campos.destinatario_nombre, destinatario_persona_id: campos.destinatario_persona_id, destinatario_institucion_id: campos.destinatario_institucion_id })
+  const idsDest = `${id}|${campos.destinatario_persona_id ?? ''}|${campos.destinatario_institucion_id ?? ''}|${rutaDest ? 1 : 0}`
+  useEffect(() => {
+    const t = window.setTimeout(() => mostrarRelacionado(rutaDest), 600)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idsDest, mesaPartes])
+  // Y el recibido con que se relaciona (el que este documento responde o el que llegó contestándolo), en el panel de
+  // la Mesa de Partes. Sin Punku montado, la consulta falla y no pasa nada.
+  useEffect(() => {
+    let vivo = true
+    void (async () => {
+      const rel = await api<{ recibido?: { id: number } }[]>(`/api/documentos/${id}/relaciones`).catch(() => [])
+      let rec = (rel || []).find((r) => r.recibido?.id)?.recibido?.id
+      if (!rec) rec = (await api<{ items: { id: number }[] }>(`/api/entradas?responde_a=${id}&limite=1`).catch(() => null))?.items?.[0]?.id
+      if (vivo && rec) mostrarRelacionado(`/recibidos?ver=${rec}`)
+    })()
+    return () => { vivo = false }
+  }, [id])
   const [dlgEnviar, setDlgEnviar] = useState(false)
   const [dlgRevision, setDlgRevision] = useState(false)
   // «Enviar» (2026-10-10): no cambia el estado. Externo: primero la vía (2026-10-31: mesa de partes,
@@ -362,6 +406,9 @@ export default function EditorDocumento() {
         .catch(() => setAviso({ tipo: 'error', texto: 'No se pudo leer el enlace del STD.' }))
       return
     }
+    // Al enviar se necesita al destinatario a la vista (2026-12-13, Edison: «puse el botón Enviar pero el Directorio no
+    // cambió»): el panel del Directorio vuelve a su ficha aunque se hubiera ido a otra parte.
+    mostrarRelacionado(rutaDest)
     setDlgEnviar(true)
   }
 
@@ -1206,15 +1253,23 @@ export default function EditorDocumento() {
       setOcupado('')
     }
   }
+  // La columna izquierda (partes y accesos) se recoge para dar sitio al formulario y al PDF (2026-12-11).
+  const [carrilRecogido, alternarCarril] = useCarrilRecogido()
   const invitado = localStorage.getItem('qillqa_rol') === 'invitado'
   // En un borrador sin número el interruptor dice QUIÉN LO VE (Edison 2026-10-29): encendido, todos; apagado, solo
   // su autor. Con número o en revisión lo ven todos y el interruptor vuelve a ser el de la edición simultánea.
   const borradorPrivable = Boolean(documento?.puede_privar || documento?.privado)
+  const [anclaVe, setAnclaVe] = useState<HTMLElement | null>(null)
+  const [nombresVe, setNombresVe] = useState<Map<number, string>>(new Map())
+  const compartidoCon = documento?.privado ? documento.privado_con?.length ?? 0 : 0
+  useEffect(() => {
+    if (compartidoCon) void pedirEquipo().then((e) => setNombresVe(new Map(e.map((m) => [m.id, m.nombre_completo]))))
+  }, [compartidoCon])
   const cambiarVisibilidad = async (privado: boolean) => {
     setOcupado('compartido')
     try {
-      const r = await api<{ privado: boolean }>(`/api/documentos/${id}/privado`, { method: 'PUT', body: JSON.stringify({ privado }) })
-      setDocumento((d) => (d ? { ...d, privado: r.privado } : d))
+      const r = await api<{ privado: boolean; privado_con?: number[] }>(`/api/documentos/${id}/privado`, { method: 'PUT', body: JSON.stringify({ privado }) })
+      setDocumento((d) => (d ? { ...d, privado: r.privado, privado_con: r.privado_con ?? [] } : d))
       avisarCambioDocumentos()
       setAviso({ tipo: 'success', texto: r.privado ? 'Solo usted lo ve. Al numerarlo, lo verán todos.' : 'Lo ven todos.' })
     } catch (e) {
@@ -1781,23 +1836,45 @@ export default function EditorDocumento() {
             display: 'inline-flex',
             alignItems: 'center',
             gap: 0.5,
+            // Se pulsa: nunca menos de 24 px de alto (WCAG 2.5.8; medía 20, 2026-12-13).
+            minHeight: 24,
             fontSize: 13,
             color: 'text.secondary',
+            // En un panel angosto esta línea se acorta con «…» antes de empujar fuera las acciones (2026-12-11).
+            minWidth: 0,
+            flexShrink: 1,
             '&:hover, &:focus-visible': { color: 'primary.main', textDecoration: 'underline' },
           }}
         >
-          <HistoryIcon sx={{ fontSize: 16 }} />
-          Última edición{documento.ultima_edicion.por ? `: ${documento.ultima_edicion.por}` : ''},{' '}
-          {haceCuanto(documento.ultima_edicion.en, ahora)}
+          <HistoryIcon sx={{ fontSize: 16, flexShrink: 0 }} />
+          <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Última edición{documento.ultima_edicion.por ? `: ${documento.ultima_edicion.por}` : ''},{' '}
+            {haceCuanto(documento.ultima_edicion.en, ahora)}
+          </Box>
         </Box>
       )}
         {angosta && <Box sx={{ flex: 1 }} />}
         {/* Borrador privado (2026-10-29): «Apagado · solo usted» y «Encender», en el lugar de «En vivo». */}
         {documento.privado && (
           <>
-            <Tooltip title="Solo usted (y quien lo tenga a cargo) lo ve. Al numerarlo o enviarlo a revisión, lo verán todos.">
-              <Chip size="small" variant="outlined" label="Apagado · solo usted" />
+            <Tooltip title={`${detalleQuienLoVe(documento, nombresVe) || 'Solo usted (y quien lo tenga a cargo) lo ve.'} Al numerarlo o enviarlo a revisión, lo verán todos.`}>
+              <Chip size="small" variant="outlined" label={`Apagado · ${rotuloQuienLoVe(documento, miId()).toLowerCase()}`} />
             </Tooltip>
+            {/* Compartirlo con algunos sin mostrarlo a todos (2026-12-11, componentes/QuienLoVe.tsx). */}
+            {documento.puede_privar && (
+              <Tooltip title="Elegir quiénes lo ven y lo editan, sin mostrarlo a todos">
+                <span>
+                  <Button size="small" onClick={(e) => setAnclaVe(e.currentTarget)} disabled={ocupado !== ''}>Compartir</Button>
+                </span>
+              </Tooltip>
+            )}
+            <QuienLoVe doc={{ ...documento, id: Number(id) }} ancla={anclaVe} alCerrar={() => setAnclaVe(null)}
+              alFallar={(texto) => setAviso({ tipo: 'error', texto })}
+              alCambiar={(r) => {
+                setDocumento((d) => (d ? { ...d, privado: r.privado, privado_con: r.privado_con } : d))
+                avisarCambioDocumentos()
+                if (!r.privado) setAnclaVe(null)
+              }} />
             {documento.puede_privar && (
               <Tooltip title="Que lo vean todos">
                 <span>
@@ -1882,7 +1959,8 @@ export default function EditorDocumento() {
         : documento.numero_completo}
       // El anterior y el siguiente de la bandeja; lo escrito se guarda antes, como al pasar al Formato Word. En la
       // computadora van en la columna izquierda (Edison 2026-10-28), aquí solo en el celular.
-      trasTitulo={angosta ? <CambiarDocumento id={Number(id)} antes={antesDeCambiar} /> : undefined}
+      // Junto al título, siempre: la lupa que lleva a otro documento por su número o el # de un borrador (2026-12-11).
+      trasTitulo={<>{angosta && <CambiarDocumento id={Number(id)} antes={antesDeCambiar} />}<SaltoDocumento id={Number(id)} antes={antesDeCambiar} /></>}
       volver="/documentos"
       sinBarraInferior
       equipo={<EquipoEnLinea documentoId={Number(id)} />}
@@ -1928,7 +2006,7 @@ export default function EditorDocumento() {
             {/* Los envíos por WhatsApp, correo o en físico, también después del paso 06 (2026-10-31): marcar enviado,
                 confirmar la recepción o enviar a otro destinatario. */}
             {localStorage.getItem('qillqa_rol') !== 'invitado' && documento.numero != null && documento.tramite?.ambito !== 'interno' && (
-              <MenuItem onClick={() => { setMenuMas(null); setDlgEnviar(true) }}>
+              <MenuItem onClick={() => { setMenuMas(null); enviar() }}>
                 <ListItemIcon><SendOutlinedIcon fontSize="small" /></ListItemIcon>
                 <ListItemText primary="Envíos…" secondary="WhatsApp, correo, en físico o mesa de partes" />
               </MenuItem>
@@ -2054,6 +2132,28 @@ export default function EditorDocumento() {
         </>
       }
     >
+      {/* La línea de pasos (2026-12-13): por dónde va el documento, de un vistazo y arriba de todo. Es la ruta que antes
+          iba dentro del seguimiento (que aquí ya no la repite); tocar un paso lleva a su sección, sin acciones nuevas. */}
+      {etapas && etapas.length > 0 && (
+        <Box sx={{ px: { xs: 1.5, sm: 2 }, pt: 1, pb: angosta ? 1 : 0 }}>
+          <LineaPasos
+            etapas={etapas}
+            datos={{
+              responsable: documento.responsable,
+              stdNumero: documento.tramite?.std_numero,
+              stdFecha: documento.tramite?.std_fecha,
+              recepciones: documento.tramite?.recepciones,
+              recepcionesRequeridas: documento.tramite?.recepciones_requeridas,
+            }}
+            alPulsar={(e) => {
+              if (e.estado === 'observado' || e.clave === 'std') return () => irASeccion('seguimiento')
+              if (e.clave === 'redactar') return () => irASeccion('datos')
+              if (e.clave === 'firmado' || e.clave === 'constancia') return () => irASeccion('archivos')
+              return undefined
+            }}
+          />
+        </Box>
+      )}
       {/* Celular y tableta: una columna a la vez, con la conmutación pegada
           arriba. La página se desplaza entera (sin alturas fijas, que en el
           celular cortan el contenido con el teclado abierto). */}
@@ -2100,8 +2200,8 @@ export default function EditorDocumento() {
 
       {/* Escritorio: dos columnas con desplazamiento propio, del alto que
           deja el Marco (flex 1 1 0 + minHeight 0). Angosta: flujo normal. */}
-      <Box ref={zonaColumnas} sx={{ flex: angosta ? 'none' : '1 1 0', minHeight: 0, display: 'flex', gap: angosta ? 2 : 0, p: { xs: 1.5, sm: 2 }, overflow: angosta ? 'visible' : 'hidden' }}>
-        <Box ref={setColumna} sx={{ flex: angosta ? 1 : `${reparto} 1 0`, minWidth: 0, overflowY: angosta ? 'visible' : 'auto', pr: angosta ? 0 : 1, display: angosta && vistaMovil !== 'redactar' ? 'none' : 'block' }}>
+      <Box ref={zonaColumnas} sx={{ flex: angosta ? 'none' : '1 1 0', minHeight: 0, display: 'flex', justifyContent: columnas !== 'ambas' ? 'center' : undefined, gap: angosta ? 2 : 0, p: { xs: 1.5, sm: 2 }, overflow: angosta ? 'visible' : 'hidden' }}>
+        <Box ref={setColumna} sx={{ flex: angosta ? 1 : columnas !== 'ambas' ? `0 1 ${ANCHO_SOLA}px` : `${reparto} 1 0`, minWidth: 0, overflowY: angosta ? 'visible' : 'auto', pr: angosta ? 0 : 1, display: (angosta ? vistaMovil !== 'redactar' : columnas === 'pdf') ? 'none' : 'block' }}>
           <BarraSinConexion alAvisar={(texto) => setAviso({ tipo: 'info', texto })} />
           {/* Firmado (2026-10-12, uniformidad): las acciones con el aspecto de la ficha del recibido
               —pequeñas, delineadas en vino, con ícono— y «Corregir este» como texto, aparte. Jerarquía (2026-11-14,
@@ -2227,10 +2327,10 @@ export default function EditorDocumento() {
               en el celular va pegado arriba; en la computadora el carril vertical ocupa toda la
               altura de la fila (alignSelf: stretch) para que su `sticky` tenga dónde quedarse. */}
           {angosta && <IndiceSecciones secciones={SECCIONES_FORM} contenedor={null} fijo />}
-          <Box sx={{ display: 'grid', gridTemplateColumns: angosta ? '1fr' : '132px minmax(0, 1fr)', gap: angosta ? 0 : 2, alignItems: 'start' }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: angosta ? '1fr' : `${carrilRecogido ? ANCHO_CARRIL_RECOGIDO : '132px'} minmax(0, 1fr)`, gap: angosta ? 0 : carrilRecogido ? 1 : 2, alignItems: 'start' }}>
           {/* La columna izquierda (Edison 2026-10-28: «aprovecha ese espacio»): bajo las partes, el paso de documento, el
               directorio del destinatario y los documentos citados (AccesosDocumento.tsx). */}
-          {!angosta && <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={SECCIONES_FORM} contenedor={columna} fijo vertical debajo={<>
+          {!angosta && <Box sx={{ alignSelf: 'stretch' }}><IndiceSecciones secciones={SECCIONES_FORM} contenedor={columna} fijo vertical recogido={carrilRecogido} alRecoger={alternarCarril} debajo={<>
             <CambiarDocumento id={Number(id)} antes={antesDeCambiar} vertical />
             <AccesosDestinatario documentoId={Number(id)} vertical
               institucion={documento.esquema_campos.some((c) => c.clave === 'destinatario_institucion') ? campos.destinatario_institucion ?? '' : ''}
@@ -2249,6 +2349,7 @@ export default function EditorDocumento() {
             responsable={documento.responsable ?? ''}
             estado={documento.estado}
             alCambiar={refrescarEstado}
+            sinRuta
           />
           <Box id="sec-datos" sx={ANCLA} />
           {/* Datos, cuerpo y anexos: lo impreso. Con la firma en curso se
@@ -2482,25 +2583,9 @@ export default function EditorDocumento() {
           <Box sx={{ mt: 2.5, mb: 2 }}>
             <MapaLocal foco={`doc:${id}`} alto={200} titulo="Relaciones de este documento" />
           </Box>
-          </Box>
-          </Box>
-        </Box>
-
-        {/* Columna del visor: el FORMATO del PDF va aquí, encima de la vista
-            previa, porque es lo que sus ajustes cambian (antes iba entre los
-            datos y el cuerpo, donde no se entendía qué afectaba). */}
-        {!angosta && (
-          <Box role="separator" aria-orientation="vertical" aria-label="Arrastre para repartir el ancho entre el texto y la vista previa"
-            title="Arrastre para dar más espacio al texto o a la vista previa (doble clic: mitad y mitad)"
-            onPointerDown={arrastrarReparto}
-            onDoubleClick={() => { setReparto(0.5); try { localStorage.setItem('qillqa_reparto_editor', '0.5') } catch { /* sin almacenamiento */ } }}
-            sx={{ flex: `0 0 ${ANCHO_DIVISOR}px`, cursor: 'col-resize', alignSelf: 'stretch', display: 'flex', justifyContent: 'center', touchAction: 'none',
-              '&::after': { content: '""', width: repartiendo ? 3 : 2, borderRadius: 1, transition: 'background-color .15s',
-                bgcolor: repartiendo ? 'primary.main' : 'divider' },
-              '&:hover::after': { bgcolor: 'primary.main' } }} />
-        )}
-        <Box sx={{ flex: angosta ? 1 : `${1 - reparto} 1 0`, display: angosta && vistaMovil !== 'pdf' ? 'none' : 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <Box id="sec-formato" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.25, mb: 1, scrollMarginTop: 8 }}>
+          {/* El FORMATO del PDF, al final de la redacción (2026-12-11, Edison: «mover eso a esta parte de abajo para visualizar
+              mejor el PDF»): antes iba encima de la vista previa y le quitaba alto. Lo que cambia se sigue viendo al lado. */}
+          <Box id="sec-formato" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.25, mb: 2, ...ANCLA }}>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <ZonaBloqueada activo={bloqueado}>
               <PanelFormato
@@ -2523,6 +2608,38 @@ export default function EditorDocumento() {
             </Box>
             <MarcaObservacion seccion="formato" sx={{ mt: 1.5 }} />
           </Box>
+          </Box>
+          </Box>
+        </Box>
+
+        {/* Columna del visor: solo la vista previa. El FORMATO bajó al final de la redacción (2026-12-11), debajo de las
+            relaciones: aquí arriba le quitaba alto al PDF. */}
+        {/* Con una columna oculta, en el lugar del divisor queda la pestaña que la devuelve. */}
+        {!angosta && columnas !== 'ambas' && (
+          <Box sx={{ flex: '0 0 32px', display: 'flex', justifyContent: 'center', alignItems: 'flex-start', order: columnas === 'pdf' ? -1 : 0 }}>
+            <PestanaPanel flotante={false} lado={columnas === 'pdf' ? 'izquierda' : 'derecha'} alPulsar={() => ponerColumnas('ambas')}
+              rotulo={columnas === 'pdf' ? 'Mostrar la redacción y el seguimiento' : 'Mostrar la vista previa y los adjuntos'} />
+          </Box>
+        )}
+        {!angosta && columnas === 'ambas' && (
+          <Box role="separator" aria-orientation="vertical" aria-label="Arrastre para repartir el ancho entre el texto y la vista previa"
+            title="Arrastre para dar más espacio al texto o a la vista previa (doble clic: mitad y mitad)"
+            onPointerDown={arrastrarReparto}
+            onDoubleClick={() => { setReparto(0.5); try { localStorage.setItem('qillqa_reparto_editor', '0.5') } catch { /* sin almacenamiento */ } }}
+            sx={{ flex: `0 0 ${ANCHO_DIVISOR}px`, cursor: 'col-resize', alignSelf: 'stretch', display: 'flex', justifyContent: 'center', touchAction: 'none', position: 'relative',
+              '&::after': { content: '""', width: repartiendo ? 3 : 2, borderRadius: 1, transition: 'background-color .15s',
+                bgcolor: repartiendo ? 'primary.main' : 'divider' },
+              '&:hover::after': { bgcolor: 'primary.main' } }}>
+            {/* Sobre el divisor, arriba: cada flecha oculta la columna hacia la que apunta. */}
+            <Box onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+              sx={{ position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', zIndex: 1, display: 'flex', flexDirection: 'column', gap: 0.25, cursor: 'default',
+                '& .MuiIconButton-root': { p: 0, width: 22, height: 22, bgcolor: 'background.default', '&:hover': { bgcolor: 'action.hover' } } }}>
+              <BotonRecoger lado="izquierda" rotulo="Ocultar la redacción y el seguimiento" alPulsar={() => ponerColumnas('pdf')} />
+              <BotonRecoger lado="derecha" rotulo="Ocultar la vista previa y los adjuntos" alPulsar={() => ponerColumnas('redaccion')} />
+            </Box>
+          </Box>
+        )}
+        <Box sx={{ flex: angosta ? 1 : columnas !== 'ambas' ? `0 1 ${ANCHO_SOLA}px` : `${1 - reparto} 1 0`, display: (angosta ? vistaMovil !== 'pdf' : columnas === 'redaccion') ? 'none' : 'flex', flexDirection: 'column', minWidth: 0 }}>
           {/* Con guardado automático la vista previa se pone al día sola; el aviso
               queda para un firmado desbloqueado, donde guardar lo decide la persona. */}
           {sucio && urlPdf && ocupado === '' && !autoPermitido && (
@@ -2537,6 +2654,7 @@ export default function EditorDocumento() {
           documentoId={id!}
           urlPrincipal={urlPdf}
           titulo="Vista previa"
+          sello={selloDe(documento)}
           manuales={parsearManuales(campos.anexo ?? '')}
           referencias={(campos.referencia ?? '').split('\n').map((t) => t.trim()).filter(Boolean)}
           alCargarManual={async (nombre, archivo) => {
@@ -2649,7 +2767,8 @@ export default function EditorDocumento() {
           })
         }}
       />
-      <DialogoMesaDePartes documentoId={mesaPartes ? Number(id) : null} alCerrar={() => setMesaPartes(false)} />
+      <DialogoMesaDePartes documentoId={mesaPartes ? Number(id) : null} alCerrar={() => setMesaPartes(false)}
+        alVolver={documento?.numero != null && documento.tramite?.ambito !== 'interno' ? () => { setMesaPartes(false); enviar() } : undefined} />
       <DialogoEnviar documentoId={dlgEnviar ? Number(id) : null} alCerrar={() => setDlgEnviar(false)}
         alCambiar={() => { refrescarEstado(); window.dispatchEvent(new Event(EVENTO_ADJUNTOS)) }} />
       <DialogoDuplicar

@@ -174,3 +174,29 @@ test('el visor pide JPEG; «Copiar imagen» sigue pidiendo PNG (sin formato en l
   const foto = { clave: '7', rotulo: 'Cargo', nombre: 'cargo.jpg', esImagen: true, ruta: '/api/documentos/5/adjuntos/7' }
   assert.equal(rutaImagen(5, foto, 1, 768, 'jpeg'), '/api/documentos/5/adjuntos/7')
 })
+
+// --- saltar a un número (2026-12-11) ---
+test('el cuadrito del visor salta por número oficial o por el # de un borrador', async () => {
+  const { buscarSalto } = await import('../src/visorRapido.ts')
+  const d = (id: number, numero: number | null, tipo_nombre: string) => ({ id, numero, tipo_nombre, estado: 'BORRADOR', numero_completo: '', asunto: '' })
+  const docs = [d(623, null, 'Oficio'), d(600, null, 'Oficio'), d(410, 12, 'Carta'), d(398, 12, 'Oficio'), d(12, 300, 'Oficio')]
+  assert.equal(buscarSalto('#600', docs)?.id, 600)
+  assert.equal(buscarSalto(' # 623 ', docs)?.id, 623)
+  // Un número a secas es el oficial: primero el del tipo que se está viendo.
+  assert.equal(buscarSalto('12', docs)?.id, 410)
+  assert.equal(buscarSalto('012', docs, docs[0])?.id, 398)
+  // Con «#» manda el identificador, aunque haya un número igual.
+  assert.equal(buscarSalto('#12', docs)?.id, 12)
+  // Sin documento con ese número, vale como identificador (un borrador escrito sin «#»).
+  assert.equal(buscarSalto('600', docs)?.id, 600)
+  assert.equal(buscarSalto('999', docs), null)
+  assert.equal(buscarSalto('oficio', docs), null)
+  assert.equal(buscarSalto('', docs), null)
+})
+
+test('la seña del documento junto al contador: su número, o # y el id si es borrador', async () => {
+  const { senaDocumento } = await import('../src/visorRapido.ts')
+  assert.equal(senaDocumento({ id: 610, numero: 283 }), 'N.° 283')
+  assert.equal(senaDocumento({ id: 624, numero: null }), '#624')
+  assert.equal(senaDocumento({ id: 624 }), '#624')
+})

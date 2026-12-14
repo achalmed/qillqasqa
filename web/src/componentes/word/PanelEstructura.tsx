@@ -24,7 +24,7 @@ import { rotuloSeccion, tituloSeccion } from './modelo'
 import { etiquetaDia } from '../../diasBandeja'
 import { MenuAnidado } from './BarraWord'
 import type { ItemMenu } from './menus'
-import { PALETA } from '@qillqa/tiqsi'
+import { PALETA, BotonRecoger } from '@qillqa/tiqsi'
 
 export interface SeccionResumen {
   id: number
@@ -53,7 +53,9 @@ export interface SeccionResumen {
 
 export interface NotaResumen { pos: number; texto: string }
 
-export default function PanelEstructura({ secciones, activo, notas, alIr, alNota, alNuevo, compacto = false, sinNuevo = false, rotulo, textoNuevo = 'Añadir', menuDe, alMover, filtros }: {
+export default function PanelEstructura({ secciones, activo, notas, alIr, alNota, alNuevo, compacto = false, sinNuevo = false, rotulo, textoNuevo = 'Añadir', menuDe, alMover, filtros, alOcultar }: {
+  /** En escritorio: recoge el panel (vuelve con la pestaña del borde o en Ver). */
+  alOcultar?: () => void
   secciones: SeccionResumen[]
   activo: number | null
   /** Las notas al pie de la sección activa (en orden). */
@@ -90,7 +92,10 @@ export default function PanelEstructura({ secciones, activo, notas, alIr, alNota
     <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 1.5, pt: compacto ? 0.5 : 1.5, pb: 0.5 }}>
         <Typography variant="overline" sx={{ color: 'text.secondary', lineHeight: 1.6 }}>{rotulo ?? (sinNuevo ? 'Partes' : 'Documentos del espacio')}</Typography>
-        {!sinNuevo && <Button size="small" startIcon={<AddIcon />} onClick={(e) => alNuevo(e.currentTarget)}>{textoNuevo}</Button>}
+        <Box sx={{ display: 'flex', alignItems: 'center' }}>
+          {!sinNuevo && <Button size="small" startIcon={<AddIcon />} onClick={(e) => alNuevo(e.currentTarget)}>{textoNuevo}</Button>}
+          {alOcultar && <BotonRecoger lado="izquierda" rotulo="Ocultar el panel de la izquierda" alPulsar={alOcultar} />}
+        </Box>
       </Box>
       {filtros}
       <List dense disablePadding sx={{ overflowY: 'auto', flex: '0 1 auto', minHeight: 0 }}>

@@ -16,3 +16,11 @@ export function numeroParaCopiar(texto: string): string {
 export function difiereDeFabrica(valores: Record<string, string>, fabrica: Record<string, string>, conReunion: boolean): boolean {
   return RECORDABLES.some((k) => !(k === 'coordinacion' && conReunion) && (valores[k] ?? '').trim() !== (fabrica[k] ?? '').trim())
 }
+
+/** El enlace `mailto:` de un mensaje. La dirección va con su «@» (RFC 6068): codificada como `%40`, Outlook la deja como
+ *  un destinatario sin resolver («a@b.pe <a@b.pe>», 2026-12-11). Varias direcciones, separadas por coma. */
+export function enlaceCorreo(para: string, asunto: string, cuerpo: string): string {
+  const direcciones = para.split(/[;,]/).map((d) => d.trim()).filter(Boolean)
+    .map((d) => encodeURIComponent(d).replace(/%40/gi, '@')).join(',')
+  return `mailto:${direcciones}?subject=${encodeURIComponent(asunto)}&body=${encodeURIComponent(cuerpo)}`
+}

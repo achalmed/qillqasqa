@@ -236,7 +236,7 @@ async def descripciones(ids, con_papelera: bool = False) -> dict[int, dict]:
     descripción entera —la papelera guarda lo justo para reconocerlo— sino lo necesario para leerlo, con `estado` en
     «papelera» o «eliminado» según se pueda volver de él o no. Por omisión NO sale: lo eliminado no se cuela en una
     lista ni en una cuenta por descuido, que es justo lo que la papelera evita."""
-    from qillqasqa.modelos import Documento, PapeleraDocumento
+    from qillqasqa.modelos import Asignacion, Documento, PapeleraDocumento
     from qillqasqa.db import SesionQillqasqa
 
     ids = {int(i) for i in ids or () if i}
@@ -245,6 +245,16 @@ async def descripciones(ids, con_papelera: bool = False) -> dict[int, dict]:
     async with SesionQillqasqa() as sesion:
         vivos = {d.id: describir(d)
                  for d in (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars()}
+        # Quién REVISA y quién RESPONDE por el documento (2026-12-11, Edison: «debería decir revisor, y responsable soy
+        # yo»): si quien lo tiene lo recibió como revisor, `revisor_id` es él y `a_cargo_id`, quien lo envió a revisión.
+        for a in (await sesion.execute(select(Asignacion).where(Asignacion.documento_id.in_(set(vivos)))
+                                       .order_by(Asignacion.creado_en, Asignacion.id))).scalars():
+            if getattr(a, "documento_id", None) in vivos:
+                vivos[a.documento_id]["_ultima"] = a
+        for d in vivos.values():
+            a = d.pop("_ultima", None)
+            if a is not None and a.funcion == "revisor" and a.responsable_id and a.responsable_id == d["responsable_id"]:
+                d.update(revisor_id=a.responsable_id, a_cargo_id=a.asignado_por)
         if not con_papelera or len(vivos) == len(ids):
             return vivos
         # Sin filtrar por `restaurado_en`: restaurar crea un BORRADOR NUEVO con otro id, así que el id de antes NO
@@ -484,22 +494,52 @@ async def encargados() -> list[dict]:
             select(Documento).where(Documento.responsable_id.is_not(None), _publico()))).scalars()]
 
 
-async def tramites(dias: int) -> list[dict]:
-    """Los oficios numerados de los últimos `dias` con el paso del trámite que les toca (adjuntos, ámbito y
-    servicios/tramite.py): la ficha más {paso, interno}; `paso` vacío si no le toca nada."""
-    from datetime import datetime, timedelta, timezone
-
+async def situaciones(ids) -> dict[int, dict]:
+    """En qué va cada documento pedido, en breve: {id: {clave, texto, ayuda}} (`tramite.situacion_breve`). Es para
+    quien CITA un documento desde otro módulo (la Agenda junto a cada vínculo, 2026-12-13). Lo eliminado no sale."""
     from qillqasqa.modelos import Documento
     from qillqasqa.servicios import adjuntos as svc_adjuntos
     from qillqasqa.servicios import ambito as svc_ambito
     from qillqasqa.servicios import tramite
     from qillqasqa.db import SesionQillqasqa
 
+    ids = {int(i) for i in ids or () if i}
+    if not ids:
+        return {}
+    async with SesionQillqasqa() as sesion:
+        docs = (await sesion.execute(select(Documento).where(Documento.id.in_(ids)))).scalars().all()
+        if not docs:
+            return {}
+        cat = await svc_adjuntos.por_categoria(sesion, [d.id for d in docs])
+        congreso = await svc_ambito.indice_congreso(sesion)
+        return {d.id: tramite.situacion_breve(
+            d.estado, d.numero,
+            tramite.de_categoria(d, cat.get(d.id, {"firmado": None, "recepciones": []}), svc_ambito.clasificar(d, congreso)))
+            for d in docs}
+
+
+async def tramites(dias: int) -> list[dict]:
+    """Los oficios numerados de los últimos `dias` con el paso del trámite que les toca (adjuntos, ámbito y
+    servicios/tramite.py): la ficha más {paso, interno}; `paso` vacío si no le toca nada."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import and_, or_
+
+    from qillqasqa.modelos import Asignacion, Documento
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+    from qillqasqa.servicios import ambito as svc_ambito
+    from qillqasqa.servicios import tramite
+    from qillqasqa.db import SesionQillqasqa
+
     desde = datetime.now(timezone.utc) - timedelta(days=dias)
+    # Además de los recientes, los APROBADOS que alguien encargó firmar, tengan la antigüedad que tengan (2026-12-11):
+    # quien recibe el encargo de firmar debe ver su tarea aunque el oficio se numerara hace meses.
+    por_firmar = select(Asignacion.documento_id).where(Asignacion.funcion == "firmante")
     async with SesionQillqasqa() as sesion:
         docs = (await sesion.execute(select(Documento).where(
             Documento.numero.is_not(None), _publico(),
-            Documento.estado.not_in(("ARCHIVADO", "ANULADO")), Documento.creado_en >= desde))).scalars().all()
+            Documento.estado.not_in(("ARCHIVADO", "ANULADO")),
+            or_(Documento.creado_en >= desde, and_(Documento.estado == "APROBADO", Documento.id.in_(por_firmar)))))).scalars().all()
         cat = await svc_adjuntos.por_categoria(sesion, [d.id for d in docs])
         congreso = await svc_ambito.indice_congreso(sesion)
         salida = []
@@ -815,7 +855,7 @@ def _destinatarios(d) -> dict:
     return {**breve(d), "tipo": d.tipo, "multiple": d.tipo.startswith("oficio_multiple") or len(lineas) > 1,
             "destinatarios": lineas, "institucion": str(campos.get("destinatario_institucion") or "").strip(),
             "copias": [f"{c['clave']} — {c['cargo']}" if c["cargo"] and c["cargo"] != c["clave"] else c["clave"]
-                       for c in svc_copias.con_cargo(str(campos.get("con_copia") or ""))]}
+                       for c in svc_copias.con_cargo(svc_copias.del_documento(campos))]}
 
 
 async def destinatarios_de(doc_id: int) -> dict | None:
@@ -1515,8 +1555,162 @@ async def de_destinatario(persona: dict | None = None, institucion: dict | None 
     async with SesionQillqasqa() as sesion:
         docs = list((await sesion.execute(select(Documento))).scalars().all())
         idx = await svc_inst.indice(sesion) if institucion else None
-    filas = enviados_a(docs, persona, institucion, idx, ver)
-    return {"total": len(filas), "documentos": filas[:limite]}
+        filas = enviados_a(docs, persona, institucion, idx, ver)
+        total, filas = len(filas), filas[:limite]
+        await _con_entrega(sesion, docs, filas)
+    return {"total": total, "documentos": filas}
+
+
+async def _con_entrega(sesion, docs, filas: list[dict]) -> None:
+    """A cada fila de `enviados_a`, en qué va (`situacion`: {clave, texto, ayuda}), por qué medios salió (`medios`,
+    claves de `tramite.MEDIOS`) y si tiene un documento de respuesta (`respondido`). 2026-12-13, Edison, en el historial
+    de trato: «que me indique sutil y elegantemente el estado del documento y por qué medios se envió»."""
+    from qillqasqa.servicios import adjuntos as svc_adjuntos
+    from qillqasqa.servicios import ambito as svc_ambito
+    from qillqasqa.servicios import plazos, tramite
+
+    if not filas:
+        return
+    ids = [f["id"] for f in filas]
+    por_id = {d.id: d for d in docs}
+    cat = await svc_adjuntos.por_categoria(sesion, ids)
+    congreso = await svc_ambito.indice_congreso(sesion)
+    respondidos = await plazos.con_respuesta_documental(sesion, ids)
+    vacio = {"firmado": None, "recepciones": [], "envios": []}
+    for f in filas:
+        d = por_id[f["id"]]
+        c = cat.get(d.id, vacio)
+        f["situacion"] = tramite.situacion_breve(d.estado, d.numero, tramite.de_categoria(d, c, svc_ambito.clasificar(d, congreso)))
+        f["medios"] = tramite.medios_de(c)
+        f["respondido"] = d.id in respondidos
+
+
+def documentos_de_personas(docs, personas: list[dict], ver=lambda d: True) -> dict[int, list]:
+    """Los documentos propios que van a cada contacto del Directorio (destinatario o copia): {persona_id: [documento]},
+    solo los que tienen alguno. Se reconoce como en su ficha (`enviados_a`): por el número, por el vínculo puesto a mano
+    o por su nombre. Pura."""
+    from qillqasqa.servicios import destinos as svc_destinos
+    from qillqasqa.servicios import documentos_de_contacto as ddc
+    from qillqasqa.servicios import matriz as svc_matriz
+    from qillqasqa.servicios.destinatario_vinculo import vinculo
+    from qillqasqa.tipos import es_externo
+
+    # `ddc.misma_persona` para todas las fichas a la vez: es ella si el nombre es igual o si todas las palabras clave de
+    # la ficha están en lo escrito. Cada ficha se guarda bajo su primera palabra clave, y de un nombre escrito solo se
+    # miran las fichas guardadas bajo alguna de sus palabras (comparar una por una tardaba 20 s con 1700 contactos).
+    por_palabra: dict[str, list[tuple[int, str, frozenset]]] = {}
+    for x in personas or []:
+        nombre = str(x.get("nombre") or "")
+        claves = ddc.claves_de_nombre(nombre)
+        if len(claves) >= 2 and svc_matriz.clave_persona(nombre):
+            por_palabra.setdefault(claves[0], []).append((int(x["id"]), svc_matriz.clave_persona(nombre), frozenset(claves)))
+
+    def fichas_de(escrito: str) -> list[int]:
+        a = svc_matriz.clave_persona(escrito)
+        if not a:
+            return []
+        palabras = set(ddc._palabras(a))
+        return [i for w in palabras for i, b, claves in por_palabra.get(w, ()) if a == b or claves <= palabras]
+
+    parecidos: dict[str, list[int]] = {}   # nombre del documento → fichas que se llaman así
+    suyos_de: dict[int, list] = {}
+    for d in docs:
+        if es_externo(d.tipo) or not ver(d) or (d.estado == "ARCHIVADO" and d.numero is None):
+            continue
+        campos = ddc.campos_en_texto(d.campos)
+        ids: set[int] = set()
+        persona_doc, _ = vinculo(campos)
+        if persona_doc is not None:
+            ids.add(persona_doc)
+        a_mano = {str(k): {int(x) for x in (v or []) if str(x).isdigit()} for k, v in (getattr(d, "vinculos", None) or {}).items()}
+        for suyos in a_mano.values():
+            ids |= suyos
+        lista = svc_destinos.de_campos(campos)
+        principales = sum(1 for x in lista if x["rol"] == "destinatario")
+        for dest in lista:
+            if dest["clave"] in a_mano:
+                continue
+            # La misma regla de la ficha (`ddc.de_persona`): toda persona que se llama así, salvo que el número del
+            # documento diga que su único destinatario es otra (un homónimo). Antes solo contaba con un único contacto
+            # de ese nombre exacto, y a quien tenía una ficha repetida o inactiva no le salía nada (2026-12-13).
+            clave = dest["clave"]
+            if clave not in parecidos:
+                parecidos[clave] = fichas_de(clave)
+            unico = dest["rol"] == "destinatario" and principales == 1
+            for i in parecidos[clave]:
+                if not (unico and persona_doc is not None and persona_doc != i):
+                    ids.add(i)
+        for i in ids:
+            suyos_de.setdefault(i, []).append(d)
+    return suyos_de
+
+
+def conteo_de_personas(docs, personas: list[dict], ver=lambda d: True) -> dict[int, int]:
+    """Cuántos documentos propios van a cada contacto: {persona_id: n} (2026-12-13, el indicador de la lista). Pura."""
+    return {i: len(ds) for i, ds in documentos_de_personas(docs, personas, ver).items()}
+
+
+def resumen_de_trato(filas: list[dict]) -> dict:
+    """De las filas de un contacto (con `situacion`, `medios` y `respondido` de `_con_entrega`), lo que la lista dice de
+    un vistazo: {n, por_enviar, enviados, respondidos, medios}. «Por enviar» = aún no salió (borrador a firmado);
+    una respuesta solo cuenta en lo que salió. Pura."""
+    from qillqasqa.servicios import tramite
+
+    aun_no = {"borrador", "en_revision", "aprobado", "observado", "por_firmar", "firmado"}
+    salio = [f for f in filas if (f.get("situacion") or {}).get("clave") not in aun_no]
+    usados = {m for f in salio for m in f.get("medios") or []}
+    return {"n": len(filas), "por_enviar": len(filas) - len(salio), "enviados": len(salio),
+            "respondidos": sum(1 for f in salio if f.get("respondido")),
+            "medios": [m for m in tramite.MEDIOS if m in usados]}
+
+
+async def _docs_y_ver(usuario_id):
+    from qillqasqa.db import SesionQillqasqa
+    from qillqasqa.modelos import Documento
+    from qillqasqa.servicios.visibilidad import visible_para
+
+    usuario = await _quien(usuario_id) if usuario_id else None
+    ver = (lambda d: visible_para(d, usuario)) if usuario is not None else _es_publico
+    return SesionQillqasqa, Documento, ver
+
+
+async def conteo_por_persona(personas: list[dict], usuario_id: int | None = None) -> dict[int, int]:
+    """`conteo_de_personas` sobre todos los documentos, con lo que esa cuenta ve en la bandeja (sin ella, lo público)."""
+    Sesion, Documento, ver = await _docs_y_ver(usuario_id)
+    async with Sesion() as sesion:
+        docs = list((await sesion.execute(select(Documento))).scalars().all())
+    return conteo_de_personas(docs, personas, ver)
+
+
+async def trato_por_persona(personas: list[dict], usuario_id: int | None = None) -> dict[int, dict]:
+    """El trato con cada contacto, de un vistazo: {persona_id: `resumen_de_trato`} (2026-12-13, Edison: «¿cómo sé que he
+    enviado un documento a un contacto sin abrirlo, si fue respondido y por qué medio?»). Una lectura de los documentos
+    y otra de sus cargos y respuestas, para todos a la vez."""
+    Sesion, Documento, ver = await _docs_y_ver(usuario_id)
+    async with Sesion() as sesion:
+        docs = list((await sesion.execute(select(Documento))).scalars().all())
+        suyos = documentos_de_personas(docs, personas, ver)
+        fila_de = {d.id: {"id": d.id} for ds in suyos.values() for d in ds}
+        await _con_entrega(sesion, docs, list(fila_de.values()))
+    return {i: resumen_de_trato([fila_de[d.id] for d in ds]) for i, ds in suyos.items()}
+
+
+async def via_previa(persona: dict | None = None, institucion: dict | None = None, excepto: int | None = None) -> dict | None:
+    """La vía que ya se usó con ese destinatario en sus documentos de antes (`tramite.via_previa`), sin contar el
+    documento `excepto` (el que se está por enviar). Mira sus 40 más recientes."""
+    from qillqasqa.db import SesionQillqasqa
+    from qillqasqa.modelos import Documento
+    from qillqasqa.servicios import instituciones_destino as svc_inst
+    from qillqasqa.servicios import tramite
+
+    if not persona and not institucion:
+        return None
+    async with SesionQillqasqa() as sesion:
+        docs = list((await sesion.execute(select(Documento))).scalars().all())
+        idx = await svc_inst.indice(sesion) if institucion and not persona else None
+        filas = [f for f in enviados_a(docs, persona, None if persona else institucion, idx) if f["id"] != excepto][:40]
+        await _con_entrega(sesion, docs, filas)
+    return tramite.via_previa(filas)
 
 
 async def rellenar_vinculos(personas: list[dict], instituciones: list[dict], aplicar: bool = False) -> dict:
@@ -1621,7 +1815,7 @@ async def documentos_de_ruta(tipos: list[str] | None = None) -> list[dict]:
     return salida
 
 
-NOMBRES = ("documento", "recientes", "descripciones", "externos", "mapa", "archivos", "seguimiento_pegado", "para_openproject", "fichas", "encargados", "tramites", "breves", "citado", "por_expediente",
+NOMBRES = ("conteo_por_persona", "trato_por_persona", "documento", "recientes", "descripciones", "externos", "mapa", "archivos", "seguimiento_pegado", "para_openproject", "fichas", "encargados", "tramites", "situaciones", "breves", "citado", "por_expediente",
            "por_numero", "referencias", "entregable", "archivos_del_envio", "imagen_del_documento", "borrador_respuesta", "borrador_ampliacion", "tabla_vinculada", "respuesta_recibida",
            "citables", "respuesta_retirada", "destinatarios_de", "esperan_respuesta", "texto", "fuentes", "consolidado",
            "por_estado", "cuantos_por_estado", "publicos", "entrega", "historial",

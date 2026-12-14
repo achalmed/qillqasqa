@@ -21,6 +21,7 @@ from qillqasqa.api import (
 from qillqasqa.api import hojas as api_hojas
 from qillqasqa.api import mesa as api_mesa
 from qillqasqa.api import personal as api_personal
+from qillqasqa.api import puerta_firma as api_puerta
 from qillqasqa.api import referencias as api_referencias
 from qillqasqa.servicios import bitacora, documentos_contrato, proyectos_contrato
 from qillqasqa import db as qillqasqa_db
@@ -57,6 +58,9 @@ DOCUMENTOS = Manifiesto(
         envios.router, envios.router_ajustes,
         # El espacio personal de UNA cuenta (2026-11-18): su perfil y «Mi archivo»; solo para su dueño.
         api_personal.router,
+        # La puerta de firma (2026-12-11): firmar en otra laptop con un código temporal. Su cara pública no pide
+        # sesión: pide el código (api/puerta_firma.py).
+        api_puerta.router, api_puerta.router_publico,
     ],
     # No se apaga: no tiene prefijos en el registro de módulos encendibles (servicios/modulos.py).
     prefijos=(),

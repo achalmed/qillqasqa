@@ -56,7 +56,7 @@ export default function AvisoRepetido({ documentoId, campos, numerado }: {
       sx={{ mb: 1.5, borderRadius: 2, '& .MuiAlert-message': { flex: 1 } }}
       action={(
         <>
-          <Button size="small" color="inherit" onClick={() => navegar(`/documentos/${p.id}`)}>Abrir</Button>
+          <Button size="small" color="inherit" data-ruta={`/documentos/${p.id}`} onClick={() => navegar(`/documentos/${p.id}`)}>Abrir</Button>
           <Button size="small" color="inherit" onClick={descartar}>No es el mismo</Button>
         </>
       )}

@@ -142,7 +142,7 @@ async def por_categoria(
         else:
             # La fecha del cargo: la de recepción que dice (2026-10-26) o, en los de antes, cuándo se subió. De ahí
             # corre el plazo de respuesta (servicios/plazos.py).
-            entrada["recepciones"].append({"id": a.id, "etiqueta": a.etiqueta,
+            entrada["recepciones"].append({"id": a.id, "etiqueta": a.etiqueta, "medio": a.medio or "",
                                            "fecha": a.fecha_recepcion or (a.subido_en.date().isoformat() if a.subido_en else "")})
     envios = (await sesion.execute(
         select(EnvioDocumento).where(
@@ -172,14 +172,20 @@ _LIMA = ZoneInfo("America/Lima")
 
 
 def _por_destinatario(recepciones: list[dict], envios: list[dict], estados: tuple[str, ...], total: int) -> int:
-    """Cuántos destinatarios quedan cubiertos por un cargo o por un envío en `estados`. Con un solo destinatario
+    """Cuántos DESTINATARIOS quedan cubiertos por un cargo o por un envío en `estados`. Con un solo destinatario
     (o ninguno), cualquier cargo o envío vale; con varios, el envío cuenta para el destinatario que aún no tiene su
-    cargo (la etiqueta del cargo es la clave del destinatario). Pura."""
+    cargo (la etiqueta del cargo es la clave del destinatario). Pura.
+
+    Se cuentan destinatarios, no cargos (2026-12-11, Edison: «enviar un documento por sus diferentes canales y registrar
+    la constancia de cada uno»): el mismo destinatario con su cargo de mesa de partes, el del correo y el de WhatsApp es
+    UNO. Antes cada cargo sumaba, y dos cargos del primero de dos destinatarios daban el oficio por enviado a ambos. Un
+    cargo sin etiqueta (subido en lote, sin decir de quién) sigue contando por sí solo."""
     extra = {e.get("clave") or "" for e in envios if e.get("estado") in estados and e.get("rol") != "copia"}
     if total <= 1:
-        return len(recepciones) or (1 if extra else 0)
-    con_cargo = {(r.get("etiqueta") or "").strip() for r in recepciones}
-    return len(recepciones) + len(extra - con_cargo)
+        return 1 if recepciones or extra else 0
+    con_cargo = {(r.get("etiqueta") or "").strip() for r in recepciones} - {""}
+    sin_nombre = sum(1 for r in recepciones if not (r.get("etiqueta") or "").strip())
+    return min(total, len(con_cargo) + sin_nombre + len(extra - con_cargo))
 
 
 def constancias(c: dict, total: int) -> int:
@@ -326,7 +332,7 @@ def copia_del_archivo(stem: str, campos: dict | None) -> str | None:
     destinos = [ln.split(" — ", 1)[0] for ln in str(linea_por_elemento(campos.get("destinatario_nombre")) or "").splitlines()]
     if any(coincide(d) for d in destinos if d.strip()):
         return None
-    return next((c["clave"] for c in svc_copias.con_cargo(str(campos.get("con_copia") or "")) if coincide(c["clave"])), None)
+    return next((c["clave"] for c in svc_copias.con_cargo(svc_copias.del_documento(campos)) if coincide(c["clave"])), None)
 
 
 async def reconocer_en_carpeta(

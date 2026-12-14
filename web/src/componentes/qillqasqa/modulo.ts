@@ -39,6 +39,8 @@ export const DOCUMENTOS = definirModuloWeb({
     { etiqueta: 'Sincronizar', ruta: '/sincronizar', icono: CloudSyncOutlinedIcon, ayuda: 'Copiar los documentos a este dispositivo' },
   ],
   cargar: () => import('../../paginas/Bandeja'),
+  // La puerta de firma (2026-12-11): la laptop que firma entra con un código temporal, sin sesión ni marco.
+  publicas: [{ ruta: '/firma/*', cargar: () => import('../../paginas/PuertaFirma') }],
   pantallas: [
     // Formato Word (2026-10-19): varios documentos en un espacio de trabajo, cada uno con su registro.
     { ruta: '/documentos/word', cargar: () => import('../../paginas/FormatoWord') },

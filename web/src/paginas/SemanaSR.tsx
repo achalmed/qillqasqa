@@ -9,7 +9,7 @@
  * registrar el ISR). Cada sección se monta una vez y se oculta (no se desmonta)
  * para no perder lo que se está escribiendo al cambiar de pestaña.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import Box from '@mui/material/Box'
 import Alert from '@mui/material/Alert'
@@ -22,6 +22,7 @@ import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
 import PictureAsPdfOutlinedIcon from '@mui/icons-material/PictureAsPdfOutlined'
 import ReceiptLongOutlinedIcon from '@mui/icons-material/ReceiptLongOutlined'
 import { Etiquetas, ProveedorSala, useSala } from '../componentes/Presencia'
+import CabeceraSemana from '../componentes/semana/CabeceraSemana'
 import DatosSemana from '../componentes/semana/DatosSemana'
 import Actividades from '../componentes/semana/Actividades'
 import Pedidos from '../componentes/semana/Pedidos'
@@ -106,6 +107,19 @@ export default function SemanaSR() {
     opciones.push({ clave: 'rendicion', etiqueta: 'Rendición', icono: <ReceiptLongOutlinedIcon />, activa: false, alPulsar: () => irA(`/rendiciones?semana=${id}`) })
   }
   const tema = s ? temaDe(s) : ''
+  // El alto de la cabecera (contexto, anillos y pasos): la pestaña del informe, que ocupa justo la ventana, lo descuenta.
+  const cabecera = useRef<HTMLDivElement | null>(null)
+  const [altoCabecera, setAltoCabecera] = useState(0)
+  const hayCabecera = Boolean(s && voc)
+  useEffect(() => {
+    const el = cabecera.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const medir = () => setAltoCabecera(Math.ceil(el.getBoundingClientRect().height))
+    medir()
+    const o = new ResizeObserver(medir)
+    o.observe(el)
+    return () => o.disconnect()
+  }, [hayCabecera])
   // Sala de presencia: etiquetas con el nombre de quien escribe en cada campo.
   const sala = useSala(id ? `sala:sr:${id}` : null)
 
@@ -115,7 +129,7 @@ export default function SemanaSR() {
       <ProveedorSala sala={sala}>
       {/* Las citas escritas en los textos son relaciones de ESTA semana (AreaMarkdown). */}
       <OrigenCitas.Provider value={id ? `sr:${id}` : null}>
-      <Box sx={{ px: { xs: 1.5, sm: 2.5 }, py: { xs: 1.5, sm: 2.5 }, maxWidth: 1500, width: '100%', mx: 'auto' }}>
+      <Box sx={{ px: { xs: 1.5, sm: 2.5 }, py: { xs: 1.5, sm: 2.5 }, maxWidth: 1500, width: '100%', mx: 'auto', '--semana-cabecera': `${altoCabecera}px` }}>
         {sala.presentes.length > 0 && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, fontSize: 13, color: 'text.secondary' }}>
             También en esta semana: <Etiquetas personas={sala.presentes} />
@@ -123,6 +137,9 @@ export default function SemanaSR() {
         )}
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {(!s || !voc) && !error && <LinearProgress />}
+        {/* De un vistazo (2026-12-13): cuándo fue, cuánto lleva y por dónde va su informe. Tocar un paso o un anillo
+            lleva a su sección. En la pestaña del informe, solo el contexto y los pasos: el alto es del editor. */}
+        {s && voc && <Box ref={cabecera} sx={{ display: 'flow-root' }}><CabeceraSemana s={s} compacta={seccion === 'textos'} alIr={ir} /></Box>}
         {s && voc && SECCIONES.filter((c) => vistas.has(c)).map((c) => {
           const props = { s, voc, recargar, avisar }
           return (

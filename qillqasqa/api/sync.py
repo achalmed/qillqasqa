@@ -53,9 +53,9 @@ from fastapi import File, Form, UploadFile
 from sqlalchemy import select
 
 from qillqasqa.api.adjuntos import SIN_NUMERO, _exigir_firmado_valido
-from qillqasqa.modelos import Adjunto, Documento
+from qillqasqa.modelos import Adjunto, Documento, Evento
 from qillqasqa.servicios import adjuntos as svc_adjuntos
-from qillqasqa.servicios import bitacora, envio, nombres, vigencia
+from qillqasqa.servicios import bitacora, envio, nombres, validar_firmado, vigencia
 from qillqasqa.servicios.carpetas import carpeta as carpeta_de
 
 _RE_R = _re.compile(r"\s*\[\s*R\s*\]\s*$", _re.I)
@@ -105,27 +105,24 @@ async def _documento_de(sesion: AsyncSession, nombre: str, ruta: str) -> Documen
     return candidatos[0] if len(candidatos) == 1 else None
 
 
-@router.post("/firmado")
-async def incorporar_firmado(
-    archivo: UploadFile = File(...),
-    ruta: str = Form(""),
-    usuario: Usuario = Depends(usuario_actual),
-    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+async def _anotar_anterior(sesion: AsyncSession, doc: Documento, usuario: Usuario, nombre: str, motivo: str) -> None:
+    """Deja en el historial que llegó un firmado de una versión anterior, una sola vez por archivo y versión: si la
+    carpeta no pudo apartarlo, lo manda en cada sincronización y el historial no tiene por qué repetirlo."""
+    detalle = f"No se incorporó «{nombre}»: {motivo}"[:1000]
+    ya = (await sesion.execute(select(Evento.id).where(
+        Evento.documento_id == doc.id, Evento.accion == "firmado_anterior", Evento.detalle == detalle).limit(1))).first()
+    if not ya:
+        bitacora.registrar(sesion, doc.id, usuario, "firmado_anterior", detalle)
+        await sesion.commit()
+
+
+async def incorporar_en(
+    sesion: AsyncSession, doc: Documento, archivo: UploadFile, contenido: bytes, nombre: str, usuario: Usuario,
+    desde: str = "la carpeta sincronizada",
 ) -> dict:
-    """Incorpora un «…[R].pdf» hallado en la carpeta sincronizada como FIRMADO de su documento.
-    Idempotente: el mismo archivo (sha256) no se registra dos veces. Respuestas:
-    incorporado · ya_estaba · retirado (se quitó a propósito: no vuelve) · pendiente (con `motivos`, y el archivo
-    se queda donde está)."""
-    if usuario.rol == "invitado":
-        return {"estado": "pendiente", "motivos": ["Su rol no permite subir firmados."]}
-    contenido = await archivo.read()
-    await archivo.seek(0)
-    nombre = archivo.filename or _Path(ruta).name
-    doc = await _documento_de(sesion, nombre, ruta)
-    if doc is None:
-        return {"estado": "pendiente", "motivos": ["No se pudo saber de qué documento es (ni por el nombre ni por la carpeta)."]}
-    if doc.numero is None:   # el orden del trámite lo impone el servidor (GD-02)
-        return {"estado": "pendiente", "documento": doc.id, "motivos": [SIN_NUMERO]}
+    """El firmado de un documento YA identificado, con todas sus defensas y en su orden: repetido, quitado a propósito,
+    de una versión anterior, y la validación de siempre. Lo comparten la carpeta sincronizada y la puerta de firma
+    (api/puerta_firma.py), para que un firmado entre igual venga de donde venga. `desde` es cómo lo dice el historial."""
     huella = vigencia.sha256_bytes(contenido)
     repetido = (await sesion.execute(
         select(Adjunto.id).where(Adjunto.documento_id == doc.id, Adjunto.sha256 == huella)
@@ -141,6 +138,14 @@ async def incorporar_firmado(
             f"Este firmado se quitó de Qillqa{_cuando(retiro.retirado_en)}: no se vuelve a incorporar solo.",
             "Si lo quiere de vuelta, súbalo desde la pantalla del documento.",
         ]}
+    # Se firmó una versión que ya cambió (2026-12-11, el oficio múltiple 0019): la secretaria volvió a firmar el PDF
+    # que seguía en su carpeta y entró como bueno. No es un «pendiente» que alguien pueda resolver dejándolo ahí: no
+    # entra, se dice por qué y la carpeta lo aparta, para que no acompañe al PDF vigente como si fuera su firmado.
+    base = carpeta_de(doc)
+    generado = base / doc.pdf_archivo if base and doc.pdf_archivo else None
+    if anterior := validar_firmado.version_anterior(contenido, generado):
+        await _anotar_anterior(sesion, doc, usuario, nombre, anterior)
+        return {"estado": "anterior", "documento": doc.id, "motivos": [anterior]}
     try:
         await _exigir_firmado_valido(sesion, doc, archivo, None, usuario)
     except Exception as e:  # noqa: BLE001 — 422 con los motivos
@@ -148,9 +153,33 @@ async def incorporar_firmado(
         motivos = det.get("motivos", [str(det)]) if isinstance(det, dict) else [str(det or e)]
         return {"estado": "pendiente", "documento": doc.id, "motivos": motivos}
     adj = await svc_adjuntos.guardar(sesion, doc, archivo, usuario, categoria="firmado")
-    bitacora.registrar(sesion, doc.id, usuario, "adjunto", f"Firmado incorporado desde la carpeta sincronizada «{nombre}»")
+    bitacora.registrar(sesion, doc.id, usuario, "adjunto", f"Firmado incorporado desde {desde} «{nombre}»")
     await vigencia.sellar_firmado(sesion, doc, adj)
     await envio.marcar_firmado(sesion, doc, usuario)
     enviado = await envio.verificar(sesion, doc, usuario)
     await sesion.commit()
     return {"estado": "incorporado", "documento": doc.id, "nombre": adj.nombre_original, "envio_automatico": enviado}
+
+
+@router.post("/firmado")
+async def incorporar_firmado(
+    archivo: UploadFile = File(...),
+    ruta: str = Form(""),
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Incorpora un «…[R].pdf» hallado en la carpeta sincronizada como FIRMADO de su documento.
+    Idempotente: el mismo archivo (sha256) no se registra dos veces. Respuestas:
+    incorporado · ya_estaba · retirado (se quitó a propósito: no vuelve) · anterior (se firmó una versión que ya
+    cambió: no entra y la carpeta lo aparta) · pendiente (con `motivos`, y el archivo se queda donde está)."""
+    if usuario.rol == "invitado":
+        return {"estado": "pendiente", "motivos": ["Su rol no permite subir firmados."]}
+    contenido = await archivo.read()
+    await archivo.seek(0)
+    nombre = archivo.filename or _Path(ruta).name
+    doc = await _documento_de(sesion, nombre, ruta)
+    if doc is None:
+        return {"estado": "pendiente", "motivos": ["No se pudo saber de qué documento es (ni por el nombre ni por la carpeta)."]}
+    if doc.numero is None:   # el orden del trámite lo impone el servidor (GD-02)
+        return {"estado": "pendiente", "documento": doc.id, "motivos": [SIN_NUMERO]}
+    return await incorporar_en(sesion, doc, archivo, contenido, nombre, usuario)

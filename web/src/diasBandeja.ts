@@ -1,8 +1,9 @@
 /**
  * Los separadores por día de la bandeja (2026-10-27, Edison: «una línea horizontal muy sutil que separe los
  * documentos por fechas, para ubicar los del día, los de ayer»). Cada fila cae en el día por el que va ordenada:
- * los borradores y el orden «reciente», por su última modificación; los numerados, por su fecha oficial. En el
- * orden por tipo no hay días que separar. Pruebas: pruebas/diasBandeja.test.ts.
+ * el orden «reciente», por su última modificación; los numerados, por su fecha oficial. Los borradores del orden por
+ * número van por su identificador «#125» (2026-12-11, ordenBandeja.ts), así que ahí no hay días que separar, como
+ * tampoco en el orden por tipo. Pruebas: pruebas/diasBandeja.test.ts.
  */
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
@@ -17,7 +18,8 @@ export const diaLocal = (instante: string | Date): string => {
 
 /** El día de la fila según el orden de la lista; '' cuando el orden no va por fecha. Pura. */
 export function claveDia(doc: { numero: number | null; fecha: string | null; actualizado_en: string }, orden: string): string {
-  if (orden === 'reciente' || (orden === 'numero' && doc.numero == null)) return diaLocal(doc.actualizado_en)
+  if (orden === 'reciente') return diaLocal(doc.actualizado_en)
+  if (orden === 'numero' && doc.numero == null) return ''
   if (orden === 'numero') return /^\d{4}-\d{2}-\d{2}/.test(doc.fecha ?? '') ? (doc.fecha as string).slice(0, 10) : diaLocal(doc.actualizado_en)
   return ''
 }
