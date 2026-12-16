@@ -13,9 +13,18 @@ llama lo decide `vigencia.aplicar`; aquí solo se ejecuta la anulación:
      los cargos de la versión anulada.
   3. El registro en el STD, que era de la versión anulada, se retira (queda
      en la bitácora y en la nota del STD).
-  4. El expediente firmado se aparta a ``expediente/anulados/``.
-  5. El documento vuelve a «pendiente de firma» = APROBADO si estaba
+  4. Los envíos declarados (WhatsApp, correo, en físico) vuelven a «pendiente»:
+     se envió la versión anulada. Antes seguían contando y, al subir el nuevo
+     firmado, el documento pasaba a ENVIADO sin haberse enviado (2026-12-15, el
+     oficio 0298). El envío hecho queda en la bitácora.
+  5. El expediente firmado se aparta a ``expediente/anulados/``.
+  6. El documento vuelve a «pendiente de firma» = APROBADO si estaba
      FIRMADO / ENVIADO / OBSERVADO_ENVIADO. El NÚMERO no cambia.
+  7. Ese paso de estado se anuncia como cualquier otro (`envio.anunciar_estado`,
+     con `firma_anulada`): el aviso «Firmado — listo para enviar» de la versión
+     anulada sale del chat y de Telegram, y en su lugar queda «Firma anulada —
+     volver a firmar». Antes se quedaba hasta el firmado nuevo y mostraba el PDF
+     que ya no valía (2026-12-15, el oficio 0309 y el oficio múltiple 0020).
 
 Los archivos se mueven con `vigencia.mover`: si la transacción no llega al
 commit, vuelven a su lugar.
@@ -80,6 +89,13 @@ async def anular_firma(
         doc.std_fecha = ""
         doc.std_registrado_por = None
 
+    # Aquí y no arriba: `envios` depende de `envio`, y `vigencia` llama a este módulo.
+    from qillqasqa.servicios import envios as svc_envios
+
+    envios = await vigencia.envios_declarados(sesion, doc)
+    for e in envios:
+        await svc_envios.declarar(sesion, doc, e, usuario, "pendiente")
+
     expediente = vigencia.retirar_expediente(sesion, doc)
 
     anterior = doc.estado
@@ -96,6 +112,8 @@ async def anular_firma(
         )
     if habia_std:
         partes.append(f"registro en el STD retirado ({std})")
+    if envios:
+        partes.append(f"{len(envios)} envío(s) de la versión anulada de vuelta a pendiente")
     if expediente:
         partes.append(f"expediente firmado retirado a expediente/anulados/ ({expediente})")
     bitacora.registrar(
@@ -107,11 +125,26 @@ async def anular_firma(
         + (f"; {'; '.join(partes)}" if partes else "")
         + ". Debe volver a firmarse. El número no cambia.",
     )
+    if anterior != doc.estado:
+        # Aquí y no arriba, como `envios`: `envio` llama a `vigencia`, que llama a este módulo. La clave lleva la hora
+        # porque la de siempre (estado y versión) puede repetir la de un APROBADO anterior y entonces no avisaría.
+        import time
+
+        from qillqasqa.servicios import envio
+
+        from qillqasqa.servicios.reescritura import CALLADO
+
+        await envio.anunciar_estado(
+            sesion, doc, usuario, anterior, extra={"firma_anulada": True, "motivo_anulacion": motivo,
+                                                   **({"sin_aviso_chat": True} if CALLADO.get() else {})},
+            clave=f"doc:{doc.id}:firma_anulada:{anterior}:{time.time_ns()}",
+        )
     return {
         "motivo": motivo,
         "firmados": len(firmados),
         "cargos": [c.etiqueta or c.nombre_original for c in cargos],
         "std": std,
+        "envios": len(envios),
         "expediente": expediente or "",
         "estado_anterior": anterior,
     }

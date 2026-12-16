@@ -106,5 +106,45 @@ test('el aviso corto nombra el archivo y dice qué hacer', () => {
   )
   assert.match(texto, /No se pudo copiar «OM-0019-2026-2027_Reunion\.pdf» \(está abierto/)
   assert.match(texto, /«OM-0019-2026-2027_Reunion\[R\]\.pdf» no entró: Se firmó una versión anterior/)
-  assert.match(avisoDeProblemas([], [{ ruta: R, estado: 'incorporado', apartado: false }]), /sigue en la carpeta/)
+  assert.match(avisoDeProblemas([], [{ ruta: R, estado: 'retirado', apartado: false }]), /sigue en la carpeta/)
+})
+
+// --- Buscar firmados cuesta lo que espera firma, y lo contestado no vuelve a subirse (2026-12-14) ---
+import { carpetasQueEsperan, hayProblemas, madresDe, queHacerConFirmado } from '../src/sync/pendientes.ts'
+
+test('los prefijos del servidor se agrupan por carpeta madre, que se lista una sola vez', () => {
+  const madres = madresDe(['Oficios/OF-0300-', 'Oficios/OF-0299-', 'Cartas/CARTA-0007-', 'Emisores/JP/JPOF-0003-', 'Oficios/'])
+  assert.deepEqual([...madres.keys()], ['Oficios', 'Cartas', 'Emisores/JP'])
+  assert.deepEqual(madres.get('Oficios'), ['OF-0300-', 'OF-0299-'])
+})
+
+test('de 335 carpetas se miran las del documento que espera firma, también con su nombre de antes', () => {
+  const hijas = ['OF-0030-20260901-otro', 'OF-0300-20261213-solicita-reunion', 'OF-0300-20261212-asunto-anterior', 'OF-0301-20261214-x']
+  assert.deepEqual(carpetasQueEsperan(hijas, ['OF-0300-']), ['OF-0300-20261213-solicita-reunion', 'OF-0300-20261212-asunto-anterior'])
+  assert.deepEqual(carpetasQueEsperan(hijas, []), [])
+})
+
+test('un firmado ya contestado no vuelve a subirse: solo se quita, y si lo firman de nuevo sí viaja', () => {
+  const visto = { huella: '900-1', estado: 'ya_estaba', sello: 's1' }
+  assert.equal(queHacerConFirmado(undefined, '900-1', 's1'), 'subir')
+  assert.equal(queHacerConFirmado(visto, '900-1', 's2'), 'quitar')          // aunque el servidor haya cambiado
+  assert.equal(queHacerConFirmado(visto, '950-2', 's1'), 'subir')           // otro archivo con el mismo nombre
+  assert.equal(queHacerConFirmado(visto, '900-1', 's1', true), 'subir')     // «Revisar todo» pregunta de nuevo
+})
+
+test('un pendiente se repite sin subirlo mientras nada cambie en el servidor', () => {
+  const visto = { huella: '900-1', estado: 'pendiente', motivos: ['El texto no coincide.'], sello: 's1' }
+  assert.equal(queHacerConFirmado(visto, '900-1', 's1'), 'recordar')
+  assert.equal(queHacerConFirmado(visto, '900-1', 's2'), 'subir')           // el documento pudo corregirse
+  assert.equal(queHacerConFirmado({ ...visto, sello: '' }, '900-1', ''), 'subir')   // sin sello no hay cómo saberlo
+})
+
+test('el firmado que ya entró y sigue abierto se dice, pero no es un problema', () => {
+  const abierto = [{ ruta: R, estado: 'ya_estaba', apartado: false }]
+  assert.equal(hayProblemas([], abierto), false)
+  assert.match(avisoDeProblemas([], abierto), /ya está en Qillqa; saldrá de la carpeta cuando lo cierre/)
+  assert.equal(hayProblemas([], [{ ruta: R, estado: 'anterior', apartado: true }]), true)
+  assert.equal(hayProblemas([], [{ ruta: R, estado: 'retirado', apartado: false }]), true)
+  assert.equal(hayProblemas([{ ruta: 'a.pdf', motivo: 'x' }], []), true)
+  assert.equal(hayProblemas([], [{ ruta: R, estado: 'incorporado', apartado: true }]), false)
 })

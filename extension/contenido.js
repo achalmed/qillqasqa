@@ -284,7 +284,15 @@
   // Llena los campos VACÍOS que reconoce; devuelve cuántos. Mismas reglas que autocompletar.ts. Hace dos pasadas
   // más (a los 0,7 y 1,6 s): las listas en cascada (departamento → provincia → distrito) y los bloques que la mesa
   // dibuja al elegir una opción recién existen después del primer cambio.
+  // Los valores que el autocompletado puso en la página, para marcarlos en el panel (2026-12-14, Edison: «las que se
+  // completaron automáticamente ya deberían estar marcadas»).
+  const valoresLlenos = new Set()
+  const anotarLleno = (d, clave, valor) => {
+    const vs = clave === 'apellidos' ? [d.apellido_paterno, d.apellido_materno] : Array.isArray(valor) ? valor : [valor]
+    vs.filter(Boolean).forEach((v) => valoresLlenos.add(norm(String(v)).trim()))
+  }
   function rellenar(d, alTerminar) {
+    valoresLlenos.clear()
     document.querySelectorAll('[data-qillqa-lleno]').forEach((e) => { delete e.dataset.qillqaLleno })
     let total = rellenarUnaVez(d)
     let pendientes = 2
@@ -297,6 +305,7 @@
     return total
   }
   function rellenarUnaVez(d) {
+    if (!d.apellidos) d.apellidos = [d.apellido_paterno, d.apellido_materno].filter(Boolean).join(' ')
     const pideIdentidad = Array.from(document.querySelectorAll('select')).some((s) =>
       Array.from(s.options).some((o) => /\bdni\b|identidad/.test(norm(o.text))))
     const reglas = [
@@ -314,6 +323,8 @@
       [/apellido paterno|primer apellido|ap\.? paterno/, 'apellido_paterno'],
       [/apellido materno|segundo apellido|ap\.? materno/, 'apellido_materno'],
       [/razon social|nombre completo|nombres? y apellidos|apellidos y nombres|remitente|solicitante/, 'nombre_completo'],
+      // «Apellidos» a secas (2026-12-14, la mesa del INIA): los dos juntos.
+      [/\bapellidos?\b/, 'apellidos'],
       [/tipo de documento de identidad|tipo de doc.*identidad/, 'tipo_documento'],
       [/digito|verificador/, 'digito_verificador'],
       [/emision/, 'fecha_emision'],
@@ -361,7 +372,9 @@
         const etiqueta = fila && fila.querySelector('label')
         if (etiqueta) propias.push((etiqueta.textContent || '').slice(0, 80))
       }
-      const tec = tecnicas.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]/g, ' ')
+      // «solicitante.correo», «remitente_direccion»: el prefijo dice de quién es el campo, no qué es; con él, todo el
+      // formulario del INIA se llenaba con el nombre completo (2026-12-14).
+      const tec = tecnicas.join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]/g, ' ').replace(/\b(solicitante|remitente|administrado)\b(?=\s+\S)/gi, ' ')
       return norm(`${propias.join(' ')} ${tec}`)
     }
     const fechaEn = (valor, actual) => (/^\d{2}-\d{2}-\d{4}$/.test(actual || '') ? String(valor).replace(/\//g, '-') : valor)
@@ -414,6 +427,7 @@
       }
       el.dataset.qillqaLleno = '1'
       marcar(el)
+      anotarLleno(d, clave, valor)
       llenos++
     })
     // En el STD del Congreso, un documento a otra entidad se dirige como «Externo · Entidad»: se marca esa opción
@@ -516,10 +530,22 @@
     // para saber qué datos ya se pegaron aunque el panel se vuelva a pintar.
     const claveCopiados = 'qillqa-copiados-' + (p.documento.id || '')
     const copiados = new Set(JSON.parse(sessionStorage.getItem(claveCopiados) || '[]'))
+    // Lo que el autocompletado ya puso en la página queda marcado «Llenado», igual que lo copiado a mano.
+    const llenados = new Set(JSON.parse(sessionStorage.getItem(claveCopiados + '-llenos') || '[]'))
+    const filas = []
+    const marcarLlenados = () => {
+      filas.forEach((f) => {
+        if (!valoresLlenos.has(norm(String(f.valor)).trim()) || copiados.has(f.etiqueta)) return
+        f.fila.classList.add('ok'); f.c.textContent = 'Llenado'
+        llenados.add(f.etiqueta)
+      })
+      sessionStorage.setItem(claveCopiados + '-llenos', JSON.stringify([...llenados]))
+    }
     const dato = (etiqueta, valor, obtener) => {
       const ya = copiados.has(etiqueta)
-      const c = el('span', { class: 'c' }, ya ? 'Copiado' : 'Copiar')
-      const fila = el('div', { class: ya ? 'dato ok' : 'dato', title: 'Copiar', on: { click: async () => {
+      const lleno = !ya && !obtener && llenados.has(etiqueta)
+      const c = el('span', { class: 'c' }, ya ? 'Copiado' : lleno ? 'Llenado' : 'Copiar')
+      const fila = el('div', { class: ya || lleno ? 'dato ok' : 'dato', title: 'Copiar', on: { click: async () => {
         try {
           await copiar(obtener ? await obtener() : valor)
           fila.classList.add('ok'); c.textContent = 'Copiado'
@@ -527,6 +553,7 @@
           sessionStorage.setItem(claveCopiados, JSON.stringify([...copiados]))
         } catch (e) { decir(e.message, true) }
       } } }, el('div', { class: 'x' }, el('div', { class: 'e' }, etiqueta), el('div', { class: 'v' }, valor)), c)
+      if (!obtener) filas.push({ etiqueta, valor, fila, c })
       return fila
     }
     const revelar = async (cred, ing) => {
@@ -545,7 +572,7 @@
     const cuerpo = el('div', { class: 'cuerpo' },
       el('div', { class: 'acciones' },
         el('button', { class: 'btn pri', on: { click: () => {
-          const contar = (n) => decir(n ? `${n} campo(s) llenados, con borde dorado. Revíselos antes de ${modo === 'seguimiento' ? 'consultar' : 'enviar'}.` : 'No se reconoció ningún campo vacío en esta página.', !n)
+          const contar = (n) => { marcarLlenados(); decir(n ? `${n} campo(s) llenados, con borde dorado. Revíselos antes de ${modo === 'seguimiento' ? 'consultar' : 'enviar'}.` : 'No se reconoció ningún campo vacío en esta página.', !n) }
           contar(rellenar(datos, contar))
         } } }, modo === 'std' ? 'Autocompletar el STD' : modo === 'seguimiento' ? 'Autocompletar la consulta' : nAprendidos ? `Autocompletar formulario (+${nAprendidos} aprendidos)` : 'Autocompletar formulario'),
         el('div', { class: 'fila2' },
@@ -630,7 +657,7 @@
       el('button', { title: 'Minimizar', on: { click: () => { sessionStorage.setItem('qillqa-mesa-min', '1'); pintar() } } }, '—'),
       el('button', { title: 'Cerrar en esta pestaña', on: { click: () => { pedirAlFondo({ tipo: 'ocultar' }); raiz.remove(); raiz = null } } }, '✕'),
     )
-    const panel = el('div', { class: 'panel' }, cab, cuerpo, el('div', { class: 'pie' }, 'Pulse un dato para copiarlo · el autocompletado no envía nada'))
+    const panel = el('div', { class: 'panel' }, cab, cuerpo, el('div', { class: 'pie' }, 'Pulse un dato para copiarlo · lo llenado solo queda marcado · nada se envía'))
     sombra.append(panel)
 
     // Arrastrar por la cabecera.

@@ -258,3 +258,187 @@ async def resumen(sesion, doc: Documento, campos: dict, cuerpo: dict | None = No
     if abiertas:
         poner("Observaciones sin levantar", f"{len(abiertas)}: revíselas antes de numerar", aviso=True)
     return salida
+
+
+# --- Las alertas de la revisión (2026-12-15, Semana de Representación) ------------------------------------------------
+# Salieron oficios que INVITABAN a reuniones que una comisión había pedido por Mesa de Partes (con su hora y su sede), y a
+# destinatarios que no eran los titulares de su organización: un asesor recibió dos. El prompt 17 y el skill de
+# documentos administrativos ya lo exigían; ahora lo mira el sistema. Una alerta no bloquea a ciegas: sale en la revisión
+# antes de numerar y quien numera la marca como leída (o corrige y vuelve). Puras, salvo `alertas`.
+
+_RE_REUNION = r"\b(reunion(es)?|mesa (de )?trabajo|mesa tecnica|audiencia|visita de trabajo|sesion de trabajo|convoca\w*)\b"
+# Lo que dice «pide una reunión» en un recibido: la naturaleza que confirmó la persona al registrarlo o, sin ella, su texto.
+_NATURALEZAS_REUNION = ("solicitud_reunion", "citacion")
+# Qué tan atrás se busca: un pedido de reunión de hace medio año ya no es el que este oficio responde.
+DIAS_PEDIDO = 120
+# Cargos que no son titulares de su organización: un oficio va al titular (prompt 17, 1.4.0).
+_RE_NO_TITULAR = r"^(asesor|asesora|asistente|secretari[oa] (tecnic|de despacho)|especialista|coordinador(a)? de despacho)\b"
+
+
+def es_reunion(asunto: str, cuerpo_texto: str = "") -> bool:
+    """El oficio trata de una reunión (la invita, la confirma o la propone). Pura."""
+    import re
+
+    return bool(re.search(_RE_REUNION, _norma(f"{asunto} {cuerpo_texto}")))
+
+
+def pide_reunion(f: dict) -> bool:
+    """Un recibido de la Mesa de Partes («recibidos.v1») pide una reunión. Pura."""
+    import re
+
+    if f.get("naturaleza") in _NATURALEZAS_REUNION:
+        return True
+    if f.get("naturaleza"):
+        # La persona dijo qué es (una invitación a un evento, un pedido, una respuesta): no se adivina encima.
+        return False
+    texto = _norma(" ".join(str(f.get(k) or "") for k in ("asunto", "resumen", "accion_requerida")))
+    return bool(re.search(_RE_REUNION, texto)) or (f.get("atencion") == "agendar" and "reun" in texto)
+
+
+def _reciente(fecha: str, hoy, dias: int = DIAS_PEDIDO) -> bool:
+    from datetime import date
+
+    try:
+        d = date.fromisoformat(str(fecha or "")[:10])
+    except ValueError:
+        return True  # sin fecha legible, se muestra: mejor un aviso de más que un oficio de más
+    return (hoy - d).days <= dias
+
+
+def _palabras(texto: str) -> set[str]:
+    return {p for p in _norma(texto).replace(",", " ").replace(".", " ").split() if len(p) > 3}
+
+
+def es_del_remitente(f: dict, destino: dict) -> bool:
+    """El recibido viene de la persona o la organización a la que va el oficio. Pura.
+
+    `destino`: persona_id, institucion_id (del Directorio, si se reconocieron), nombre, institucion y siglas (lo escrito).
+    Primero por el Directorio (mismo id); si el recibido no está vinculado, por el texto: la institución escrita dentro de
+    lo que dice el remitente (su nombre, su cargo o el membrete que leyó la Mesa de Partes), o sus siglas como palabra."""
+    import re
+
+    if destino.get("persona_id") and f.get("remitente_persona_id") == destino["persona_id"]:
+        return True
+    if destino.get("institucion_id") and f.get("remitente_institucion_id") == destino["institucion_id"]:
+        return True
+    remite = _norma(" ".join(str(f.get(k) or "") for k in ("remitente", "remitente_cargo", "remitente_membrete")))
+    if not remite:
+        return False
+    inst, membrete = _norma(destino.get("institucion") or ""), _norma(f.get("remitente_membrete") or "")
+    if len(inst) >= 8 and (inst in remite or (len(membrete) >= 8 and membrete in inst)):
+        return True
+    siglas = _norma(destino.get("siglas") or "")
+    if len(siglas) >= 3 and re.search(rf"\b{re.escape(siglas)}\b", remite):
+        return True
+    nombre = _palabras(destino.get("nombre") or "")
+    return len(nombre) >= 2 and nombre <= _palabras(remite)
+
+
+def alertas_reunion(asunto: str, cuerpo_texto: str, recibidos: list[dict], destino: dict,
+                    hoy) -> list[dict]:
+    """Los recibidos del mismo remitente que piden una reunión y no tienen respuesta, si el oficio trata de una. Pura."""
+    if not es_reunion(asunto, cuerpo_texto):
+        return []
+    salida = []
+    for f in recibidos:
+        if f.get("respuesta_documento_id") or f.get("estado") in ("archivada", "papelera", "eliminada"):
+            continue
+        if not (pide_reunion(f) and _reciente(f.get("fecha") or "", hoy) and es_del_remitente(f, destino)):
+            continue
+        nombre = f.get("registro") or f.get("documento") or f.get("nombre_original") or f"el recibido {f.get('id')}"
+        de_quien = f.get("remitente_membrete") or f.get("remitente") or "el mismo remitente"
+        salida.append({
+            "id": f"reunion_pedida:{f.get('id')}", "tipo": "reunion_pedida", "entrada_id": f.get("id"), "registro": nombre,
+            "titulo": f"Este oficio parece responder a {nombre}",
+            "texto": f"{de_quien} pidió la reunión por Mesa de Partes"
+                     + (f" («{str(f.get('asunto'))[:120]}»)" if f.get("asunto") else "")
+                     + ". Vincúlelo en «Documentos recibidos y relacionados» y confirme la reunión con la hora y el "
+                       "lugar que fijó quien la pidió, en vez de invitar."})
+    return salida
+
+
+def alertas_destinatario(campos: dict, reconocido: dict | None, instituciones: dict[int, dict] | None = None) -> list[dict]:
+    """El destinatario que el Directorio reconoce no es de la institución escrita, está «Por confirmar» o no es el
+    titular. Pura. `reconocido`: lo que devuelve «directorio.v1».reconocer ({persona, institucion, motivo});
+    `instituciones`: {id: {parent_id}} para aceptar una unidad de la institución escrita (o al revés)."""
+    import re
+
+    if not reconocido or not reconocido.get("persona"):
+        return []
+    p, inst, motivo = reconocido["persona"], reconocido.get("institucion"), reconocido.get("motivo") or {}
+    nombre = p.get("nombre") or str(campos.get("destinatario_nombre") or "")
+    salida = []
+    if inst and motivo.get("institucion") in ("elegida", "nombre") and p.get("institucion_id") \
+            and not _misma_rama(int(p["institucion_id"]), int(inst["id"]), instituciones or {}):
+        de = (instituciones or {}).get(int(p["institucion_id"]), {}).get("nombre") or "otra institución"
+        salida.append({"id": "destinatario_institucion", "tipo": "destinatario_institucion",
+                       "titulo": "El destinatario no es de la institución escrita",
+                       "texto": f"En el Directorio, {nombre} figura en {de}, no en {inst.get('nombre')}. Coteje con una "
+                                "fuente oficial con fecha antes de numerar; si no se confirma, que salga solo el cargo."})
+    etiquetas = {_norma(str(e)) for e in p.get("etiquetas") or []}
+    if etiquetas & {"por confirmar", "por_confirmar", "verificar"}:
+        salida.append({"id": "destinatario_por_confirmar", "tipo": "destinatario_por_confirmar",
+                       "titulo": "El destinatario está «Por confirmar» en el Directorio",
+                       "texto": f"La ficha de {nombre} no está cotejada con una fuente oficial. Confírmela antes de "
+                                "numerar o deje solo el cargo."})
+    cargo = _norma(p.get("cargo") or str(campos.get("destinatario_cargo") or ""))
+    if re.search(_RE_NO_TITULAR, cargo):
+        salida.append({"id": "destinatario_no_titular", "tipo": "destinatario_no_titular",
+                       "titulo": "El destinatario no es el titular",
+                       "texto": f"{nombre} figura como «{p.get('cargo') or campos.get('destinatario_cargo')}». Un oficio "
+                                "va al titular de la organización; al asesor, a lo sumo en copia."})
+    return salida
+
+
+def _misma_rama(a: int, b: int, instituciones: dict[int, dict]) -> bool:
+    """`a` y `b` son la misma institución o una cuelga de la otra (una comisión del Congreso, una UGEL de su DRE). Pura."""
+    def ancestros(i: int) -> list[int]:
+        cadena, vistos = [i], {i}
+        while (padre := (instituciones.get(cadena[-1]) or {}).get("parent_id")) and padre not in vistos:
+            cadena.append(int(padre))
+            vistos.add(int(padre))
+        return cadena
+    return a == b or b in ancestros(a) or a in ancestros(b)
+
+
+async def alertas(doc: Documento, campos: dict, cuerpo: dict | None = None) -> list[dict]:
+    """Las alertas de la revisión antes de numerar: la reunión que ya pidió alguien por Mesa de Partes y el destinatario
+    que el Directorio no respalda. Sin Mesa de Partes o sin Directorio, lo que se pueda; un fallo no impide numerar."""
+    import logging
+    from datetime import date
+
+    from qillqasqa import puertos
+    from qillqasqa.servicios import exportar_md
+    from qillqasqa.servicios.destinatario_vinculo import vinculo
+    from qillqasqa.servicios.recibidos_documento import recibidos
+
+    log = logging.getLogger("qillqa.documentos")
+    nombre = str(campos.get("destinatario_nombre") or "").strip()
+    institucion = str(campos.get("destinatario_institucion") or "").strip()
+    if "\n" in nombre:
+        nombre = ""  # varios destinatarios: cada cargo de recepción es otro caso
+    salida: list[dict] = []
+    reconocido = None
+    try:
+        persona_id, institucion_id = vinculo(campos)
+        if nombre or institucion or persona_id or institucion_id:
+            reconocido = await puertos.reconocer(nombre, institucion, persona_id, institucion_id)
+        instituciones = {int(i.id): {"nombre": i.nombre, "parent_id": getattr(i, "parent_id", None)}
+                         for i in await puertos.instituciones()} if reconocido and reconocido.get("persona") else {}
+        salida += alertas_destinatario(campos, reconocido, instituciones)
+    except Exception:  # noqa: BLE001 (el Directorio no impide numerar)
+        log.exception("alertas: el Directorio no respondió")
+    mesa = recibidos()
+    if mesa is not None:
+        try:
+            p = (reconocido or {}).get("persona") or {}
+            i = (reconocido or {}).get("institucion") or {}
+            destino = {"persona_id": p.get("id"), "institucion_id": i.get("id"), "nombre": nombre,
+                       "institucion": institucion or i.get("nombre") or "", "siglas": i.get("siglas") or ""}
+            asunto = str(campos.get("asunto") or campos.get("sumilla_solicito") or "")
+            texto = exportar_md.cuerpo_a_md(cuerpo or doc.cuerpo)
+            if es_reunion(asunto, texto):
+                salida += alertas_reunion(asunto, texto, await mesa.todas(), destino, date.today())
+        except Exception:  # noqa: BLE001 (la Mesa de Partes no impide numerar)
+            log.exception("alertas: la Mesa de Partes no respondió")
+    return salida

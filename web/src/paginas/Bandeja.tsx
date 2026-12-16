@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined'
 import CompareOutlinedIcon from '@mui/icons-material/CompareOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
-import VisorComparar from '../componentes/VisorComparar'
 import DialogoCompartir from '../componentes/DialogoCompartir'
 import IosShareOutlinedIcon from '@mui/icons-material/IosShareOutlined'
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined'
@@ -49,6 +48,8 @@ import DialogTitle from '@mui/material/DialogTitle'
 import DialogContent from '@mui/material/DialogContent'
 import DialogActions from '@mui/material/DialogActions'
 import ArrowDropDownIcon from '@mui/icons-material/ArrowDropDown'
+import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward'
+import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward'
 import SearchIcon from '@mui/icons-material/Search'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import CheckCircleIcon from '@mui/icons-material/CheckCircle'
@@ -106,6 +107,7 @@ import DialogoCargo, { type DatosCargo } from '../componentes/DialogoCargo'
 import DialogoRevision from '../componentes/DialogoRevision'
 import DialogoDuplicar from '../componentes/DialogoDuplicar'
 import { alCambiarDocumentos, avisarCambioDocumentos } from '../canalDocumentos'
+import { viva } from '../lecturaViva'
 import QuienLoVe, { pedirEquipo } from '../componentes/QuienLoVe'
 import GroupAddOutlinedIcon from '@mui/icons-material/GroupAddOutlined'
 import { detalleQuienLoVe, rotuloQuienLoVe } from '../quienLoVe'
@@ -534,7 +536,14 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   const [consulta, setConsulta] = useSearchParams()
   // Otra pantalla pide buscar con la Bandeja ya abierta (un panel de la vista dividida): el filtro la sigue.
   const qPedida = consulta.get('q')
-  useEffect(() => { if (qPedida) setFiltro(qPedida) }, [qPedida])
+  // Una vez puesta en el buscador, la `q` sale de la dirección (2026-12-14, Edison: «cuando reinicié se regresa este
+  // filtro»): la vista dividida recuerda la dirección de cada panel, y con `?q=` ahí el filtro volvía en cada recarga
+  // aunque se hubiera borrado.
+  useEffect(() => {
+    if (!qPedida) return
+    setFiltro(qPedida)
+    setConsulta((previa) => { const n = new URLSearchParams(previa); n.delete('q'); return n }, { replace: true })
+  }, [qPedida, setConsulta])
   const desdeMenu = Boolean((useLocation().state as { desdeMenu?: boolean } | null)?.desdeMenu)
   const paramEstado = estadoValido(consulta.get('estado'))
   const [filtroEstado, setFiltroEstado] = useState(
@@ -911,7 +920,6 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   // Qué versiones bajar de los seleccionados (2026-10-10) y comparar varios PDF a la vez.
   const [menuDescarga, setMenuDescarga] = useState<HTMLElement | null>(null)
   const [piezas, setPiezas] = useState<Set<Pieza>>(new Set<Pieza>(['pdf']))
-  const [comparando, setComparando] = useState(false)
   const [compartiendo, setCompartiendo] = useState(false)
   const [carpeta, setCarpeta] = useState<string>('')
   useEffect(() => {
@@ -1095,9 +1103,10 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     setDocumentos(datos)
     guardarSS('datos', texto)
   }, [])
-  const cargar = useCallback(() => {
+  // `fresca`: del servidor, sin la copia del equipo ni lo leído hace un momento (otro panel acaba de cambiar algo).
+  const cargar = useCallback((fresca?: unknown) => {
     if (!hayDatos.current) setEstado('cargando')
-    api<ResumenDocumento[]>(area ? '/api/documentos/mis-borradores' : '/api/documentos')
+    api<ResumenDocumento[]>(area ? '/api/documentos/mis-borradores' : '/api/documentos', fresca === true ? viva() : undefined)
       .then((datos) => {
         const texto = JSON.stringify(datos)
         if (texto !== ultimaLista.current) aplicarLista(datos, texto)
@@ -1126,7 +1135,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     // Con la pantalla partida se trabaja en el panel de al lado: al volver a este, la lista se pone al día (lo revisado
     // o firmado ya no está). `focus` no salta al cambiar de pestaña del navegador sin tocar la página; para eso está arriba.
     window.addEventListener('focus', siVisible)
-    const dejar = alCambiarDocumentos(cargar)
+    const dejar = alCambiarDocumentos(() => cargar(true))
     return () => {
       document.removeEventListener('visibilitychange', siVisible)
       window.clearInterval(reloj)
@@ -1223,6 +1232,35 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
     () => visibles.slice(pagina * porPagina, (pagina + 1) * porPagina),
     [visibles, pagina, porPagina],
   )
+  // La página con sus separadores: tramo (sin número / numerados), día y tipo dentro del día. Van por el orden
+  // VIVO: buscando, el de relevancia no tiene días (con el de siempre se repetían los días entre resultados).
+  const separados = useMemo(
+    () => conSeparadores(paginados, (d) => claveDia(d, ordenVivo), (d) => seccionBandeja(d, ordenVivo), (d) => d.tipo_nombre),
+    [paginados, ordenVivo],
+  )
+  // Cuántos trae cada tramo en TODA la lista (el encabezado de una página contaba solo los de esa página).
+  const totalTramo = useMemo(() => {
+    const cuenta: Record<string, number> = {}
+    for (const d of visibles) {
+      const s = seccionBandeja(d, ordenVivo)
+      if (s) cuenta[s] = (cuenta[s] ?? 0) + 1
+    }
+    return cuenta
+  }, [visibles, ordenVivo])
+  // Saltar de los borradores a los numerados y de vuelta (2026-12-15, Edison: con 39 borradores «se demora en llegar
+  // a los documentos numerados»): va a la página donde empieza el tramo y lo trae a la vista.
+  const [irATramo, setIrATramo] = useState<{ clave: string; vez: number } | null>(null)
+  const saltarATramo = (clave: string) => {
+    const i = visibles.findIndex((d) => seccionBandeja(d, ordenVivo) === clave)
+    if (i < 0) return
+    setPagina(Math.floor(i / porPagina))
+    setIrATramo({ clave, vez: Date.now() })
+  }
+  useEffect(() => {
+    if (!irATramo) return
+    document.getElementById(`tramo-${irATramo.clave}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setIrATramo(null)
+  }, [irATramo, paginados])
 
   // --- Búsqueda avanzada (server-side, incluye contenido + firma/vínculo) ---
   const runBusqueda = useCallback(async () => {
@@ -1838,7 +1876,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
 
   // Lo que aún no tiene número, en su propio tramo y con un fondo tenue (2026-11-17, Edison: los borradores y los
   // numerados repetían «Ayer» y se confundían). Solo en el orden por número, que es el que los pone arriba.
-  const tramoSinNumero = (doc: ResumenDocumento) => seccionBandeja(doc, orden) === 'sin-numero'
+  const tramoSinNumero = (doc: ResumenDocumento) => seccionBandeja(doc, ordenVivo) === 'sin-numero'
   const FONDO_SIN_NUMERO = (t: Theme) => alpha(t.palette.text.primary, t.palette.mode === 'dark' ? 0.07 : 0.045)
   // La línea sutil que separa los días (2026-10-27): «Hoy», «Ayer», «jueves 22 de octubre» y un filete tenue.
   const lineaDia = (clave: string, i: number, enTarjetas = false, sinNumero = false) => {
@@ -1854,17 +1892,40 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
   }
   const lineaSeccion = (clave: string, n: number, i: number, enTarjetas = false) => {
     const sin = clave === 'sin-numero'
+    const otro = sin ? 'numerados' : 'sin-numero'
     const linea = (
-      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, px: enTarjetas ? 0.5 : 1.5, pt: i === 0 ? 0.75 : 2, pb: 0.5, bgcolor: sin ? FONDO_SIN_NUMERO : undefined }}>
-        <Typography component="span" sx={{ fontSize: 13, fontWeight: 700 }}>{TITULO_SECCION[clave] ?? clave}</Typography>
-        <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary' }}>
-          {n}{sin ? ` · borradores y en trámite` : ''}
+      <Box id={`tramo-${clave}`} sx={{ display: 'flex', alignItems: 'center', gap: 1, px: enTarjetas ? 0.5 : 1.5, pt: i === 0 ? 0.5 : 1.5, pb: 0.25, bgcolor: sin ? FONDO_SIN_NUMERO : undefined, scrollMarginTop: 180 }}>
+        <Typography component="span" sx={{ fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>{TITULO_SECCION[clave] ?? clave}</Typography>
+        <Typography component="span" sx={{ fontSize: 12, color: 'text.secondary', whiteSpace: 'nowrap' }}>
+          {totalTramo[clave] ?? n}{sin && !celular ? ` · borradores y en trámite` : ''}
         </Typography>
+        {totalTramo[otro] ? (
+          <Button
+            size="small"
+            color="inherit"
+            onClick={() => saltarATramo(otro)}
+            endIcon={sin ? <ArrowDownwardIcon sx={{ fontSize: '16px !important' }} /> : <ArrowUpwardIcon sx={{ fontSize: '16px !important' }} />}
+            sx={{ ml: 0.5, fontSize: 12, fontWeight: 500, color: 'text.secondary', minHeight: 0, py: 0.25, px: 1, textTransform: 'none', whiteSpace: 'nowrap' }}
+          >
+            {celular ? `${TITULO_SECCION[otro]} (${totalTramo[otro]})` : sin ? `Ir a los numerados (${totalTramo[otro]})` : `Ir a los sin número (${totalTramo[otro]})`}
+          </Button>
+        ) : null}
       </Box>
     )
     return enTarjetas
       ? <Box key={`sec-${clave}-${i}`} sx={{ gridColumn: '1 / -1' }}>{linea}</Box>
       : <TableRow key={`sec-${clave}-${i}`}><TableCell colSpan={columnasVisibles.length} sx={{ p: 0, borderBottom: 'none' }}>{linea}</TableCell></TableRow>
+  }
+  // El tipo dentro de cada día (2026-12-15): un rótulo menor, sin filete, bajo la línea del día.
+  const lineaClase = (clave: string, n: number, i: number, enTarjetas = false, sinNumero = false) => {
+    const linea = (
+      <Box sx={{ px: enTarjetas ? 1.25 : 3, pt: 0.5, pb: 0.25, bgcolor: sinNumero ? FONDO_SIN_NUMERO : undefined }}>
+        <Typography component="span" sx={{ fontSize: 11, fontWeight: 500, color: 'text.secondary' }}>{clave} · {n}</Typography>
+      </Box>
+    )
+    return enTarjetas
+      ? <Box key={`clase-${clave}-${i}`} sx={{ gridColumn: '1 / -1' }}>{linea}</Box>
+      : <TableRow key={`clase-${clave}-${i}`}><TableCell colSpan={columnasVisibles.length} sx={{ p: 0, borderBottom: 'none' }}>{linea}</TableCell></TableRow>
   }
   const tarjeta = (doc: ResumenDocumento) => {
     const varios = doc.destinatarios.length > 1
@@ -1923,7 +1984,9 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           onClick={() => tocar(doc.id)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tocar(doc.id) } }}
           {...pulsacionLarga(abreVisorRapido(doc.estado) ? () => abrir(doc.id) : undefined)}
-          sx={{ ...SX_SIN_SELECCION, flex: 1, minWidth: 0, pt: 0.5, pl: area ? 1 : 0, cursor: 'pointer', borderRadius: 1, '&:active': { bgcolor: 'action.hover' } }}
+          // `touchAction: manipulation` (2026-12-14): en el celular, sin esto, un toque justo tras desplazar la lista se
+          // consume para frenar la inercia (y añade el retardo del doble toque), y el documento «no abría».
+          sx={{ ...SX_SIN_SELECCION, touchAction: 'manipulation', flex: 1, minWidth: 0, pt: 0.5, pl: area ? 1 : 0, cursor: 'pointer', borderRadius: 1, '&:active': { bgcolor: 'action.hover' } }}
         >
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, minWidth: 0 }}>
             {/* «Mi área»: su lugar en la lista, 1, 2, 3… (2026-10-29). */}
@@ -2526,11 +2589,12 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
       </TableRow>
     )
     let tramo = ''
-    return conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) => {
+    return separados.map((x, i) => {
       if (x.tipo === 'seccion') {
         tramo = x.clave
         return lineaSeccion(x.clave, x.n, i)
       }
+      if (x.tipo === 'clase') return lineaClase(x.clave, x.n, i, false, tramo === 'sin-numero')
       return x.tipo === 'dia' ? lineaDia(x.clave, i, false, tramo === 'sin-numero') : filaDe(x.fila)
     })
   }
@@ -2770,10 +2834,12 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
           </MenuItem>
         ))}
       </Menu>
-      <Tooltip title={seleccion.size < 2 ? 'Marque al menos dos documentos' : 'Ver los seleccionados lado a lado'}>
+      {/* La Mesa de revisión (2026-12-15): los marcados lado a lado, con su cotejo, su firmado, lo que cambió, el recibido y el evento. */}
+      <Tooltip title={seleccion.size > 30 ? 'Marque hasta 30 documentos' : 'Revisar los marcados lado a lado, con su cotejo'}>
         <span>
-          <Button size="small" startIcon={<CompareOutlinedIcon />} disabled={seleccion.size < 2 || seleccion.size > 8} onClick={() => setComparando(true)}>
-            Comparar
+          <Button size="small" startIcon={<CompareOutlinedIcon />} disabled={seleccion.size < 1 || seleccion.size > 30}
+            onClick={() => navegar(`/documentos/revisar?ids=${[...seleccion].join(',')}`)}>
+            Revisar
           </Button>
         </span>
       </Tooltip>
@@ -3249,8 +3315,10 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
                     aria-label="Documentos"
                     sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}
                   >
-                    {conSeparadores(paginados, (d) => claveDia(d, orden), (d) => seccionBandeja(d, orden)).map((x, i) =>
-                      x.tipo === 'seccion' ? lineaSeccion(x.clave, x.n, i, true) : x.tipo === 'dia' ? lineaDia(x.clave, i, true) : tarjeta(x.fila))}
+                    {separados.map((x, i) =>
+                      x.tipo === 'seccion' ? lineaSeccion(x.clave, x.n, i, true)
+                        : x.tipo === 'clase' ? lineaClase(x.clave, x.n, i, true)
+                          : x.tipo === 'dia' ? lineaDia(x.clave, i, true) : tarjeta(x.fila))}
                   </Box>
                 )}
                 {barraSeleccion}
@@ -3395,7 +3463,7 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
             ))}
         </Menu>
         {/* La mitad de abajo de «Mi área»: documentos y contactos lado a lado, para relacionarlos (2026-10-30). */}
-        {area && <EspacioSeguimiento alAbrir={(id) => abrir(id)} alCambiar={() => cargar()} />}
+        {area && <EspacioSeguimiento alAbrir={(id) => abrir(id)} alCambiar={() => cargar(true)} />}
       </Container>
       {/* «Quién lo ve» de un borrador: todos, solo su autor o algunos (2026-12-11). */}
       {docQuienVe && (
@@ -3650,16 +3718,13 @@ export default function Bandeja({ area = false }: { area?: boolean } = {}) {
         </DialogActions>
       </Dialog>
       <DialogoMesaDePartes documentoId={mesaDoc} alCerrar={() => setMesaDoc(null)} />
-      <DialogoEnviar documentoId={enviarDoc} alCerrar={() => setEnviarDoc(null)} alCambiar={() => cargar()} />
+      <DialogoEnviar documentoId={enviarDoc} alCerrar={() => setEnviarDoc(null)} alCambiar={() => cargar(true)} />
       <DialogoCompartir
         abierto={compartiendo}
         alCerrar={() => setCompartiendo(false)}
         documentos={[...seleccion].map((id) => documentos.find((d) => d.id === id)).filter((d): d is ResumenDocumento => Boolean(d))
           .map((d) => ({ id: d.id, rotulo: d.numero_completo, asunto: d.asunto, destinatario: d.destinatario, estado: d.estado }))}
       />
-      {comparando && (
-        <VisorComparar documentos={[...seleccion].map((id) => documentos.find((d) => d.id === id)).filter((d): d is ResumenDocumento => Boolean(d))} alCerrar={() => setComparando(false)} />
-      )}
       <DialogoReiterar
         documentoId={reiterando}
         alCerrar={() => setReiterando(null)}

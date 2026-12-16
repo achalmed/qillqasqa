@@ -53,7 +53,7 @@ from sqlalchemy import delete, event, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from qillqasqa.modelos import Adjunto, Documento, FirmadoRetirado
+from qillqasqa.modelos import Adjunto, Documento, EnvioDocumento, FirmadoRetirado
 from tiqsi.puertos import Usuario
 
 log = logging.getLogger(__name__)
@@ -394,6 +394,16 @@ async def cargos_vigentes(sesion: AsyncSession, doc: Documento) -> list[Adjunto]
     )
 
 
+async def envios_declarados(sesion: AsyncSession, doc: Documento) -> list[EnvioDocumento]:
+    """Los envíos que cuentan como entrega (enviados o confirmados): como los cargos, son de la versión firmada."""
+    return list((await sesion.execute(
+        select(EnvioDocumento).where(
+            EnvioDocumento.documento_id == doc.id, EnvioDocumento.anulado_en.is_(None),
+            EnvioDocumento.estado.in_(("enviado", "confirmado")),
+        ).order_by(EnvioDocumento.id)
+    )).scalars().all())
+
+
 def _generales(filas: list[Adjunto]) -> list[Adjunto]:
     """Los adjuntos de categoría vacía, por id (los de `nombres_adjuntos`)."""
     return sorted((a for a in filas if not a.categoria), key=lambda a: a.id)
@@ -730,6 +740,8 @@ async def consecuencias(sesion: AsyncSession, doc: Documento) -> list[str]:
             f"{len(cargos)} cargo(s) de recepción dejan de contar: "
             + ", ".join(c.etiqueta or c.nombre_original for c in cargos)
         )
+    if envios := await envios_declarados(sesion, doc):
+        lista.append(f"{len(envios)} envío(s) vuelven a pendiente: se envió la versión anterior")
     if doc.std_registrado:
         lista.append("el registro en el STD" + (f" ({doc.std_numero})" if doc.std_numero else "") + " deja de contar")
     pdf = svc_exp.existente(doc)

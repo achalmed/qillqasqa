@@ -10,7 +10,7 @@ import LaptopOutlinedIcon from '@mui/icons-material/LaptopOutlined'
 import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
 import { carpetaDisponible, contarPendientes } from '../sync/sincronizador'
 import { DESTINOS, ORDEN_DESTINOS, leerCarpeta, sincronizarEn, textoResumen, type Destino } from '../sync/destinos'
-import { avisoDeProblemas } from '../sync/pendientes'
+import { avisoDeProblemas, hayProblemas } from '../sync/pendientes'
 
 interface Estado {
   dir: FileSystemDirectoryHandle
@@ -73,7 +73,7 @@ export default function AvisoSync() {
       // Lo que no se copió y los firmados que no entraron se dicen aquí también (2026-12-11): quien sincroniza desde
       // la bandeja no veía nada de esto y seguía con el PDF o el firmado de antes.
       const problemas = avisoDeProblemas(resumen.fallos, firmados)
-      setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.${problemas ? ` ${problemas}` : ''}`, tipo: problemas || resumen.errores ? 'error' : 'success' })
+      setAviso({ texto: `Copiado ${DESTINOS[d].en} «${estado.dir.name}»: ${textoResumen(resumen)}.${problemas ? ` ${problemas}` : ''}`, tipo: hayProblemas(resumen.fallos, firmados) || resumen.errores ? 'error' : 'success' })
     } catch (e) {
       setAviso({ texto: e instanceof Error ? e.message : 'Error al sincronizar.', tipo: 'error' })
     } finally {

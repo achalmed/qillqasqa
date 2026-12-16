@@ -342,3 +342,17 @@ def test_las_celdas_centradas_de_arriba_abajo_centran_tambien_la_lista_y_el_bloq
     suelta["content"][1]["content"][0]["content"] = [_p("08:30"), _vinetas("Uno", "Dos")]
     con_hora = cuerpo_a_latex({"type": "doc", "content": [suelta]}, "hoja")
     assert "\\end{itemize} & " in con_hora and "minipage" not in con_hora
+
+
+# --- La matriz de la Semana de Representación (2026-12-15) -------------------------------------------------------------
+
+def test_la_matriz_sr_trae_la_verificacion_previa_de_las_reuniones():
+    titulo, cuerpo = f.armar("matriz_sr", PERFIL, HOY)
+    assert titulo == "Matriz de la Semana de Representación" and f.papel_de("matriz_sr") == "apaisado"
+    bloques = cuerpo["content"]
+    i = next(j for j, b in enumerate(bloques) if b["type"] == "heading" and _textos(b).startswith("2.1 Verificación previa"))
+    assert _textos(bloques[i + 1]) == f.NOTA_VERIFICACION
+    tabla = bloques[i + 2]
+    assert tabla["type"] == "table" and tabla["attrs"]["vertical"] == "centro"
+    assert [_textos(c) for c in tabla["content"][0]["content"]] == f.CABECERA_VERIFICACION
+    assert "Mesa de Partes" in tabla["attrs"]["fuente"]

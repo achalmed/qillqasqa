@@ -154,24 +154,20 @@ function plegar(filas: FilaComparada[]): Elemento[] {
   return fuera
 }
 
-/** Qué cambió entre dos versiones (2026-10-05, «como en Google Docs»): los
- * datos del formulario que cambiaron y el texto con las diferencias marcadas.
- * Desde el 2026-11-28, en dos paneles —antes a la izquierda, después a la
- * derecha, como la vista partida de GitHub—; en el celular, una sola columna.
- * Lo usan las versiones de los documentos y las de las partes del proyecto. */
-export default function ComparadorVersiones({
-  abierto,
-  alCerrar,
+/** El cuerpo de «Qué cambió», sin ventana: los datos del formulario que cambiaron y el texto
+ * con las diferencias marcadas. Lo usan la ventana de abajo y la Mesa de revisión (2026-12-15),
+ * que lo pone en una columna angosta (`unaColumna`). */
+export function CambiosEntreVersiones({
   antes,
   despues,
+  unaColumna = false,
 }: {
-  abierto: boolean
-  alCerrar: () => void
   antes: LadoComparado | null
   despues: LadoComparado | null
+  unaColumna?: boolean
 }) {
   const tema = useTheme()
-  const angosta = useMediaQuery(tema.breakpoints.down('md'))
+  const angosta = useMediaQuery(tema.breakpoints.down('md')) || unaColumna
   const [abiertos, setAbiertos] = useState<number[]>([])
   useEffect(() => setAbiertos([]), [antes, despues])
 
@@ -206,6 +202,142 @@ export default function ComparadorVersiones({
   )
 
   return (
+    <>
+    {!listo && (
+      <Box sx={{ display: 'grid', placeItems: 'center', py: 4 }}>
+        <CircularProgress size={28} />
+      </Box>
+    )}
+    {listo && angosta && (
+      <>
+        {leyenda}
+        {campos.length > 0 && (
+          <Box sx={{ mb: 2 }}>
+            <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+              Datos del documento
+            </Typography>
+            {campos.map((c) => (
+              <Box key={c.clave} sx={{ mb: 1 }}>
+                <Typography variant="caption" color="text.secondary">
+                  {nombreCampo(c.clave)}
+                </Typography>
+                <TextoComparado trozos={compararTextos(c.antes, c.despues)} />
+              </Box>
+            ))}
+          </Box>
+        )}
+        <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+          Texto
+        </Typography>
+        {cambioTexto ? (
+          <TextoComparado trozos={compararTextos(textoAntes, textoDespues)} />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {sinCambioTexto}
+          </Typography>
+        )}
+      </>
+    )}
+    {listo && !angosta && (
+      <>
+        {leyenda}
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            border: 1,
+            borderColor: 'divider',
+            borderRadius: 1,
+            // «clip» y no «hidden»: con «hidden» la rejilla sería el contenedor de
+            // desplazamiento y las cabeceras de los paneles dejarían de quedarse arriba.
+            overflow: 'clip',
+          }}
+        >
+          <Cabecera lado="antes" etiqueta={antes.etiqueta} />
+          <Cabecera lado="despues" etiqueta={despues.etiqueta} />
+          {elementos.map((e, i) => {
+            if (e.clase === 'titulo')
+              return (
+                <Box
+                  key={i}
+                  sx={(t) => ({
+                    gridColumn: '1 / -1',
+                    px: 1.25,
+                    py: 0.5,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                    bgcolor: alpha(t.palette.text.primary, 0.04),
+                  })}
+                >
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                    {e.texto}
+                  </Typography>
+                </Box>
+              )
+            if (e.clase === 'nota')
+              return (
+                <Box key={i} sx={{ gridColumn: '1 / -1', px: 1.25, py: 1, borderTop: 1, borderColor: 'divider' }}>
+                  <Typography variant="body2" color="text.secondary">
+                    {e.texto}
+                  </Typography>
+                </Box>
+              )
+            if (e.clase === 'plegado')
+              return abiertos.includes(i) ? (
+                <Fragment key={i}>
+                  {e.filas.map((f, j) => (
+                    <Fragment key={j}>
+                      <Celda trozos={f.izquierda} lado="antes" />
+                      <Celda trozos={f.derecha} lado="despues" />
+                    </Fragment>
+                  ))}
+                </Fragment>
+              ) : (
+                <Box key={i} sx={{ gridColumn: '1 / -1', borderTop: 1, borderColor: 'divider' }}>
+                  <Button
+                    size="small"
+                    color="inherit"
+                    fullWidth
+                    onClick={() => setAbiertos((a) => [...a, i])}
+                    sx={{ justifyContent: 'flex-start', px: 1.25, color: 'text.secondary', fontWeight: 400 }}
+                  >
+                    Mostrar {e.filas.length} párrafos iguales
+                  </Button>
+                </Box>
+              )
+            return (
+              <Fragment key={i}>
+                <Celda trozos={e.fila.izquierda} lado="antes" />
+                <Celda trozos={e.fila.derecha} lado="despues" />
+              </Fragment>
+            )
+          })}
+        </Box>
+      </>
+    )}
+    </>
+  )
+}
+
+/** Qué cambió entre dos versiones (2026-10-05, «como en Google Docs»): los
+ * datos del formulario que cambiaron y el texto con las diferencias marcadas.
+ * Desde el 2026-11-28, en dos paneles —antes a la izquierda, después a la
+ * derecha, como la vista partida de GitHub—; en el celular, una sola columna.
+ * Lo usan las versiones de los documentos y las de las partes del proyecto. */
+export default function ComparadorVersiones({
+  abierto,
+  alCerrar,
+  antes,
+  despues,
+}: {
+  abierto: boolean
+  alCerrar: () => void
+  antes: LadoComparado | null
+  despues: LadoComparado | null
+}) {
+  const angosta = useMediaQuery(useTheme().breakpoints.down('md'))
+  const listo = antes !== null && despues !== null
+  return (
     <Dialog open={abierto} onClose={alCerrar} fullWidth maxWidth={angosta ? 'md' : 'lg'} scroll="paper">
       <DialogTitle sx={{ pb: 0.5 }}>
         Qué cambió
@@ -216,118 +348,7 @@ export default function ComparadorVersiones({
         )}
       </DialogTitle>
       <DialogContent dividers>
-        {!listo && (
-          <Box sx={{ display: 'grid', placeItems: 'center', py: 4 }}>
-            <CircularProgress size={28} />
-          </Box>
-        )}
-        {listo && angosta && (
-          <>
-            {leyenda}
-            {campos.length > 0 && (
-              <Box sx={{ mb: 2 }}>
-                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-                  Datos del documento
-                </Typography>
-                {campos.map((c) => (
-                  <Box key={c.clave} sx={{ mb: 1 }}>
-                    <Typography variant="caption" color="text.secondary">
-                      {nombreCampo(c.clave)}
-                    </Typography>
-                    <TextoComparado trozos={compararTextos(c.antes, c.despues)} />
-                  </Box>
-                ))}
-              </Box>
-            )}
-            <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-              Texto
-            </Typography>
-            {cambioTexto ? (
-              <TextoComparado trozos={compararTextos(textoAntes, textoDespues)} />
-            ) : (
-              <Typography variant="body2" color="text.secondary">
-                {sinCambioTexto}
-              </Typography>
-            )}
-          </>
-        )}
-        {listo && !angosta && (
-          <>
-            {leyenda}
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 1,
-                // «clip» y no «hidden»: con «hidden» la rejilla sería el contenedor de
-                // desplazamiento y las cabeceras de los paneles dejarían de quedarse arriba.
-                overflow: 'clip',
-              }}
-            >
-              <Cabecera lado="antes" etiqueta={antes.etiqueta} />
-              <Cabecera lado="despues" etiqueta={despues.etiqueta} />
-              {elementos.map((e, i) => {
-                if (e.clase === 'titulo')
-                  return (
-                    <Box
-                      key={i}
-                      sx={(t) => ({
-                        gridColumn: '1 / -1',
-                        px: 1.25,
-                        py: 0.5,
-                        borderTop: 1,
-                        borderColor: 'divider',
-                        bgcolor: alpha(t.palette.text.primary, 0.04),
-                      })}
-                    >
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                        {e.texto}
-                      </Typography>
-                    </Box>
-                  )
-                if (e.clase === 'nota')
-                  return (
-                    <Box key={i} sx={{ gridColumn: '1 / -1', px: 1.25, py: 1, borderTop: 1, borderColor: 'divider' }}>
-                      <Typography variant="body2" color="text.secondary">
-                        {e.texto}
-                      </Typography>
-                    </Box>
-                  )
-                if (e.clase === 'plegado')
-                  return abiertos.includes(i) ? (
-                    <Fragment key={i}>
-                      {e.filas.map((f, j) => (
-                        <Fragment key={j}>
-                          <Celda trozos={f.izquierda} lado="antes" />
-                          <Celda trozos={f.derecha} lado="despues" />
-                        </Fragment>
-                      ))}
-                    </Fragment>
-                  ) : (
-                    <Box key={i} sx={{ gridColumn: '1 / -1', borderTop: 1, borderColor: 'divider' }}>
-                      <Button
-                        size="small"
-                        color="inherit"
-                        fullWidth
-                        onClick={() => setAbiertos((a) => [...a, i])}
-                        sx={{ justifyContent: 'flex-start', px: 1.25, color: 'text.secondary', fontWeight: 400 }}
-                      >
-                        Mostrar {e.filas.length} párrafos iguales
-                      </Button>
-                    </Box>
-                  )
-                return (
-                  <Fragment key={i}>
-                    <Celda trozos={e.fila.izquierda} lado="antes" />
-                    <Celda trozos={e.fila.derecha} lado="despues" />
-                  </Fragment>
-                )
-              })}
-            </Box>
-          </>
-        )}
+        <CambiosEntreVersiones antes={antes} despues={despues} />
       </DialogContent>
     </Dialog>
   )

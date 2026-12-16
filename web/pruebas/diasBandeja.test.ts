@@ -16,8 +16,8 @@ test('el día sigue al orden', () => {
   const numerado = { numero: 5, fecha: '2026-10-20', actualizado_en: '2026-10-27T15:00:00Z' }
   const borrador = { numero: null, fecha: '2026-10-20', actualizado_en: '2026-10-25T15:00:00Z' }
   assert.equal(claveDia(numerado, 'numero'), '2026-10-20')
-  // Los borradores del orden por número van por su «#id»: sin días (2026-12-11).
-  assert.equal(claveDia(borrador, 'numero'), '')
+  // Los borradores del orden por número también van por día, el de su fecha (2026-12-15, «Mi área de trabajo»).
+  assert.equal(claveDia(borrador, 'numero'), '2026-10-20')
   assert.equal(claveDia(borrador, 'reciente'), '2026-10-25')
   assert.equal(claveDia(numerado, 'tipo'), '')
 })
@@ -28,15 +28,28 @@ test('un separador donde cambia el día', () => {
   assert.equal(conSeparadores(['a'], () => '').length, 1)
 })
 
-test('los borradores en su tramo, sin días, y los numerados con los suyos (2026-11-17, 2026-12-11)', () => {
+test('los borradores en su tramo y los numerados en el suyo, cada uno con sus días (2026-11-17, 2026-12-15)', () => {
   const docs = [
-    { id: 'b1', numero: null, fecha: null, actualizado_en: '2026-11-17T15:00:00Z' },
-    { id: 'b2', numero: null, fecha: null, actualizado_en: '2026-11-16T15:00:00Z' },
+    { id: 'b1', numero: null, fecha: '2026-11-17', actualizado_en: '2026-11-17T15:00:00Z' },
+    { id: 'b2', numero: null, fecha: '2026-11-17', actualizado_en: '2026-11-16T15:00:00Z' },
     { id: 'n1', numero: 236, fecha: '2026-11-16', actualizado_en: '2026-11-16T15:00:00Z' },
   ]
   const filas = conSeparadores(docs, (d) => claveDia(d, 'numero'), (d) => seccionBandeja(d, 'numero'))
   assert.deepEqual(filas.map((x) => (x.tipo === 'fila' ? x.fila.id : x.tipo === 'seccion' ? `${x.clave}:${x.n}` : x.clave)), [
-    'sin-numero:2', 'b1', 'b2', 'numerados:1', '2026-11-16', 'n1',
+    'sin-numero:2', '2026-11-17', 'b1', 'b2', 'numerados:1', '2026-11-16', 'n1',
   ])
   assert.equal(conSeparadores(docs, () => '', (d) => seccionBandeja(d, 'tipo')).length, 3)
+})
+
+test('dentro de cada día, un rótulo por tipo con cuántos trae (2026-12-15)', () => {
+  const docs = [
+    { id: 1, numero: 304, tipo_nombre: 'Oficio', fecha: '2026-12-15', actualizado_en: '2026-12-15T15:00:00Z' },
+    { id: 2, numero: 303, tipo_nombre: 'Oficio', fecha: '2026-12-15', actualizado_en: '2026-12-15T15:00:00Z' },
+    { id: 3, numero: 20, tipo_nombre: 'Oficio múltiple', fecha: '2026-12-15', actualizado_en: '2026-12-15T15:00:00Z' },
+    { id: 4, numero: 302, tipo_nombre: 'Oficio', fecha: '2026-12-14', actualizado_en: '2026-12-14T15:00:00Z' },
+  ]
+  const filas = conSeparadores(docs, (d) => claveDia(d, 'numero'), (d) => seccionBandeja(d, 'numero'), (d) => d.tipo_nombre)
+  assert.deepEqual(filas.map((x) => (x.tipo === 'fila' ? x.fila.id : x.tipo === 'dia' ? x.clave : `${x.clave}:${x.n}`)), [
+    'numerados:4', '2026-12-15', 'Oficio:2', 1, 2, 'Oficio múltiple:1', 3, '2026-12-14', 'Oficio:1', 4,
+  ])
 })

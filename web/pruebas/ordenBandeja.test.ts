@@ -26,6 +26,25 @@ test('los borradores van por su identificador, en la dirección del orden (2026-
   assert.deepEqual(ordenar(filas, 'reciente', 'desc').map((d) => d.id).slice(0, 2), [600, 601])
 })
 
+test('los numerados van por día y, dentro del día, por tipo y número (2026-12-15)', () => {
+  // El caso real: el 0296 lleva fecha del 14 y el 0297, del 10 («Ayer» salía dos veces); el oficio múltiple N.° 20 de
+  // hoy caía junto al oficio 0020 y no aparecía en «Hoy».
+  const doc = (id: number, numero: number, fecha: string, tipo_nombre = 'Oficio') => ({ ...fila(id, numero, { tipo_nombre }), fecha })
+  const filas = [
+    doc(598, 303, '2026-12-10'), doc(638, 302, '2026-12-14'), doc(637, 301, '2026-12-14'), doc(607, 300, '2026-12-10'),
+    doc(616, 297, '2026-12-10'), doc(631, 296, '2026-12-14'), doc(614, 295, '2026-12-14'),
+    doc(642, 20, '2026-12-15', 'Oficio múltiple'), doc(699, 304, '2026-12-15'),
+  ]
+  assert.deepEqual(ordenar(filas, 'numero', 'desc').map((d) => d.numero), [304, 20, 302, 301, 296, 295, 303, 300, 297])
+  assert.deepEqual(ordenar(filas, 'numero', 'asc').map((d) => d.numero), [297, 300, 303, 295, 296, 301, 302, 304, 20])
+})
+
+test('los sin número también van por día y tipo, y dentro de eso por su «#id» (2026-12-15, «Mi área»)', () => {
+  const doc = (id: number, fecha: string, tipo_nombre = 'Oficio') => ({ ...fila(id, null, { tipo_nombre }), fecha })
+  const filas = [doc(640, '2026-12-14'), doc(645, '2026-12-15'), doc(641, '2026-12-15', 'Informe'), doc(643, '2026-12-15'), fila(9, 300)]
+  assert.deepEqual(ordenar(filas, 'numero', 'desc').map((d) => d.id), [641, 645, 643, 640, 9])
+})
+
 test('el orden por omisión: lo guardado o, si no, por número de mayor a menor', () => {
   assert.deepEqual(ordenPorOmision(null), { orden: 'numero', dir: 'desc' })
   const almacen = { getItem: (k: string) => ({ qillqa_orden2: 'reciente', qillqa_orden_dir2: 'asc' } as Record<string, string>)[k] ?? null }

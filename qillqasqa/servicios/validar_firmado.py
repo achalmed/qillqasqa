@@ -125,23 +125,33 @@ def generado_el(contenido: bytes) -> str:
 _RE_CORTE = re.compile(r"-\s*\n\s*")
 
 
-def _palabras_contadas(ruta: Path) -> dict[str, int] | None:
-    """Cuántas veces sale cada palabra del PDF; None si no se pudo leer.
-
-    Sin orden y sin guiones, a propósito: recompilar lo mismo puede partir un renglón en otra sílaba o hacer que el
-    pie de página se lea antes o después (el oficio 93 del archivo, mismas 1 096 palabras en otro orden), y eso no es
-    otra versión. Una palabra de más o de menos, sí."""
+def _palabras_en_orden(ruta: Path) -> list[str] | None:
+    """Las palabras del PDF en el orden en que pdftotext las lee, sin cortes de guion; None si no se pudo leer."""
     try:
         salida = subprocess.run(["pdftotext", str(ruta), "-"], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     if salida.returncode != 0:
         return None
-    texto = _RE_CORTE.sub("", salida.stdout.decode("utf-8", "replace")).replace("-", "")
+    return _RE_CORTE.sub("", salida.stdout.decode("utf-8", "replace")).replace("-", "").split()
+
+
+def _contar(palabras: list[str] | None) -> dict[str, int] | None:
+    if palabras is None:
+        return None
     cuenta: dict[str, int] = {}
-    for palabra in texto.split():
+    for palabra in palabras:
         cuenta[palabra] = cuenta.get(palabra, 0) + 1
     return cuenta
+
+
+def _palabras_contadas(ruta: Path) -> dict[str, int] | None:
+    """Cuántas veces sale cada palabra del PDF; None si no se pudo leer.
+
+    Sin orden y sin guiones, a propósito: recompilar lo mismo puede partir un renglón en otra sílaba o hacer que el
+    pie de página se lea antes o después (el oficio 93 del archivo, mismas 1 096 palabras en otro orden), y eso no es
+    otra versión. Una palabra de más o de menos, sí."""
+    return _contar(_palabras_en_orden(ruta))
 
 
 def version_anterior(contenido: bytes, generado: Path | None) -> str:
@@ -207,3 +217,51 @@ def motivos(contenido: bytes, nombre: str, generado: Path | None, exigir_nombre:
     if motivo and (salida or generado is None or not generado.exists()):
         salida.insert(0, motivo)
     return salida
+
+
+# --- La Mesa de revisión (2026-12-15): qué palabras separan el firmado del vigente ---------------------------------------
+def palabras_distintas(firmado: list[str], vigente: list[str], tope: int = 40) -> tuple[list[str], list[str]]:
+    """(las que el vigente tiene y el firmado no, las que el firmado tiene y el vigente no), en el orden en que se leen
+    en cada PDF y hasta `tope`: así se reconoce la frase que cambió. Cuenta repeticiones, no posiciones (ver
+    `_palabras_contadas`). Pura."""
+    def sobrantes(de: list[str], frente: list[str]) -> list[str]:
+        quedan = _contar(frente) or {}
+        fuera = []
+        for p in de:
+            if quedan.get(p, 0) > 0:
+                quedan[p] -= 1
+            else:
+                fuera.append(p)
+        return fuera[:tope]
+    return sobrantes(vigente, firmado), sobrantes(firmado, vigente)
+
+
+def cotejar_con_vigente(contenido: bytes, generado: Path | None) -> dict:
+    """¿El firmado dice lo mismo que el PDF vigente? {estado, motivo, faltan, sobran, tramo}.
+
+    `estado`: «igual» (mismo archivo o mismas palabras), «distinto» (se firmó otra versión: `motivo` lo dice como
+    `version_anterior`, y `faltan`/`sobran` son las palabras que cambian) o «sin_cotejo» (no hay vigente, o el firmador
+    reescribió el archivo y no queda el tramo de antes de firmar: entonces se compara el texto entero y el sello del
+    firmador suma palabras, así que solo cuentan las que FALTAN). `tramo`: si se comparó lo que va antes de la firma."""
+    if generado is None or not generado.exists():
+        return {"estado": "sin_cotejo", "motivo": "No hay PDF vigente con qué compararlo.", "faltan": [], "sobran": [], "tramo": False}
+    antes = antes_de_firmar(contenido)
+    vigente_bytes = generado.read_bytes()
+    if antes is not None and antes.rstrip(b"\r\n") == vigente_bytes.rstrip(b"\r\n"):
+        return {"estado": "igual", "motivo": "", "faltan": [], "sobran": [], "tramo": True}
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta = Path(tmp) / "firmado.pdf"
+        ruta.write_bytes(antes if antes is not None else contenido)
+        firmado, vigente = _palabras_en_orden(ruta), _palabras_en_orden(generado)
+    if not firmado or not vigente:
+        return {"estado": "sin_cotejo", "motivo": "No se pudo leer el texto de uno de los PDF.", "faltan": [], "sobran": [],
+                "tramo": antes is not None}
+    faltan, sobran = palabras_distintas(firmado, vigente)
+    if antes is None:
+        sobran = []   # el sello visible del firmador va dentro del texto: lo que sobra no dice nada
+    if not faltan and not sobran:
+        return {"estado": "igual", "motivo": "", "faltan": [], "sobran": [], "tramo": antes is not None}
+    motivo = version_anterior(contenido, generado) if antes is not None else ""
+    return {"estado": "distinto",
+            "motivo": motivo or "El firmado no dice lo mismo que el PDF vigente: se firmó otra versión.",
+            "faltan": faltan, "sobran": sobran, "tramo": antes is not None}

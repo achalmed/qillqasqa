@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from pathlib import Path
 
 from sqlalchemy import select
@@ -153,6 +154,40 @@ async def manifiesto(sesion: AsyncSession, usuario: Usuario) -> list[dict]:
             )
     items.extend(await _recibidos(sesion))
     return items
+
+
+# «OF-0178-20261028-asunto» → «OF-0178-»: lo que NO cambia cuando al documento le cambian la fecha o el asunto.
+_RE_CARPETA = re.compile(r"^([A-Z]{2,6}-\d{2,6}-)\d{8}(?:-|$)")
+
+
+def prefijo_de_carpeta(rel: str) -> str:
+    """De «Oficios/OF-0178-20261028-asunto», «Oficios/OF-0178-»: con eso la carpeta sincronizada encuentra la del
+    documento también si quedó con el nombre de antes de un cambio de asunto o de fecha. Una carpeta que no sigue la
+    convención se devuelve entera (sin barra final: solo coincide consigo misma). Pura."""
+    clase, _, nombre = rel.rpartition("/")
+    m = _RE_CARPETA.match(nombre)
+    return f"{clase}/{m.group(1)}" if m and clase else rel
+
+
+async def esperan_firma(sesion: AsyncSession, usuario: Usuario) -> list[str]:
+    """Dónde puede aparecer un «…[R].pdf» (2026-12-14): las carpetas de los documentos numerados que no tienen
+    firmado registrado, como prefijos (`prefijo_de_carpeta`).
+
+    Edison: «sincronizar funcionaba muy bien, incluso rápido, y ahora demora». Con el sello, copiar ya costaba lo
+    que faltaba; buscar firmados seguía costando el archivo entero: la carpeta listaba sus 360 carpetas de documento
+    en cada sincronización, y cada documento nuevo sumaba una. Los que esperan firma son unas cuarenta. El resto se
+    mira en la revisión de cada semana."""
+    firmados = set((await sesion.execute(
+        select(Adjunto.documento_id).where(Adjunto.categoria == "firmado").distinct())).scalars().all())
+    docs = (await sesion.execute(select(Documento).where(Documento.numero.is_not(None)))).scalars().all()
+    prefijos: set[str] = set()
+    for doc in docs:
+        if doc.id in firmados or not svc_vis.visible_para(doc, usuario):
+            continue
+        dir_doc = carpeta(doc)
+        if dir_doc is not None and dir_doc.is_dir():
+            prefijos.add(prefijo_de_carpeta(_rel(dir_doc)))
+    return sorted(prefijos)
 
 
 def ruta_recibido(archivo: str, nombre: str) -> str:

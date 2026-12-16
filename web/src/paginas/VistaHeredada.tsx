@@ -42,6 +42,7 @@ import { EquipoEnLinea } from '../componentes/qillqasqa/piezas'
 import CambiarDocumento from '../componentes/CambiarDocumento'
 import DialogoRevision from '../componentes/DialogoRevision'
 import DialogoEnviar from '../componentes/DialogoEnviar'
+import { viva } from '../lecturaViva'
 
 interface Documento {
   id: number
@@ -580,7 +581,7 @@ export default function VistaHeredada() {
         incluirVersiones={false}
       />
       <DialogoEnviar documentoId={dlgEnviar ? Number(id) : null} alCerrar={() => setDlgEnviar(false)}
-        alCambiar={() => { void api<Documento>(`/api/documentos/${id}`).then(setDoc).catch(() => {}) }} />
+        alCambiar={() => { void api<Documento>(`/api/documentos/${id}`, viva()).then(setDoc).catch(() => {}) }} />
       <DialogoRevision
         abierto={dlgRevision}
         alCerrar={() => setDlgRevision(false)}

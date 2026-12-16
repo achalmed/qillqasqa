@@ -1674,6 +1674,9 @@ async def generar_oficial(
                 "copias": copias_v,
                 # Cómo saldrá y lo que pide atención (2026-10-26): no se marca, se lee.
                 "resumen": await svc_verif.resumen(sesion, doc, campos_nuevos, datos.cuerpo),
+                # La reunión que ya pidió alguien por Mesa de Partes y el destinatario que el Directorio no respalda
+                # (2026-12-15): se leen y se marcan, no bloquean a ciegas.
+                "alertas": await svc_verif.alertas(doc, campos_nuevos, datos.cuerpo),
                 "sugeridas": svc_copias.faltantes(
                     campos_nuevos.get("con_copia", ""), sugerencias
                 ),
@@ -2103,6 +2106,22 @@ async def cambiar_estado(
         "observaciones_levantadas": levantadas,
         "responsable_id": doc.responsable_id,
     }
+
+
+# ------------------------------ la Mesa de revisión (2026-12-15) -----
+
+@router.get("/{documento_id}/revision")
+async def revision_del_documento(
+    documento_id: int,
+    usuario: Usuario = Depends(usuario_actual),
+    sesion: AsyncSession = Depends(obtener_sesion_qillqasqa),
+) -> dict:
+    """Lo que la Mesa de revisión muestra de un documento (servicios/cotejo.py): sus piezas (PDF, firmado, cargos,
+    recibidos, eventos de la agenda) y la lista de cotejo. Solo lee."""
+    from qillqasqa.servicios import cotejo
+
+    doc = await _cargar(documento_id, sesion, usuario=usuario)
+    return await cotejo.de_documento(sesion, doc)
 
 
 # ------------------------------ historial y versiones ----------------

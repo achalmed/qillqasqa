@@ -231,6 +231,55 @@ def _matriz(perfil: dict[str, str] | None, hoy: date | None) -> list[dict]:
     ]
 
 
+def _cuadro(cabecera: list[str], anchos: list[int], filas: int = 3, fuente: str = "", numerar: bool = False) -> dict:
+    """Un cuadro de la matriz con el diseño de Consolidados, centrado en vertical y con filas vacías por llenar."""
+    tabla = _tabla(cabecera, [["" for _ in cabecera] for _ in range(filas)])
+    tabla["attrs"] = {"estilo": "datos", "vertical": "centro", "numerar": numerar, **({"fuente": fuente} if fuente else {})}
+    for celda, ancho in zip(tabla["content"][0]["content"], anchos):
+        celda["attrs"]["colwidth"] = [ancho]
+    return tabla
+
+
+# La verificación previa de las reuniones (2026-12-15): en la Semana de Representación salieron oficios que INVITABAN a
+# reuniones que una comisión había pedido por Mesa de Partes, con su hora y su sede, y a destinatarios que no eran los
+# titulares de su organización. Antes de oficiar una reunión se llena su fila; la revisión al numerar lo vuelve a mirar
+# (servicios/verificacion.py, `alertas`). Las columnas son las de la sección 2.1 de la matriz de diciembre de 2026.
+CABECERA_VERIFICACION = ["Reunión", "Quién convoca", "Pedido recibido", "Documento de la entidad", "Destinatario y fuente",
+                         "Por confirmar"]
+NOTA_VERIFICACION = ("Antes de oficiar una reunión se llena esta fila: si llegó un pedido a Mesa de Partes, quien lo pidió "
+                     "convoca y fija el lugar, y el despacho solo confirma; si convoca el despacho, se invita. El "
+                     "destinatario sale del Directorio cotejado con una fuente oficial con fecha; lo que no se confirma va "
+                     "en la última columna y el oficio sale sin ese dato.")
+
+
+def _matriz_sr(perfil: dict[str, str] | None, hoy: date | None) -> list[dict]:
+    """La matriz de la Semana de Representación (2026-12-15): las acciones por problemática, el calendario con su
+    verificación previa OBLIGATORIA de cada reunión, los pedidos de información y la programación de reuniones. Nace en el
+    papel apaisado; la estructura es la de la matriz de diciembre de 2026, que se armó a mano."""
+    return [
+        _encabezado(f"Cámara de Diputados · Periodo {periodo_anual(hoy)}", 4),
+        _encabezado("Semana de Representación de [Inserta aquí: el mes]", 1),
+        _encabezado("Matriz de cumplimiento: problemáticas, pedidos de información, reuniones e iniciativas", 3),
+        _encabezado("[Inserta aquí: el departamento y las provincias] · [Inserta aquí: del día al día]", 5),
+        _encabezado("1. Matriz de acciones por problemática", 2),
+        _cuadro(["N.º", "Problemática", "Pedidos de información", "Reunión institucional", "Reunión con organizaciones",
+                 "Proyecto de ley", "Acción de fondo"], [34, 118, 185, 160, 150, 122, 135]),
+        _encabezado("2. Calendario de actividades", 2),
+        _cuadro(["", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"], [70, 150, 145, 145, 145, 140, 140], 4),
+        _encabezado("2.1 Verificación previa de las reuniones", 2),
+        _p(NOTA_VERIFICACION),
+        _cuadro(CABECERA_VERIFICACION, [150, 150, 170, 150, 190, 140],
+                fuente="Mesa de Partes, Gestión documental, Directorio y fuentes oficiales citadas; corte al "
+                       f"{fecha_larga(hoy)}."),
+        _encabezado("3. Pedidos de información", 2),
+        _cuadro(["N.º", "Destinatario", "Objeto del pedido", "Tipo", "Antecedente", "Oficio", "Problemática"],
+                [34, 150, 290, 78, 110, 120, 86]),
+        _encabezado("4. Programación de reuniones", 2),
+        _cuadro(["Mesa", "Convocados", "Teléfono", "Problemáticas", "Día, hora y sede"], [130, 250, 190, 90, 210]),
+        _vacio(),
+    ]
+
+
 FORMATOS: list[dict] = [
     {"clave": "blanco", "nombre": "En blanco", "titulo": "",
      "descripcion": "Una hoja vacía, en papel de la Cámara.", "armar": lambda perfil, hoy: [_vacio()]},
@@ -246,6 +295,11 @@ FORMATOS: list[dict] = [
     {"clave": "matriz", "nombre": "Matriz", "titulo": "Matriz", "papel": "apaisado",
      "descripcion": "Un cuadro ancho en hoja horizontal: asuntos, antecedentes, acciones, responsables y fechas.",
      "armar": _matriz},
+    {"clave": "matriz_sr", "nombre": "Matriz de la Semana de Representación",
+     "titulo": "Matriz de la Semana de Representación", "papel": "apaisado",
+     "descripcion": "Acciones por problemática, calendario con la verificación previa de cada reunión (quién convoca, "
+                    "pedido recibido, destinatario y fuente), pedidos de información y reuniones.",
+     "armar": _matriz_sr},
 ]
 CLAVES_FORMATO = tuple(x["clave"] for x in FORMATOS)
 

@@ -67,7 +67,7 @@ async def condiciones_cumplidas(sesion: AsyncSession, doc: Documento) -> bool:
 
 async def anunciar_estado(
     sesion: AsyncSession, doc: Documento, usuario: Usuario | None, anterior: str, *, avisar: bool = True,
-    extra: dict | None = None,
+    extra: dict | None = None, clave: str | None = None,
 ) -> None:
     """Lo que acompaña a TODO cambio de estado, a mano (`PUT /estado`) o automático (este
     módulo): el evento `documento.estado`, que las reglas publican en el chat o en Telegram,
@@ -75,7 +75,8 @@ async def anunciar_estado(
     respondidos). Antes solo el manual lo hacía. `avisar=False` (la puesta al día de estados
     viejos) concilia sin emitir: un «Firmado» de hace un mes en el chat sería ruido. `extra` va en los datos del evento
     (2026-11-17): `aviso_texto`, el aviso ajustado a mano, y `sin_aviso_chat`, que calla el chat y Telegram sin apagar
-    las demás reglas (notificar, tareas)."""
+    las demás reglas (notificar, tareas). `clave`: la del evento cuando la de siempre (estado y versión) puede repetirse,
+    como al anular la firma (`firma.anular_firma`): una clave repetida no emite nada."""
     from qillqasqa.servicios import conciliacion_recibidos
     from qillqasqa import eventos as qillqasqa_eventos
     from qillqasqa.servicios.documentos_contrato import datos_evento
@@ -84,7 +85,7 @@ async def anunciar_estado(
         await qillqasqa_eventos.emitir(
             sesion, "documento.estado", f"doc:{doc.id}",
             {**datos_evento(doc, usuario), "estado": doc.estado, "estado_anterior": anterior, **(extra or {})},
-            clave=f"doc:{doc.id}:estado:{doc.estado}:{doc.version_contenido}", usuario=usuario,
+            clave=clave or f"doc:{doc.id}:estado:{doc.estado}:{doc.version_contenido}", usuario=usuario,
         )
     await conciliacion_recibidos.conciliar_seguro(sesion, doc, usuario.id if usuario else None)
     _avisar_a_las_hojas(doc, anterior)

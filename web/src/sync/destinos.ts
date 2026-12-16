@@ -208,6 +208,8 @@ export async function sincronizarEn(
     dir,
     (hecho, total, ruta) => alProgresar(hecho, total, `Firmado: ${ruta}`),
     (carpetas) => alPaso?.(`Buscando firmados en «${dir.name}»: ${carpetas} carpeta${carpetas === 1 ? '' : 's'} revisada${carpetas === 1 ? '' : 's'}…`),
+    // Solo en las carpetas de lo que espera firma (2026-12-14); todo el árbol, en la revisión de cada semana.
+    { donde: m.esperanFirma, sello: m.sello, aFondo },
   )
 
   // 3) Si entró algún firmado, su FIRM-… oficial ya existe en el servidor: una segunda vuelta lo trae en
@@ -215,7 +217,7 @@ export async function sincronizarEn(
   //    También si solo se APARTÓ alguno (2026-12-11, el oficio 0279): una carpeta con el nombre anterior no se
   //    aparta mientras guarde un «…[R].pdf», y esa limpieza corre en el paso 1, antes de mirar los firmados. Sin
   //    esta vuelta, la carpeta vieja se quedaba junto a la nueva hasta que otro documento cambiara.
-  if (firmados.some((f) => f.estado === 'incorporado' || f.apartado)) {
+  if (firmados.some((f) => (f.estado === 'incorporado' && !f.recordado) || f.apartado)) {
     alPaso?.(firmados.some((f) => f.estado === 'incorporado') ? 'Trayendo los firmados que se acaban de incorporar…' : 'Ordenando la carpeta…')
     const m2 = await obtenerManifiesto()
     resumen = unir(resumen, await sincronizar(dir, m2.archivos, alProgresar, { sello: m2.sello, recordar }))

@@ -6,6 +6,8 @@
 // esa lista; abierta por un enlace directo, recorre la bandeja por omisión: sin filtros y con el orden de largo plazo.
 // Puro (sin React ni navegador, salvo el almacén que se le pase): lo prueba web/pruebas/ordenBandeja.test.ts.
 
+import { diaLocal } from './diasBandeja.ts'
+
 /**
  * «relevancia» (2026-12-09) es lo más parecido a lo buscado, con el puntaje que calculó el servidor
  * (`GET /api/documentos/buscar-avanzado`). Es el orden de partida mientras hay algo escrito en el buscador y solo
@@ -29,6 +31,11 @@ export interface Ordenable {
   puntaje?: number
 }
 
+/** El día de una fila: su fecha (la oficial del numerado; la del borrador nace el día en que se crea); sin ella, el de
+ *  su último cambio (el mismo de diasBandeja.ts::claveDia). */
+const diaOficial = (d: Pick<Ordenable, 'fecha' | 'actualizado_en'>): string =>
+  /^\d{4}-\d{2}-\d{2}/.test(d.fecha ?? '') ? (d.fecha as string).slice(0, 10) : diaLocal(d.actualizado_en)
+
 /** Ordena la bandeja. La dirección invierte el COMPARADOR, no la lista: así los borradores (sin número) van SIEMPRE
  *  PRIMERO en los órdenes por número y por tipo, en las dos direcciones (Edison 2026-10-06: al final «no aparecen»;
  *  son lo que se está trabajando); después, los numerados. Entre sí, los borradores van por su identificador «#125»,
@@ -43,13 +50,22 @@ export function ordenar<T extends Ordenable>(filas: readonly T[], orden: Orden, 
     (a.numero == null && b.numero == null ? signo * (a.id - b.id) : 0)
   const porNumero = (a: T, b: T) =>
     signo * ((a.numero ?? 0) - (b.numero ?? 0)) || (b.fecha ?? '').localeCompare(a.fecha ?? '') || a.tipo.localeCompare(b.tipo)
+  const porDia = (a: T, b: T) => signo * diaOficial(a).localeCompare(diaOficial(b))
+  // Los sin número van arriba, y entre sí por su identificador «#125» en la dirección del orden.
+  const sinNumeroArriba = (a: T, b: T) => Number(b.numero == null) - Number(a.numero == null)
+  const porIdentidad = (a: T, b: T) => (a.numero == null && b.numero == null ? signo * (a.id - b.id) : porNumero(a, b))
   const comparadores: Record<Orden, (a: T, b: T) => number> = {
     // La dirección no invierte la relevancia: lo que más se acerca va siempre primero. A igual puntaje, lo de
     // siempre (los borradores arriba, después por número).
     relevancia: (a, b) => (b.puntaje ?? 0) - (a.puntaje ?? 0) || sinNumero(a, b) || porNumero(a, b),
     // Por fecha de cambio, «Descendente» es del más reciente al más antiguo (2026-10-28: salía al revés).
     reciente: (a, b) => signo * a.actualizado_en.localeCompare(b.actualizado_en),
-    numero: (a, b) => sinNumero(a, b) || porNumero(a, b),
+    // Por DÍA y, dentro del día, por tipo y número (2026-12-15, Edison: «Ayer» salía dos veces porque el oficio 0296
+    // lleva fecha del 14 y el 0297, del 10; y el oficio múltiple N.° 20 de hoy no aparecía en «Hoy» porque caía junto
+    // al oficio 0020). Cada serie tiene su propia cuenta: por número a secas se mezclaban. Ese mismo día, «lo mismo en
+    // mi área de trabajo»: los sin número también van por día (su fecha, que nace con el borrador) y tipo, y dentro
+    // de eso por su «#125».
+    numero: (a, b) => sinNumeroArriba(a, b) || porDia(a, b) || a.tipo_nombre.localeCompare(b.tipo_nombre, 'es') || porIdentidad(a, b),
     tipo: (a, b) => signo * a.tipo_nombre.localeCompare(b.tipo_nombre) || sinNumero(a, b) || porNumero(a, b),
   }
   const dirigidos = [...filas].sort(comparadores[orden] ?? comparadores.numero)

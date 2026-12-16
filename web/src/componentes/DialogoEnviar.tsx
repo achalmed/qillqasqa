@@ -53,6 +53,7 @@ import LocalPrintshopOutlinedIcon from '@mui/icons-material/LocalPrintshopOutlin
 import MailOutlineIcon from '@mui/icons-material/MailOutline'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
 import UploadFileIcon from '@mui/icons-material/UploadFile'
+import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import { mostrarRelacionado } from '../viasDestinatario'
 import { PALETA, api, descargarArchivo, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { copiarTexto } from './qillqasqa/pegar'
@@ -62,6 +63,8 @@ import { DialogoMesaDePartes, PegarResultado, hayMesaDePartes } from './qillqasq
 import DialogoCargo, { type DatosCargo, type Medio } from './DialogoCargo'
 import { EVENTO_ADJUNTOS } from './Adjuntos'
 import { canalesDe, estadoDeCanal, type CargoDeCanal } from '../canalesEntrega'
+import { avisarCambioDocumentos } from '../canalDocumentos'
+import { viva } from '../lecturaViva'
 
 type Via = 'mesa_partes' | 'whatsapp' | 'correo' | 'presencial'
 type Estado = 'pendiente' | 'enviado' | 'confirmado'
@@ -186,7 +189,7 @@ function datosParaPrompt(p: Preparacion, d: Destino | undefined, plantilla: Plan
   return lineas.filter((l) => l !== '').join('\n')
 }
 
-export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
+export default function DialogoEnviar({ documentoId, alCerrar, alCambiar: alCambiarDeFuera }: {
   /** null = cerrada. */
   documentoId: number | null
   alCerrar: () => void
@@ -202,6 +205,9 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
   const [finalidad, setFinalidad] = useState('remision')
   const [valores, setValores] = useState<Record<string, string>>({})
   const [firma, setFirma] = useState('')
+  // Lo que cambia aquí (un envío declarado, una constancia) mueve también la bandeja del panel de al lado y la de otra
+  // pestaña (2026-12-14, Edison: «su estado no se actualiza, tengo que refrescar»).
+  const alCambiar = (estadoDocumento: string) => { avisarCambioDocumentos(); alCambiarDeFuera?.(estadoDocumento) }
   // Hay cambios de la persona por recordar (no los que pone la plantilla al abrir o al cambiar de finalidad).
   const porRecordar = useRef(false)
   const [contacto, setContacto] = useState('')
@@ -249,7 +255,8 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
     if (documentoId == null) return
     let vivo = true
     const leer = () => {
-      api<(CargoDeCanal & { categoria: string })[]>(`/api/documentos/${documentoId}/adjuntos`)
+      // Del servidor, no de la copia del equipo: la constancia recién subida tiene que verse en su vía al instante.
+      api<(CargoDeCanal & { categoria: string })[]>(`/api/documentos/${documentoId}/adjuntos`, viva())
         .then((l) => { if (vivo) setCargos((l || []).filter((a) => a.categoria === 'recepcion' || a.categoria === 'recepcion_copia')) })
         .catch(() => {})
     }
@@ -382,12 +389,12 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
     setPrep((p) => (p ? { ...p, envios: r.envios } : p))
     if (r.envio_automatico) {
       setAviso({ tipo: 'success', texto: 'Listo: el documento pasó a «Enviado».' })
-      alCambiar?.(r.documento_estado)
+      alCambiar(r.documento_estado)
     } else {
       // Como el cargo, el envío declarado cierra el paso cuando el documento tiene su firmado.
       const marcado = r.envio && r.envio.estado !== 'pendiente'
       setAviso({ tipo: 'success', texto: marcado && r.falta_firmado ? `${texto} Pasa a «Enviado» cuando suba el firmado.` : texto })
-      alCambiar?.(r.documento_estado)
+      alCambiar(r.documento_estado)
     }
   }
 
@@ -549,7 +556,7 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
       window.dispatchEvent(new Event(EVENTO_ADJUNTOS))
       setCaptura(null)
       setAviso({ tipo: 'success', texto: r?.envio_automatico ? 'Listo: el documento pasó a «Enviado».' : 'Constancia subida.' })
-      alCambiar?.(r?.documento_estado ?? '')
+      alCambiar(r?.documento_estado ?? '')
     } catch (e) {
       setAviso({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudo subir.' })
     } finally {
@@ -573,13 +580,15 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
     const antes = destino?.previa?.usadas?.[v] ?? 0
     // Por qué se sugiere: lo fijó el Directorio o por ella ya respondió.
     const motivo = !sugerida ? '' : destino?.canal ? 'sugerida · la del Directorio'
-      : destino?.previa?.respondida && destino.previa.via === v ? `sugerida · por aquí respondió${destino.previa.numero ? ` (${destino.previa.numero})` : ''}` : 'sugerida'
+      : 'sugerida'
     // En qué va esta vía con el destinatario elegido; vacía si aún no se usó.
     const usada = estadoDeCanal(canales.find((c) => c.medio === v))
     // Lo ya hecho por esta vía con este destinatario: de ahí salen sus dos acciones (2026-12-13, Edison: «estas dos
     // opciones deben estar dentro de cada medio o canal de envío, no afuera»).
     const marcado = prep?.envios.some((e) => e.clave === (destino?.clave ?? '') && e.via === v && e.estado !== 'pendiente') ?? false
-    const conCargo = canales.some((c) => c.medio === v && c.cargos.length > 0)
+    const constancias = canales.find((c) => c.medio === v)?.cargos ?? []
+    const conCargo = constancias.length > 0
+    const ultima = constancias[constancias.length - 1]
     return (
     <Box key={v} sx={{ borderRadius: 2.5, border: '1px solid', borderColor: sugerida ? 'text.primary' : 'divider', overflow: 'hidden' }}>
     <ButtonBase onClick={() => elegirVia(v)} disabled={deshabilitada} focusRipple
@@ -591,7 +600,10 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
         <Typography variant="body2" sx={{ fontWeight: 600 }}>
           {titulo}{sugerida && <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>{motivo}</Typography>}
         </Typography>
-        <Typography variant="caption" color={usada ? 'text.primary' : 'text.secondary'} sx={{ display: 'block' }}>{usada || detalle}</Typography>
+        <Typography variant="caption" color={usada ? 'text.primary' : 'text.secondary'} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          {conCargo && <CheckCircleIcon aria-hidden sx={{ fontSize: 14, color: PALETA.exito, flexShrink: 0 }} />}
+          {usada || detalle}{constancias.length > 1 ? ` · ${constancias.length} constancias` : ''}
+        </Typography>
       </Box>
       {/* A la derecha, en una línea tenue: el dato que hay (punto verde) o que falta (punto hueco), y si ya se usó antes. */}
       {(dato || antes > 0) && (
@@ -612,6 +624,14 @@ export default function DialogoEnviar({ documentoId, alCerrar, alCambiar }: {
           <Button size="small" color="inherit" disabled={!!ocupado || !destino} onClick={() => void marcarYaEnviado(v)}
             sx={{ color: 'text.secondary', fontWeight: 500, minHeight: 28, px: 1 }}>
             {ocupado === 'ya' && yaVia === v ? 'Marcando…' : 'Ya lo envié'}
+          </Button>
+        )}
+        {/* Con su constancia: se abre desde aquí mismo, en cualquier vía (2026-12-14). */}
+        {ultima && (
+          <Button size="small" color="inherit" startIcon={<DownloadOutlinedIcon sx={{ fontSize: '16px !important' }} />} disabled={!!ocupado}
+            onClick={() => void descargarArchivo(`/api/documentos/${documentoId}/adjuntos/${ultima.id}`, ultima.nombre).catch(() => setAviso({ tipo: 'error', texto: 'No se pudo abrir la constancia.' }))}
+            sx={{ color: 'text.primary', fontWeight: 600, minHeight: 28, px: 1 }}>
+            Ver la constancia
           </Button>
         )}
         <Button size="small" color="inherit" startIcon={<UploadFileIcon sx={{ fontSize: '16px !important' }} />} disabled={!!ocupado} onClick={() => elegirCaptura(v)}

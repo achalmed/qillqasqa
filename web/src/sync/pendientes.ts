@@ -86,6 +86,18 @@ export function firmadosPorSaber<T extends FirmadoVisto>(firmados: readonly T[])
     || f.estado === 'retirado' || f.apartado === false)
 }
 
+// El firmado ya está registrado en Qillqa: que siga en la carpeta (abierto en el firmador) no le quita nada.
+const YA_EN_QILLQA = new Set(['incorporado', 'ya_estaba'])
+
+/**
+ * ¿Hay algo que la persona tenga que resolver? (2026-12-14). Un firmado que ya entró y no se pudo sacar de la carpeta
+ * porque sigue abierto NO lo es: antes salía como error, la secretaria volvía a sincronizar y el error volvía. Pura.
+ */
+export function hayProblemas(fallos: readonly FalloDeCopia[], firmados: readonly FirmadoVisto[]): boolean {
+  return fallos.length > 0 || firmados.some((f) => f.estado === 'anterior' || f.estado === 'pendiente' || f.estado === 'error'
+    || (f.apartado === false && !YA_EN_QILLQA.has(f.estado)))
+}
+
 /** «OF-0019…[R].pdf»: el nombre del archivo de una ruta, para los avisos cortos. Pura. */
 const nombreDe = (ruta: string) => partirRuta(ruta).nombre
 
@@ -103,9 +115,65 @@ export function avisoDeProblemas(fallos: readonly FalloDeCopia[], firmados: read
   if (anteriores.length) {
     partes.push(`«${nombreDe(anteriores[0].ruta)}»${anteriores.length > 1 ? ` y ${anteriores.length - 1} más` : ''} no entró: ${anteriores[0].motivos?.[0] ?? 'se firmó una versión anterior.'}`)
   }
-  const sinQuitar = firmados.filter((f) => f.apartado === false)
+  const sinQuitar = firmados.filter((f) => f.apartado === false && !YA_EN_QILLQA.has(f.estado))
   if (sinQuitar.length) partes.push(`«${nombreDe(sinQuitar[0].ruta)}» sigue en la carpeta: ciérrelo y sincronice de nuevo.`)
+  // El que ya entró y solo falta sacarlo de la carpeta no es un problema: se dice, sin alarma (2026-12-14).
+  const porCerrar = firmados.filter((f) => f.apartado === false && YA_EN_QILLQA.has(f.estado))
+  if (porCerrar.length) partes.push(`«${nombreDe(porCerrar[0].ruta)}»${porCerrar.length > 1 ? ` y ${porCerrar.length - 1} más` : ''} ya está en Qillqa; saldrá de la carpeta cuando lo cierre.`)
   const pendientes = firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error')
   if (pendientes.length) partes.push(`${pendientes.length} firmado${pendientes.length === 1 ? '' : 's'} por revisar en «Sincronizar».`)
   return partes.join(' ')
+}
+
+// --- Buscar firmados cuesta lo que espera firma, no el árbol entero (2026-12-14) ---------------------------------
+// Edison: «sincronizar funcionaba muy bien, incluso rápido, y ahora demora y hay problemas». Dos cosas, medidas en el
+// registro de la API: (1) cada sincronización listaba las 360 carpetas de documento para buscar «…[R].pdf», y cada
+// documento nuevo sumaba una; (2) un firmado que no se pudo quitar de la carpeta volvía a subirse entero en cada
+// sincronización para recibir la misma respuesta. Ahora el servidor dice qué documentos esperan firma (unos cuarenta)
+// y la carpeta recuerda lo que ya se contestó.
+
+/**
+ * De los prefijos que manda el servidor («Oficios/OF-0300-»), la carpeta donde hay que mirar y cómo empieza el nombre.
+ * Agrupado por carpeta madre: cada una se lista UNA vez. Pura.
+ */
+export function madresDe(prefijos: readonly string[]): Map<string, string[]> {
+  const salida = new Map<string, string[]>()
+  for (const p of prefijos) {
+    const { carpeta, nombre } = partirRuta(p)
+    if (!nombre) continue
+    salida.set(carpeta, [...(salida.get(carpeta) ?? []), nombre])
+  }
+  return salida
+}
+
+/** Las carpetas de `hijas` que son de un documento que espera firma: las que empiezan por alguno de sus prefijos
+ *  (así entra también la que quedó con el nombre de antes de un cambio de asunto). Pura. */
+export function carpetasQueEsperan(hijas: readonly string[], comienzos: readonly string[]): string[] {
+  return hijas.filter((h) => comienzos.some((c) => h.startsWith(c)))
+}
+
+/** Lo que la carpeta recuerda de un «…[R].pdf» que el servidor ya contestó. */
+export interface FirmadoRecordado {
+  /** tamaño-fecha del archivo: si lo firman de nuevo, cambia y se vuelve a mandar. */
+  huella: string
+  estado: string
+  motivos?: string[]
+  /** El sello del manifiesto cuando se contestó: un «pendiente» solo se reintenta si algo cambió en el servidor. */
+  sello: string
+}
+
+// Lo que ya tiene respuesta definitiva del servidor: solo falta sacarlo de la carpeta, no volver a subirlo.
+export const SE_APARTAN: ReadonlySet<string> = new Set(['incorporado', 'ya_estaba', 'retirado', 'anterior'])
+
+/**
+ * Qué hacer con un «…[R].pdf» hallado en la carpeta. `subir`: mandarlo al servidor. `quitar`: ya se contestó, solo
+ * falta apartarlo (no viaja otra vez). `recordar`: sigue pendiente y nada cambió en el servidor, se repite lo dicho.
+ * En la revisión a fondo todo se vuelve a mandar. Pura.
+ */
+export function queHacerConFirmado(
+  visto: FirmadoRecordado | undefined, huella: string, sello: string, aFondo = false,
+): 'subir' | 'quitar' | 'recordar' {
+  if (aFondo || !visto || visto.huella !== huella) return 'subir'
+  if (SE_APARTAN.has(visto.estado)) return 'quitar'
+  return visto.estado === 'pendiente' && !!sello && visto.sello === sello ? 'recordar' : 'subir'
 }

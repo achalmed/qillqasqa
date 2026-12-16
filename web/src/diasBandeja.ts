@@ -1,9 +1,9 @@
 /**
  * Los separadores por día de la bandeja (2026-10-27, Edison: «una línea horizontal muy sutil que separe los
  * documentos por fechas, para ubicar los del día, los de ayer»). Cada fila cae en el día por el que va ordenada:
- * el orden «reciente», por su última modificación; los numerados, por su fecha oficial. Los borradores del orden por
- * número van por su identificador «#125» (2026-12-11, ordenBandeja.ts), así que ahí no hay días que separar, como
- * tampoco en el orden por tipo. Pruebas: pruebas/diasBandeja.test.ts.
+ * el orden «reciente», por su última modificación; el orden por número, por su fecha (la oficial del numerado; la del
+ * borrador nace el día en que se crea), y ese orden los pone primero por día (ordenBandeja.ts): cada día sale una sola
+ * vez, también en «Mi área de trabajo» (2026-12-15). El orden por tipo no tiene días. Pruebas: pruebas/diasBandeja.test.ts.
  */
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
@@ -19,7 +19,6 @@ export const diaLocal = (instante: string | Date): string => {
 /** El día de la fila según el orden de la lista; '' cuando el orden no va por fecha. Pura. */
 export function claveDia(doc: { numero: number | null; fecha: string | null; actualizado_en: string }, orden: string): string {
   if (orden === 'reciente') return diaLocal(doc.actualizado_en)
-  if (orden === 'numero' && doc.numero == null) return ''
   if (orden === 'numero') return /^\d{4}-\d{2}-\d{2}/.test(doc.fecha ?? '') ? (doc.fecha as string).slice(0, 10) : diaLocal(doc.actualizado_en)
   return ''
 }
@@ -37,29 +36,55 @@ export function etiquetaDia(clave: string, hoy: Date = new Date()): string {
   return d.getFullYear() === hoy.getFullYear() ? texto : `${texto} de ${d.getFullYear()}`
 }
 
-export type ConSeparador<T> = { tipo: 'seccion'; clave: string; n: number } | { tipo: 'dia'; clave: string } | { tipo: 'fila'; fila: T }
+export type ConSeparador<T> =
+  | { tipo: 'seccion'; clave: string; n: number }
+  | { tipo: 'dia'; clave: string }
+  | { tipo: 'clase'; clave: string; n: number }
+  | { tipo: 'fila'; fila: T }
 
 /** Las filas con el separador donde cambia el día (también antes de la primera). Con `seccion`, además un encabezado
  *  donde cambia la sección (con cuántas filas trae ese tramo) y los días vuelven a empezar dentro de ella
- *  (2026-11-17, Edison: los borradores y los numerados repetían «Ayer» y se confundían). Pura. */
-export function conSeparadores<T>(filas: T[], clave: (f: T) => string, seccion?: (f: T) => string): ConSeparador<T>[] {
+ *  (2026-11-17, Edison: los borradores y los numerados repetían «Ayer» y se confundían). Con `clase`, un rótulo menor
+ *  con el tipo y cuántos trae, al empezar cada tipo dentro de un día (2026-12-15, Edison: «subagrupados incluso por
+ *  tipo de documento»; y luego «en la sección de sin número también agrupar por fecha y tipo»: con el rótulo solo en
+ *  los días de varios tipos, los de puros oficios no parecían agrupados). Pura. */
+export function conSeparadores<T>(filas: T[], clave: (f: T) => string, seccion?: (f: T) => string, clase?: (f: T) => string): ConSeparador<T>[] {
+  // Los tramos seguidos de una misma sección y un mismo día: dentro de cada uno se decide si van rótulos de tipo.
+  const tramos: { s: string; k: string; filas: T[] }[] = []
+  for (const f of filas) {
+    const s = seccion ? seccion(f) : ''
+    const k = clave(f)
+    const ultimo = tramos[tramos.length - 1]
+    if (ultimo && ultimo.s === s && ultimo.k === k) ultimo.filas.push(f)
+    else tramos.push({ s, k, filas: [f] })
+  }
   const salida: ConSeparador<T>[] = []
   let anterior: string | null = null
   let tramo: string | null = null
   let encabezado: { tipo: 'seccion'; clave: string; n: number } | null = null
-  for (const f of filas) {
-    const s = seccion ? seccion(f) : ''
+  for (const { s, k, filas: delDia } of tramos) {
     if (s && s !== tramo) {
       encabezado = { tipo: 'seccion', clave: s, n: 0 }
       salida.push(encabezado)
       anterior = null
     }
     tramo = s
-    if (encabezado) encabezado.n += 1
-    const k = clave(f)
+    if (encabezado) encabezado.n += delDia.length
     if (k && k !== anterior) salida.push({ tipo: 'dia', clave: k })
     anterior = k
-    salida.push({ tipo: 'fila', fila: f })
+    const conClase = Boolean(clase && k)
+    let rotulo: { tipo: 'clase'; clave: string; n: number } | null = null
+    for (const f of delDia) {
+      if (conClase && clase) {
+        const c = clase(f)
+        if (!rotulo || rotulo.clave !== c) {
+          rotulo = { tipo: 'clase', clave: c, n: 0 }
+          salida.push(rotulo)
+        }
+        rotulo.n += 1
+      }
+      salida.push({ tipo: 'fila', fila: f })
+    }
   }
   return salida
 }

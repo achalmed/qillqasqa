@@ -290,6 +290,11 @@ export default function VisorRapido({
   const dedos = useRef<Map<number, { x: number; y: number }>>(new Map())
   const pellizco = useRef<{ dist: number; cx: number; cy: number; escala: number; x: number; y: number; px: number; py: number } | null>(null)
   const ultimoToque = useRef<{ t: number; x: number; y: number } | null>(null)
+  // El cálculo del gesto se agrupa en un cuadro (2026-12-14, Edison, con un celular viejo: «muy lentos»): varios
+  // `pointermove` del mismo frame producen un solo re-render, en vez de uno por evento. `ultimoMover` guarda el último
+  // punto para el caso de arrastre con un dedo.
+  const rafMover = useRef(0)
+  const ultimoMover = useRef<{ x: number; y: number } | null>(null)
   const [arrastre, setArrastre] = useState({ dx: 0, dy: 0 })
   const [aviso, setAviso] = useState('')
   // La tira de miniaturas (2026-10-19): apagada SIEMPRE al abrir (Edison: «no deben aparecer de forma
@@ -313,6 +318,8 @@ export default function VisorRapido({
     return () => window.clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  // Al cerrar el visor, cancelar el cuadro de gesto que quede pendiente (para no tocar estado ya desmontado).
+  useEffect(() => () => { if (rafMover.current) cancelAnimationFrame(rafMover.current) }, [])
   const aplicar = useCallback(
     (g: Gesto) => {
       setGuia(false)
@@ -373,8 +380,8 @@ export default function VisorRapido({
     }
     toque.current = { x: e.clientX, y: e.clientY, t: performance.now(), zx: zoom?.x ?? 0, zy: zoom?.y ?? 0 }
   }
-  const alMover = (e: PointerEventReact<HTMLDivElement>) => {
-    if (dedos.current.has(e.pointerId)) dedos.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  // El cálculo en sí (lee los dedos y el último punto, ya puestos por `alMover`); corre una vez por cuadro.
+  const procesarMover = () => {
     const p = pellizco.current
     if (p && dedos.current.size >= 2) {
       const [a, b] = [...dedos.current.values()]
@@ -391,12 +398,21 @@ export default function VisorRapido({
       return
     }
     const t = toque.current
-    if (!t) return
-    const dx = e.clientX - t.x
-    const dy = e.clientY - t.y
+    const m = ultimoMover.current
+    if (!t || !m) return
+    const dx = m.x - t.x
+    const dy = m.y - t.y
     if (zoom) setZoom({ x: t.zx + dx, y: t.zy + dy, escala: zoom.escala })
     else if (Math.abs(dx) >= Math.abs(dy)) setArrastre({ dx, dy: 0 })
     else setArrastre({ dx: 0, dy })
+  }
+  // Se recrea en cada render (lee el `zoom` vigente); el cuadro pendiente llama siempre a la última versión, sin quedarse viejo.
+  const moverRef = useRef(procesarMover)
+  moverRef.current = procesarMover
+  const alMover = (e: PointerEventReact<HTMLDivElement>) => {
+    if (dedos.current.has(e.pointerId)) dedos.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    ultimoMover.current = { x: e.clientX, y: e.clientY }
+    if (!rafMover.current) rafMover.current = requestAnimationFrame(() => { rafMover.current = 0; moverRef.current() })
   }
   const alSoltar = (e: PointerEventReact<HTMLDivElement>) => {
     dedos.current.delete(e.pointerId)
@@ -615,7 +631,13 @@ export default function VisorRapido({
             draggable={false}
             sx={{
               maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', bgcolor: '#fff', boxShadow: '0 8px 30px -10px rgba(0,0,0,0.8)',
-              transform: transformar, transformOrigin: '0 0', transition: toque.current ? 'none' : 'transform .2s ease-out',
+              // Durante un gesto (arrastre o PELLIZCO) se apaga la transición: si no, cada paso del pellizco se interpolaba
+              // 200 ms y el zoom se sentía gomoso y lento (2026-12-14, Edison; antes solo se apagaba con `toque`, que es null
+              // durante el pellizco). Y la lámina se promueve a su capa, para que la sombra con desenfoque no se repinte en
+              // cada cuadro en un equipo con poca GPU.
+              transform: transformar, transformOrigin: '0 0',
+              transition: toque.current || pellizco.current ? 'none' : 'transform .2s ease-out',
+              willChange: toque.current || pellizco.current ? 'transform' : 'auto',
               animation: 'qillqaAparecer .18s ease-out', '@keyframes qillqaAparecer': { from: { opacity: 0 }, to: { opacity: 1 } },
             }}
           />

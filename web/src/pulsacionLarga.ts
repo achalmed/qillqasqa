@@ -25,9 +25,13 @@ export function pulsacionLarga(alLargo: (() => void) | undefined) {
   if (!alLargo) return {}
   return {
     onPointerDown: (e: PointerEventReact<HTMLElement>) => {
+      // Empezar SIEMPRE limpio, antes de cualquier descarte: si una pulsación larga anterior navegó y desmontó la
+      // bandeja, su clic no se tragó aquí y `disparada` quedó pegada en true; el siguiente toque corto encontraba el
+      // flag y `onClickCapture` se comía su clic, así que «no respondía el táctil, de la nada» (2026-12-14, Edison).
+      // Por eso el reinicio va ANTES del guard de botón: hasta un toque con botón secundario limpia el residuo.
+      disparada = false
       if (e.button !== 0) return
       cancelar()
-      disparada = false
       origen = { x: e.clientX, y: e.clientY }
       temporizador = window.setTimeout(() => {
         temporizador = null

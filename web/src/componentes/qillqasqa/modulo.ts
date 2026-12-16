@@ -46,6 +46,7 @@ export const DOCUMENTOS = definirModuloWeb({
     { ruta: '/documentos/word', cargar: () => import('../../paginas/FormatoWord') },
     // Mi área de trabajo (2026-10-29): los borradores propios y quién los ve.
     { ruta: '/documentos/mi-area', cargar: () => import('../../paginas/MiArea') },
+    { ruta: '/documentos/revisar', cargar: () => import('../../paginas/MesaRevision') },
     { ruta: '/documentos/:id', cargar: () => import('../../paginas/AbrirDocumento') },
     { ruta: '/estadisticas', cargar: () => import('../../paginas/Estadisticas') },
     { ruta: '/sincronizar', cargar: () => import('../../paginas/Sincronizar') },

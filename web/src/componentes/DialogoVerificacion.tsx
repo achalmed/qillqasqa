@@ -43,6 +43,19 @@ export interface LineaResumen {
   aviso: boolean
 }
 
+/** Lo que el sistema encontró y hay que leer antes de numerar (2026-12-15): la reunión que alguien ya pidió por Mesa de
+ * Partes, el destinatario que el Directorio no respalda. No bloquea a ciegas: se marca como leída o se corrige. */
+export interface AlertaVerificacion {
+  id: string
+  tipo: string
+  titulo: string
+  texto: string
+  entrada_id?: number
+  registro?: string
+}
+
+const SIN_ALERTAS: AlertaVerificacion[] = []
+
 /** Un dato del documento a mirar antes de numerar. */
 export interface PuntoVerificacion {
   id: string
@@ -110,6 +123,7 @@ export default function DialogoVerificacion({
   noSeImprimen = false,
   ocupado = false,
   resumen = [],
+  alertas = SIN_ALERTAS,
   alCancelar,
   alConfirmar,
 }: {
@@ -128,6 +142,8 @@ export default function DialogoVerificacion({
   ocupado?: boolean
   /** Cómo saldrá: el número que recibirá, el cargo con su entidad, los adjuntos, el plazo, lo pendiente. */
   resumen?: LineaResumen[]
+  /** Lo que pide atención antes de numerar: cada una se marca como leída. */
+  alertas?: AlertaVerificacion[]
   alCancelar: () => void
   /** Devuelve los campos corregidos (incluido `con_copia`), ya confirmados. */
   alConfirmar: (campos: Record<string, string>) => void
@@ -139,6 +155,7 @@ export default function DialogoVerificacion({
   // Valores de los datos del documento (editables aquí) y su marca de revisado.
   const [datos, setDatos] = useState<PuntoVerificacion[]>([])
   const [vistos, setVistos] = useState<Record<string, boolean>>({})
+  const [leidas, setLeidas] = useState<Record<string, boolean>>({})
 
   // Cada vez que se abre, se parte de lo que el documento lleva HOY: si el
   // usuario canceló y editó el formulario, no debe reaparecer lo viejo.
@@ -148,7 +165,8 @@ export default function DialogoVerificacion({
     setRevisadas(copias.map(() => false))
     setDatos(puntos)
     setVistos({})
-  }, [abierto, copias, puntos])
+    setLeidas({})
+  }, [abierto, copias, puntos, alertas])
 
   const editarDato = (id: string, valor: string) =>
     setDatos((d) => d.map((p) => (p.id === id ? { ...p, valor } : p)))
@@ -156,6 +174,7 @@ export default function DialogoVerificacion({
   const aConfirmar = datos.filter((p) => p.confirmar)
   const informativos = datos.filter((p) => !p.confirmar)
   const faltanDatos = aConfirmar.some((p) => !vistos[p.id])
+  const faltanAlertas = alertas.some((a) => !leidas[a.id])
 
   const marcar = (i: number, valor: boolean) =>
     setRevisadas((r) => r.map((v, j) => (j === i ? valor : v)))
@@ -182,7 +201,7 @@ export default function DialogoVerificacion({
 
   // Copias que no se imprimen: no hay nada que confirmar en ellas (2026-10-10).
   const faltanRevisar = !noSeImprimen && lista.some((c, i) => c.nombre.trim() && !revisadas[i])
-  const puedeConfirmar = !faltanRevisar && !faltanDatos && !ocupado
+  const puedeConfirmar = !faltanRevisar && !faltanDatos && !faltanAlertas && !ocupado
 
   /** Los campos corregidos que se devuelven al editor. */
   const camposFinales = (): Record<string, string> => {
@@ -198,6 +217,28 @@ export default function DialogoVerificacion({
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           El número no se puede deshacer. Confirme (o corrija aquí) los datos que obligarían a rehacerlo.
         </Typography>
+
+        {/* --- Lo que el sistema encontró (2026-12-15): se lee y se marca; corregir es «Volver al documento». --- */}
+        {alertas.map((a) => (
+          <Alert
+            key={a.id}
+            severity="warning"
+            sx={{ mb: 1.5, alignItems: 'flex-start' }}
+            action={
+              <Tooltip title="Lo leí y lo revisé">
+                <Checkbox
+                  size="small"
+                  checked={Boolean(leidas[a.id])}
+                  onChange={(e) => setLeidas((v) => ({ ...v, [a.id]: e.target.checked }))}
+                  inputProps={{ 'aria-label': `Revisado: ${a.titulo}` }}
+                />
+              </Tooltip>
+            }
+          >
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>{a.titulo}</Typography>
+            <Typography variant="body2">{a.texto}</Typography>
+          </Alert>
+        ))}
 
         {/* --- Cómo saldrá (Edison 2026-10-26: «más información relevante a revisar antes de generar») ----- */}
         {resumen.length > 0 && (
@@ -425,9 +466,9 @@ export default function DialogoVerificacion({
           Agregar otra copia
         </Button>
 
-        {(faltanRevisar || faltanDatos) && (
+        {(faltanRevisar || faltanDatos || faltanAlertas) && (
           <Alert severity="warning" sx={{ mt: 2 }}>
-            {faltanDatos ? 'Marque cada dato.' : 'Marque cada copia.'}
+            {faltanAlertas ? 'Marque cada aviso de arriba como revisado.' : faltanDatos ? 'Marque cada dato.' : 'Marque cada copia.'}
           </Alert>
         )}
       </DialogContent>

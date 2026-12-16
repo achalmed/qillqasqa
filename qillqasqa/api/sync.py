@@ -26,14 +26,22 @@ async def manifest(
 
     `sello`: el que el dispositivo guardó la última vez (2026-12-07). Si nada cambió desde entonces,
     la respuesta es `sin_cambios` y viene sin la lista (son unos 200 KB por un enlace de celular):
-    el dispositivo sabe así, en una sola petición, que no tiene nada que copiar."""
+    el dispositivo sabe así, en una sola petición, que no tiene nada que copiar.
+
+    `esperan_firma`: los prefijos de carpeta de los documentos numerados sin firmado; el dispositivo busca los
+    «…[R].pdf» solo ahí, en lugar de recorrer todas sus carpetas (2026-12-14)."""
     archivos = await svc.manifiesto(sesion, usuario)
     actual = svc.sello(archivos)
+    # Dónde buscar firmados «…[R].pdf» (2026-12-14): viaja siempre, también sin cambios, porque firmar un documento
+    # no cambia el manifiesto y es justo entonces cuando hay algo que recoger de la carpeta.
+    esperan = await svc.esperan_firma(sesion, usuario)
     if sello and sello == actual:
-        return {"sello": actual, "sin_cambios": True, "archivos": [], "total_archivos": len(archivos)}
+        return {"sello": actual, "sin_cambios": True, "archivos": [], "total_archivos": len(archivos),
+                "esperan_firma": esperan}
     return {
         "sello": actual,
         "sin_cambios": False,
+        "esperan_firma": esperan,
         "archivos": archivos,
         "total_archivos": len(archivos),
         "total_bytes": sum(a["tamano"] for a in archivos),

@@ -17,7 +17,10 @@
 import { api, descargarBlob, subirArchivo } from '@qillqa/tiqsi'
 import { recordarCarpetaSincronizada } from '../componentes/qillqasqa/apoyo'
 import { apartarCarpetasViejas } from './carpetasViejas'
-import { DIAS_REVISION, motivoDeFallo, partirRuta, repartir, vencioLaRevision, type FalloDeCopia } from './pendientes'
+import {
+  DIAS_REVISION, SE_APARTAN, carpetasQueEsperan, madresDe, motivoDeFallo, partirRuta, queHacerConFirmado, repartir,
+  vencioLaRevision, type FalloDeCopia, type FirmadoRecordado,
+} from './pendientes'
 import { ESPERA_CARPETA_MS, conTope } from './permiso'
 
 export interface ItemManifiesto {
@@ -135,11 +138,14 @@ export interface Manifiesto {
   archivos: ItemManifiesto[]
   /** Cuántos archivos tiene el manifiesto completo (también cuando no viene la lista). */
   total: number
+  /** Los prefijos de carpeta de los documentos que esperan firma (2026-12-14): los «…[R].pdf» se buscan solo ahí.
+   *  `null`: un servidor de antes, que no lo dice; se recorre todo, como siempre. */
+  esperanFirma: string[] | null
 }
 
 /** El manifiesto del servidor. Con `sello`, el de la última vez: si nada cambió, responde sin la lista. */
 export async function obtenerManifiesto(sello = ''): Promise<Manifiesto> {
-  const r = await api<{ archivos: ItemManifiesto[]; sello?: string; sin_cambios?: boolean; total_archivos?: number }>(
+  const r = await api<{ archivos: ItemManifiesto[]; sello?: string; sin_cambios?: boolean; total_archivos?: number; esperan_firma?: string[] }>(
     `/api/sync/manifest${sello ? `?sello=${encodeURIComponent(sello)}` : ''}`,
   )
   return {
@@ -147,6 +153,7 @@ export async function obtenerManifiesto(sello = ''): Promise<Manifiesto> {
     sinCambios: !!r.sin_cambios,
     archivos: r.archivos ?? [],
     total: r.total_archivos ?? (r.archivos ?? []).length,
+    esperanFirma: Array.isArray(r.esperan_firma) ? r.esperan_firma : null,
   }
 }
 
@@ -460,14 +467,43 @@ export interface FirmadoImportado {
   estado: 'incorporado' | 'ya_estaba' | 'retirado' | 'anterior' | 'pendiente' | 'error'
   nombre?: string
   motivos?: string[]
-  /** ¿Se pudo quitar de la carpeta? Si no, el archivo volverá a mandarse en cada sincronización. */
+  /** ¿Se pudo quitar de la carpeta? Si no, se reintenta en cada sincronización, sin volver a subirlo. */
   apartado?: boolean
+  /** No se mandó esta vez: es lo que el servidor ya había contestado de este mismo archivo (2026-12-14). */
+  recordado?: boolean
 }
 
-// Lo que ya tiene respuesta del servidor se aparta de la carpeta. Lo RETIRADO también: si se quedara, la carpeta
-// lo mandaría en cada sincronización para que el servidor lo rechace otra vez, sin que nadie gane nada.
-// Y el de una versión ANTERIOR (2026-12-11): junto al PDF vigente parece su firmado, y así volvió a subirse el 0019.
-const SE_APARTAN = new Set(['incorporado', 'ya_estaba', 'retirado', 'anterior'])
+// Lo que ya tiene respuesta del servidor se aparta de la carpeta (SE_APARTAN, en pendientes.ts). Lo RETIRADO también:
+// si se quedara, acompañaría al PDF vigente como si fuera su firmado. Y el de una versión ANTERIOR (2026-12-11), que
+// así volvió a subirse el 0019.
+
+// Lo que el servidor ya contestó de cada «…[R].pdf» que sigue en la carpeta (2026-12-14): con esto, el que no se pudo
+// quitar (Windows no suelta un PDF abierto en el firmador) no vuelve a SUBIRSE en cada sincronización, solo se
+// reintenta quitarlo. Vive en la carpeta, no en el navegador, por lo mismo que el índice.
+const ARCHIVO_FIRMADOS = '.qillqa-firmados.json'
+
+async function leerRecordados(dir: FileSystemDirectoryHandle): Promise<Record<string, FirmadoRecordado>> {
+  try {
+    const obj = JSON.parse(await (await (await dir.getFileHandle(ARCHIVO_FIRMADOS)).getFile()).text())
+    return obj && typeof obj === 'object' ? (obj as Record<string, FirmadoRecordado>) : {}
+  } catch {
+    return {}
+  }
+}
+
+async function guardarRecordados(dir: FileSystemDirectoryHandle, recordados: Record<string, FirmadoRecordado>): Promise<void> {
+  try {
+    if (!Object.keys(recordados).length) {
+      await dir.removeEntry(ARCHIVO_FIRMADOS).catch(() => undefined)
+      return
+    }
+    const w = await (await dir.getFileHandle(ARCHIVO_FIRMADOS, { create: true })).createWritable()
+    await w.write(JSON.stringify(recordados))
+    await w.close()
+  } catch {
+    /* sin memoria, la próxima vez se vuelve a preguntar al servidor, como antes */
+  }
+}
 
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : 'No se pudo mandar.')
 
@@ -477,17 +513,44 @@ const ES_FIRMADO_R = /\[\s*R\s*\]\.pdf$/i
 // original, en la carpeta del documento. Saltarla es la mitad de las carpetas del árbol (2026-12-07).
 const CARPETAS_DEL_SISTEMA = new Set(['adjuntos'])
 
+/** Una carpeta por la que empezar a buscar, con su ruta desde la raíz («Oficios/OF-0300-…/», o '' si es la raíz). */
+interface Raiz { h: FileSystemDirectoryHandle; base: string }
+
+/**
+ * Las carpetas de los documentos que esperan firma (2026-12-14): cada carpeta madre («Oficios») se lista una vez y de
+ * ella se toman las que empiezan por un prefijo del servidor. Son las únicas donde puede haber un «…[R].pdf» nuevo.
+ */
+async function raicesQueEsperan(dir: FileSystemDirectoryHandle, prefijos: string[]): Promise<Raiz[]> {
+  const salida: Raiz[] = []
+  for (const [madre, comienzos] of madresDe(prefijos)) {
+    try {
+      let actual = dir
+      for (const p of madre.split('/').filter(Boolean)) actual = await actual.getDirectoryHandle(p)
+      const hijas = new Map<string, FileSystemDirectoryHandle>()
+      for await (const [nombre, h] of (actual as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+        if (h.kind === 'directory') hijas.set(nombre, h as FileSystemDirectoryHandle)
+      }
+      for (const nombre of carpetasQueEsperan([...hijas.keys()], comienzos)) {
+        salida.push({ h: hijas.get(nombre)!, base: `${madre ? `${madre}/` : ''}${nombre}/` })
+      }
+    } catch {
+      /* esa clasificación todavía no existe en esta carpeta: nada que buscar en ella */
+    }
+  }
+  return salida
+}
+
 /**
  * Las carpetas del árbol, por tandas y EN PARALELO (2026-12-07). Antes se entraba a una por una, de forma
  * recursiva: con 800 carpetas en un USB, eso solo ya eran minutos, y ocurría ANTES de copiar nada.
  */
 async function recorrer(
-  dir: FileSystemDirectoryHandle,
+  desde: Raiz[],
   salida: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[],
   concurrencia = 8,
   alEntrar?: (revisadas: number) => void,
 ) {
-  let cola: { h: FileSystemDirectoryHandle; base: string }[] = [{ h: dir, base: '' }]
+  let cola: Raiz[] = desde
   let revisadas = 0
   while (cola.length) {
     const tanda = cola
@@ -527,38 +590,64 @@ async function apartar(dir: FileSystemDirectoryHandle, ruta: string, carpeta: Fi
   await carpeta.removeEntry(nombre)
 }
 
+export interface OpcionesFirmados {
+  /** Los prefijos de las carpetas que esperan firma (del manifiesto). `null`: recorrer todo el árbol. */
+  donde?: string[] | null
+  /** El sello del manifiesto: un firmado «pendiente» se vuelve a mandar solo si cambió. */
+  sello?: string
+  /** La revisión a fondo: se recorre todo y todo se vuelve a preguntar al servidor. */
+  aFondo?: boolean
+}
+
 export async function importarFirmados(
   dir: FileSystemDirectoryHandle,
   alProgresar?: (hecho: number, total: number, ruta: string) => void,
   alRevisar?: (carpetas: number) => void,
+  opciones: OpcionesFirmados = {},
 ): Promise<FirmadoImportado[]> {
+  const { donde = null, sello = '', aFondo = false } = opciones
+  const todo = aFondo || !donde
   const hallados: { ruta: string; carpeta: FileSystemDirectoryHandle; nombre: string }[] = []
   // Cada 25 carpetas, cuántas van: una carpeta grande (o en la nube) tarda, y la pantalla debe decir que avanza.
-  await recorrer(dir, hallados, 8, (revisadas) => {
+  await recorrer(todo ? [{ h: dir, base: '' }] : await raicesQueEsperan(dir, donde), hallados, 8, (revisadas) => {
     if (revisadas % 25 === 1) alRevisar?.(revisadas)
   })
+  const recordados = await leerRecordados(dir)
+  const antes = JSON.stringify(recordados)
   const salida: FirmadoImportado[] = []
   let hecho = 0
   for (const f of hallados) {
     alProgresar?.(hecho, hallados.length, f.ruta)
     try {
       const archivo = await (await f.carpeta.getFileHandle(f.nombre)).getFile()
-      const datos = new FormData()
-      datos.append('archivo', archivo, f.nombre)
-      datos.append('ruta', f.ruta)
-      const r = await subirArchivo<FirmadoImportado>('/api/sync/firmado', datos)
-      const fila: FirmadoImportado = { ...r, ruta: f.ruta }
-      if (SE_APARTAN.has(r.estado)) {
+      const huella = `${archivo.size}-${archivo.lastModified}`
+      const visto = recordados[f.ruta]
+      let fila: FirmadoImportado
+      if (queHacerConFirmado(visto, huella, sello, aFondo) === 'subir') {
+        const datos = new FormData()
+        datos.append('archivo', archivo, f.nombre)
+        datos.append('ruta', f.ruta)
+        const r = await subirArchivo<FirmadoImportado>('/api/sync/firmado', datos)
+        fila = { ...r, ruta: f.ruta }
+        recordados[f.ruta] = { huella, estado: r.estado, motivos: r.motivos, sello }
+      } else {
+        // Ya se contestó de este mismo archivo: no viaja otra vez. El que entró la vez pasada, hoy «ya estaba».
+        const dicho = visto as FirmadoRecordado
+        fila = { ruta: f.ruta, estado: (dicho.estado === 'incorporado' ? 'ya_estaba' : dicho.estado) as FirmadoImportado['estado'],
+          motivos: dicho.motivos, recordado: true }
+      }
+      if (SE_APARTAN.has(fila.estado)) {
         try {
           // El de una versión anterior no se incorporó: va con las versiones anteriores, no con lo importado.
-          await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo, r.estado === 'anterior' ? CARPETA_RETIRADOS : CARPETA_IMPORTADOS)
+          await apartar(dir, f.ruta, f.carpeta, f.nombre, archivo, fila.estado === 'anterior' ? CARPETA_RETIRADOS : CARPETA_IMPORTADOS)
           fila.apartado = true
+          delete recordados[f.ruta]
         } catch (e) {
-          // El servidor ya respondió; lo que falló es quitarlo de la carpeta. Sin decirlo, el archivo seguiría
-          // mandándose en cada sincronización (2026-12-03) y antes esto se veía como un segundo renglón «error».
+          // El servidor ya respondió; lo que falló es quitarlo de la carpeta (casi siempre, sigue abierto en el
+          // firmador). Queda recordado: la próxima vez solo se intenta quitarlo, sin subirlo de nuevo (2026-12-14).
           fila.apartado = false
           fila.motivos = [...(fila.motivos ?? []),
-            `No se pudo quitar de la carpeta: ${motivoDeFallo(e)}.`]
+            `${fila.estado === 'incorporado' || fila.estado === 'ya_estaba' ? 'Ya está en Qillqa. ' : ''}No se pudo quitar de la carpeta: ${motivoDeFallo(e)}.`]
         }
       }
       salida.push(fila)
@@ -568,5 +657,24 @@ export async function importarFirmados(
     hecho += 1
     alProgresar?.(hecho, hallados.length, f.ruta)
   }
+  // Lo recordado que hoy no se miró (su documento ya no espera firma): si era solo cuestión de quitarlo, se intenta
+  // aquí, yendo directo al archivo; si ya no está o lo cambiaron, se olvida. En silencio: ya está en Qillqa.
+  const mirados = new Set(hallados.map((f) => f.ruta))
+  for (const [ruta, visto] of Object.entries(recordados)) {
+    if (mirados.has(ruta)) continue
+    try {
+      const sitio = await buscarArchivo(dir, ruta)
+      const archivo = sitio ? await (await sitio.carpeta.getFileHandle(sitio.nombre)).getFile() : null
+      if (!sitio || !archivo || `${archivo.size}-${archivo.lastModified}` !== visto.huella) {
+        delete recordados[ruta]
+      } else if (SE_APARTAN.has(visto.estado)) {
+        await apartar(dir, ruta, sitio.carpeta, sitio.nombre, archivo, visto.estado === 'anterior' ? CARPETA_RETIRADOS : CARPETA_IMPORTADOS)
+        delete recordados[ruta]
+      }
+    } catch {
+      /* sigue abierto: queda para la próxima */
+    }
+  }
+  if (JSON.stringify(recordados) !== antes) await guardarRecordados(dir, recordados)
   return salida
 }

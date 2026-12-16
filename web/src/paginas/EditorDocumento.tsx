@@ -90,6 +90,7 @@ import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined'
 import IosShareOutlinedIcon from '@mui/icons-material/IosShareOutlined'
 import DialogoDuplicar from '../componentes/DialogoDuplicar'
 import { avisarCambioDocumentos } from '../canalDocumentos'
+import { viva } from '../lecturaViva'
 import { cambiaronGuardados, traerGuardados } from '../datosFormulario'
 import { avisoFaltan, enumerar, faltantes } from '../minimos'
 import { editableEnWord } from '../componentes/word/modelo'
@@ -98,7 +99,7 @@ import { ConPresencia, ProveedorSala, useSala } from '../componentes/Presencia'
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import BotonPaso from '../componentes/BotonPaso'
 import BarraSinConexion from '../componentes/BarraSinConexion'
-import DialogoVerificacion, { type Copia, type LineaResumen, type PuntoVerificacion } from '../componentes/DialogoVerificacion'
+import DialogoVerificacion, { type AlertaVerificacion, type Copia, type LineaResumen, type PuntoVerificacion } from '../componentes/DialogoVerificacion'
 import PostAddIcon from '@mui/icons-material/PostAdd'
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined'
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined'
@@ -130,6 +131,7 @@ interface DetalleVerificacion {
   copias?: Copia[]
   sugeridas?: Copia[]
   resumen?: LineaResumen[]
+  alertas?: AlertaVerificacion[]
 }
 
 interface DetalleConflicto {
@@ -281,6 +283,7 @@ export default function EditorDocumento() {
     copias: Copia[]
     sugeridas: Copia[]
     resumen: LineaResumen[]
+    alertas: AlertaVerificacion[]
   } | null>(null)
   // Visor derecho (componente compartido con la vista heredada): PDF del
   // documento + firmado / constancias / respuestas externas. Se refresca con
@@ -1022,8 +1025,11 @@ export default function EditorDocumento() {
   // Refresca estado, transiciones, TRÁMITE (ruta y pasos) y responsable, sin
   // tocar campos ni cuerpo: así la ruta y los botones se mueven solos tras
   // cada acción (flujo dinámico, Edison 2026-09-05).
+  // Se lee DEL SERVIDOR (lecturaViva.ts): con la copia del equipo, un servidor lento dejaba el estado de antes hasta
+  // refrescar (2026-12-14). Y se avisa a la bandeja del panel de al lado, que se mueve con el documento.
   const refrescarEstado = useCallback(() => {
-    api<Documento>(`/api/documentos/${id}`)
+    avisarCambioDocumentos()
+    api<Documento>(`/api/documentos/${id}`, viva())
       .then((d) =>
         setDocumento((prev) =>
           prev
@@ -1583,6 +1589,7 @@ export default function EditorDocumento() {
           copias: d.copias ?? [],
           sugeridas: d.sugeridas ?? [],
           resumen: d.resumen ?? [],
+          alertas: d.alertas ?? [],
         })
         return
       }
@@ -2725,6 +2732,7 @@ export default function EditorDocumento() {
         copias={dlgCopias?.copias ?? []}
         sugeridas={dlgCopias?.sugeridas ?? []}
         resumen={dlgCopias?.resumen ?? []}
+        alertas={dlgCopias?.alertas ?? []}
         noSeImprimen={copiasOcultas(campos)}
         ocupado={ocupado === 'generar'}
         alCancelar={() => setDlgCopias(null)}

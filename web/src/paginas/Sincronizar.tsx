@@ -23,7 +23,7 @@ import UsbOutlinedIcon from '@mui/icons-material/UsbOutlined'
 import { vaciarRetirados, CARPETA_RETIRADOS, CARPETA_IMPORTADOS, type FirmadoImportado, type ResumenSync } from '../sync/sincronizador'
 import { CarpetaNoDisponible, DESTINOS, ORDEN_DESTINOS, elegirCarpeta, leerCarpeta, permisoDado, sincronizarEn, ultimaVez, type Destino } from '../sync/destinos'
 import { Marco, confirmar } from '@qillqa/tiqsi'
-import { firmadosPorSaber, partirRuta } from '../sync/pendientes'
+import { firmadosPorSaber, hayProblemas, partirRuta } from '../sync/pendientes'
 import PuertaDeFirma from '../componentes/PuertaDeFirma'
 
 function pesoLegible(bytes: number): string {
@@ -319,7 +319,7 @@ export default function Sincronizar() {
               const anteriores = firmados.filter((f) => f.estado === 'anterior').length
               const porRevisar = firmados.filter((f) => f.estado === 'pendiente' || f.estado === 'error').length
               return (
-              <Alert severity={porSaber.length ? 'warning' : 'success'} sx={{ mb: 2 }}>
+              <Alert severity={hayProblemas([], firmados) || porSaber.some((f) => f.estado === 'retirado') ? 'warning' : 'success'} sx={{ mb: 2 }}>
                 <AlertTitle>Firmados encontrados en la carpeta</AlertTitle>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mb: 1 }}>
                   <Chip size="small" color="success" label={`${firmados.filter((f) => f.estado === 'incorporado').length} incorporados`} />
